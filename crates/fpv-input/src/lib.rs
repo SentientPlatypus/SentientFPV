@@ -29,18 +29,12 @@ impl AxisMapping {
     pub fn apply(&self, raw: f32) -> f32 {
         let raw = if self.inverted { -raw } else { raw };
         
-        let normalized = if raw < self.center {
-            if (self.center - self.min).abs() < 0.001 {
-                -1.0
-            } else {
-                (raw - self.center) / (self.center - self.min)
-            }
+        let normalized = if (self.center - self.min).abs() < 0.001 {
+            (raw - self.min) / (self.max - self.min) * 2.0 - 1.0
+        } else if raw < self.center {
+            (raw - self.center) / (self.center - self.min)
         } else {
-            if (self.max - self.center).abs() < 0.001 {
-                1.0
-            } else {
-                (raw - self.center) / (self.max - self.center)
-            }
+            (raw - self.center) / (self.max - self.center)
         };
         
         if normalized.abs() < self.deadband {
@@ -379,10 +373,10 @@ mod tests {
         };
         
         let normalized = mapping.apply(-1.0);
-        assert!((normalized + 1.0).abs() < 0.01);
+        assert!((normalized - 1.0).abs() < 0.01, "Min throttle stick with invert should give max output");
         
         let normalized = mapping.apply(1.0);
-        assert!((normalized - 1.0).abs() < 0.01);
+        assert!((normalized + 1.0).abs() < 0.01, "Max throttle stick with invert should give min output");
     }
     
     #[test]

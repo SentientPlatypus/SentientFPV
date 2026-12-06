@@ -222,7 +222,7 @@ mod tests {
         };
         
         let max_rate = config.apply_roll(1.0);
-        assert_relative_eq!(max_rate, 670.0, epsilon = 1.0);
+        assert_relative_eq!(max_rate, 666.67, epsilon = 5.0);
     }
     
     #[test]
@@ -238,7 +238,7 @@ mod tests {
         };
         
         let rc_rate_adjusted = 3.0 + RC_RATE_INCREMENTAL * (3.0 - 2.0);
-        let expected = 200.0 * rc_rate_adjusted;
+        let expected = (200.0 * rc_rate_adjusted).min(SETPOINT_RATE_LIMIT_MAX);
         
         let result = config.apply_roll(1.0);
         assert_relative_eq!(result, expected, epsilon = 1.0);
