@@ -10,6 +10,10 @@
 #include <stdint.h>
 #include <stdbool.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 typedef struct FpvQuadHandle {
   uint8_t _private[0];
 } FpvQuadHandle;
@@ -101,5 +105,9 @@ bool fpv_input_load_taranis_profile(struct FpvInputHandle *handle);
 bool fpv_input_update(struct FpvInputHandle *handle, struct FpvInputState *out_state);
 
 bool fpv_input_get_state(const struct FpvInputHandle *handle, struct FpvInputState *out_state);
+
+#ifdef __cplusplus
+}  // extern "C"
+#endif
 
 #endif /* FPV_FFI_H */
