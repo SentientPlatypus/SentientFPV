@@ -1,0 +1,9 @@
+/target
+Cargo.lock
+*.h
+*.so
+*.dll
+*.dylib
+*.a
+*.lib
+.DS_Store

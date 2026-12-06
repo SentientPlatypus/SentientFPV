@@ -1,0 +1,18 @@
+[package]
+name = "fpv-ffi"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib", "staticlib"]
+
+[dependencies]
+fpv-rates = { workspace = true }
+fpv-core = { workspace = true }
+nalgebra = { workspace = true }
+toml = { workspace = true }
+
+[build-dependencies]
+cbindgen = "0.27"

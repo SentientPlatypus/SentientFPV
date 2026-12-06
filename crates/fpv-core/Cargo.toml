@@ -1,0 +1,15 @@
+[package]
+name = "fpv-core"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[dependencies]
+fpv-rates = { workspace = true }
+nalgebra = { workspace = true }
+serde = { workspace = true }
+toml = { workspace = true }
+
+[dev-dependencies]
+approx = "0.5"

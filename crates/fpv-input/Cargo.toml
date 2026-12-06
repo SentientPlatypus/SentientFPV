@@ -1,0 +1,11 @@
+[package]
+name = "fpv-input"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[dependencies]
+gilrs = { workspace = true }
+serde = { workspace = true }
+toml = { workspace = true }

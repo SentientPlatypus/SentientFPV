@@ -1,0 +1,17 @@
+[package]
+name = "fpv-sandbox"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "fpv-sandbox"
+path = "src/main.rs"
+
+[dependencies]
+fpv-rates = { workspace = true }
+fpv-core = { workspace = true }
+fpv-input = { workspace = true }
+bevy = { workspace = true, features = ["default"] }
+nalgebra = { workspace = true }

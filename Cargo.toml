@@ -1,0 +1,32 @@
+[workspace]
+members = [
+    "crates/fpv-rates",
+    "crates/fpv-core",
+    "crates/fpv-input",
+    "crates/fpv-ffi",
+    "crates/fpv-sandbox",
+]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+authors = ["Geneustace Wicaksono <SentientPlatypus@users.noreply.github.com>"]
+license = "MIT"
+
+[workspace.dependencies]
+fpv-rates = { path = "crates/fpv-rates" }
+fpv-core = { path = "crates/fpv-core" }
+fpv-input = { path = "crates/fpv-input" }
+fpv-ffi = { path = "crates/fpv-ffi" }
+
+serde = { version = "1.0", features = ["derive"] }
+toml = "0.8"
+nalgebra = "0.33"
+gilrs = "0.10"
+bevy = "0.14"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
