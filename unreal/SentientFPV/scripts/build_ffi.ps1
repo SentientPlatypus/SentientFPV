@@ -67,15 +67,16 @@ $HeaderDst = Join-Path $IncludeDir "fpv_ffi.h"
 Copy-Item -Path $HeaderSrc -Destination $HeaderDst -Force
 Write-Host "  Copied: fpv_ffi.h" -ForegroundColor Gray
 
-# Import library for the DLL (not the staticlib)
+# Import library for the DLL (not the staticlib). Remove any stale staticlib copy.
 $LibSrc = Join-Path $TargetDir "fpv_ffi.dll.lib"
 $LibDst = Join-Path $LibDir "fpv_ffi.lib"
-if (Test-Path $LibSrc) {
-    Copy-Item -Path $LibSrc -Destination $LibDst -Force
-    Write-Host "  Copied: fpv_ffi.lib" -ForegroundColor Gray
-} else {
-    Write-Warning "fpv_ffi.lib not found at $LibSrc"
+if (-not (Test-Path $LibSrc)) {
+    Write-Error "fpv_ffi.dll.lib not found at $LibSrc (cargo build must have failed)"
+    exit 1
 }
+Remove-Item -Path $LibDst -Force -ErrorAction SilentlyContinue
+Copy-Item -Path $LibSrc -Destination $LibDst -Force
+Write-Host "  Copied: fpv_ffi.dll.lib -> fpv_ffi.lib" -ForegroundColor Gray
 
 $DllSrc = Join-Path $TargetDir "fpv_ffi.dll"
 $DllDst = Join-Path $LibDir "fpv_ffi.dll"

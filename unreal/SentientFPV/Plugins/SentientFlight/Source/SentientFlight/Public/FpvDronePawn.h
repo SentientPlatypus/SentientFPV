@@ -4,7 +4,9 @@
 #include "GameFramework/Pawn.h"
 #include "Camera/CameraComponent.h"
 #include "Components/StaticMeshComponent.h"
+extern "C" {
 #include "fpv_ffi.h"
+}
 #include "FpvDronePawn.generated.h"
 
 UENUM(BlueprintType)

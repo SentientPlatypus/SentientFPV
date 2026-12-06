@@ -1,5 +1,7 @@
 #include "FpvInputManager.h"
+extern "C" {
 #include "fpv_ffi.h"
+}
 
 float FAxisCalibration::Apply(float RawValue) const
 {
