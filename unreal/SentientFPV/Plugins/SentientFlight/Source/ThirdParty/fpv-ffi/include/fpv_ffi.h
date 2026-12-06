@@ -39,6 +39,19 @@ typedef struct FpvStepResult {
   float motor_outputs[4];
 } FpvStepResult;
 
+typedef struct FpvInputHandle {
+  uint8_t _private[0];
+} FpvInputHandle;
+
+typedef struct FpvInputState {
+  float throttle;
+  float roll;
+  float pitch;
+  float yaw;
+  bool armed;
+  uint32_t mode;
+} FpvInputState;
+
 struct FpvQuadHandle *fpv_quad_create_from_toml(const char *config_toml);
 
 struct FpvQuadHandle *fpv_quad_create_preset(const char *preset);
@@ -70,5 +83,23 @@ bool fpv_quad_get_motor_outputs(const struct FpvQuadHandle *handle, float *out_m
 const char *fpv_get_version(void);
 
 void fpv_free_string(char *s);
+
+struct FpvInputHandle *fpv_input_create(void);
+
+void fpv_input_destroy(struct FpvInputHandle *handle);
+
+bool fpv_input_detect_controller(struct FpvInputHandle *handle);
+
+bool fpv_input_has_controller(const struct FpvInputHandle *handle);
+
+char *fpv_input_list_devices(const struct FpvInputHandle *handle, uint32_t *out_count);
+
+bool fpv_input_load_profile_toml(struct FpvInputHandle *handle, const char *profile_toml);
+
+bool fpv_input_load_taranis_profile(struct FpvInputHandle *handle);
+
+bool fpv_input_update(struct FpvInputHandle *handle, struct FpvInputState *out_state);
+
+bool fpv_input_get_state(const struct FpvInputHandle *handle, struct FpvInputState *out_state);
 
 #endif /* FPV_FFI_H */

@@ -2,11 +2,17 @@
 #include "Components/StaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
 #include "Materials/Material.h"
+#include "Materials/MaterialInstance.h"
 #include "UObject/ConstructorHelpers.h"
 #include "Engine/World.h"
 #include "Components/DirectionalLightComponent.h"
 #include "Components/SkyLightComponent.h"
 #include "Components/ExponentialHeightFogComponent.h"
+#include "Components/SkyAtmosphereComponent.h"
+#include "Components/VolumetricCloudComponent.h"
+#include "Engine/DirectionalLight.h"
+#include "Engine/SkyLight.h"
+#include "Engine/ExponentialHeightFog.h"
 
 AFreeFlyMapGenerator::AFreeFlyMapGenerator()
 {
@@ -74,6 +80,8 @@ void AFreeFlyMapGenerator::CreateGround()
 	GroundPlane->AttachToComponent(RootComponent, FAttachmentTransformRules::KeepRelativeTransform);
 
 	UStaticMesh* PlaneMesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Plane.Plane"));
+	UMaterialInterface* GroundMaterial = LoadObject<UMaterialInterface>(nullptr, TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial"));
+	
 	if (PlaneMesh)
 	{
 		GroundPlane->SetStaticMesh(PlaneMesh);
@@ -81,16 +89,46 @@ void AFreeFlyMapGenerator::CreateGround()
 		GroundPlane->SetWorldLocation(FVector(0.0f, 0.0f, 0.0f));
 		GroundPlane->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
 		GroundPlane->SetCollisionResponseToAllChannels(ECR_Block);
+		
+		if (GroundMaterial)
+		{
+			GroundPlane->SetMaterial(0, GroundMaterial);
+		}
 	}
 }
 
 void AFreeFlyMapGenerator::CreateSkyAtmosphere()
 {
+	AActor* SkyAtmosphereActor = GetWorld()->SpawnActor<AActor>(AActor::StaticClass());
+	if (SkyAtmosphereActor)
+	{
+		USkyAtmosphereComponent* SkyAtmosphere = NewObject<USkyAtmosphereComponent>(SkyAtmosphereActor);
+		SkyAtmosphere->RegisterComponent();
+		SkyAtmosphereActor->SetRootComponent(SkyAtmosphere);
+		UE_LOG(LogTemp, Log, TEXT("Created Sky Atmosphere"));
+	}
+	
+	AActor* VolumetricCloudActor = GetWorld()->SpawnActor<AActor>(AActor::StaticClass());
+	if (VolumetricCloudActor)
+	{
+		UVolumetricCloudComponent* VolumetricClouds = NewObject<UVolumetricCloudComponent>(VolumetricCloudActor);
+		VolumetricClouds->RegisterComponent();
+		VolumetricCloudActor->SetRootComponent(VolumetricClouds);
+		
+		UMaterialInterface* CloudMaterial = LoadObject<UMaterialInterface>(nullptr, TEXT("/Engine/EngineSky/VolumetricClouds/m_SimpleVolumetricCloud_Inst.m_SimpleVolumetricCloud_Inst"));
+		if (CloudMaterial)
+		{
+			VolumetricClouds->SetMaterial(CloudMaterial);
+		}
+		UE_LOG(LogTemp, Log, TEXT("Created Volumetric Clouds"));
+	}
 }
 
 void AFreeFlyMapGenerator::CreateGate(FVector Location, FRotator Rotation)
 {
 	UStaticMesh* CubeMesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube"));
+	UMaterialInterface* GateMaterial = LoadObject<UMaterialInterface>(nullptr, TEXT("/Engine/EngineMaterials/DefaultMaterial.DefaultMaterial"));
+	
 	if (!CubeMesh)
 	{
 		return;
@@ -112,6 +150,11 @@ void AFreeFlyMapGenerator::CreateGate(FVector Location, FRotator Rotation)
 		Beam->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
 		Beam->SetCollisionResponseToAllChannels(ECR_Block);
 		
+		if (GateMaterial)
+		{
+			Beam->SetMaterial(0, GateMaterial);
+		}
+		
 		return Beam;
 	};
 
@@ -127,6 +170,8 @@ void AFreeFlyMapGenerator::CreateGate(FVector Location, FRotator Rotation)
 void AFreeFlyMapGenerator::CreatePillar(FVector Location, float Height)
 {
 	UStaticMesh* CylinderMesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cylinder.Cylinder"));
+	UMaterialInterface* PillarMaterial = LoadObject<UMaterialInterface>(nullptr, TEXT("/Engine/EngineMaterials/WorldGridMaterial.WorldGridMaterial"));
+	
 	if (!CylinderMesh)
 	{
 		return;
@@ -144,11 +189,18 @@ void AFreeFlyMapGenerator::CreatePillar(FVector Location, float Height)
 	Pillar->SetWorldScale3D(FVector(ScaleXY, ScaleXY, ScaleZ));
 	Pillar->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
 	Pillar->SetCollisionResponseToAllChannels(ECR_Block);
+	
+	if (PillarMaterial)
+	{
+		Pillar->SetMaterial(0, PillarMaterial);
+	}
 }
 
 void AFreeFlyMapGenerator::CreateBandoStructure()
 {
 	UStaticMesh* CubeMesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube"));
+	UMaterialInterface* WallMaterial = LoadObject<UMaterialInterface>(nullptr, TEXT("/Engine/EngineMaterials/DefaultMaterial.DefaultMaterial"));
+	
 	if (!CubeMesh)
 	{
 		return;
@@ -166,6 +218,11 @@ void AFreeFlyMapGenerator::CreateBandoStructure()
 		Wall->SetWorldScale3D(Scale);
 		Wall->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
 		Wall->SetCollisionResponseToAllChannels(ECR_Block);
+		
+		if (WallMaterial)
+		{
+			Wall->SetMaterial(0, WallMaterial);
+		}
 	};
 
 	CreateWall(FVector(0.0f, -500.0f, 300.0f), FVector(10.0f, 1.0f, 6.0f));
@@ -183,4 +240,52 @@ void AFreeFlyMapGenerator::CreateBandoStructure()
 
 void AFreeFlyMapGenerator::SetupLighting()
 {
+	ADirectionalLight* Sun = GetWorld()->SpawnActor<ADirectionalLight>(ADirectionalLight::StaticClass());
+	if (Sun)
+	{
+		UDirectionalLightComponent* SunLight = Sun->GetComponent();
+		if (SunLight)
+		{
+			SunLight->SetIntensity(10.0f);
+			SunLight->SetLightColor(FLinearColor(1.0f, 0.95f, 0.9f));
+			SunLight->SetCastShadows(true);
+			SunLight->SetMobility(EComponentMobility::Movable);
+			SunLight->SetAtmosphereSunLight(true);
+			SunLight->SetCastVolumetricShadow(true);
+		}
+		Sun->SetActorRotation(FRotator(-45.0f, -30.0f, 0.0f));
+		UE_LOG(LogTemp, Log, TEXT("Created Directional Light (Sun)"));
+	}
+	
+	ASkyLight* SkyLightActor = GetWorld()->SpawnActor<ASkyLight>(ASkyLight::StaticClass());
+	if (SkyLightActor)
+	{
+		USkyLightComponent* SkyLight = SkyLightActor->GetLightComponent();
+		if (SkyLight)
+		{
+			SkyLight->SetIntensity(1.0f);
+			SkyLight->SetMobility(EComponentMobility::Movable);
+			SkyLight->SetRealTimeCaptureEnabled(true);
+			SkyLight->RecaptureSky();
+		}
+		UE_LOG(LogTemp, Log, TEXT("Created Sky Light"));
+	}
+	
+	AExponentialHeightFog* Fog = GetWorld()->SpawnActor<AExponentialHeightFog>(AExponentialHeightFog::StaticClass());
+	if (Fog)
+	{
+		UExponentialHeightFogComponent* FogComponent = Fog->GetComponent();
+		if (FogComponent)
+		{
+			FogComponent->SetFogDensity(0.002f);
+			FogComponent->SetFogHeightFalloff(0.2f);
+			FogComponent->SetFogInscatteringColor(FLinearColor(0.5f, 0.6f, 0.7f));
+			FogComponent->SetVolumetricFog(true);
+			FogComponent->SetVolumetricFogScatteringDistribution(0.2f);
+			FogComponent->SetVolumetricFogAlbedo(FColor(255, 255, 255));
+			FogComponent->SetVolumetricFogEmissive(FLinearColor::Black);
+			FogComponent->SetVolumetricFogExtinctionScale(1.0f);
+		}
+		UE_LOG(LogTemp, Log, TEXT("Created Exponential Height Fog"));
+	}
 }

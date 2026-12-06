@@ -293,6 +293,12 @@ impl InputManager {
         self.gilrs.gamepads().count() > 0
     }
     
+    pub fn list_devices(&self) -> Vec<String> {
+        self.gilrs.gamepads()
+            .map(|(_id, gamepad)| gamepad.name().to_string())
+            .collect()
+    }
+    
     pub fn calibrate_axis(&mut self, axis_name: &str, raw_values: Vec<f32>) -> Result<(), String> {
         if raw_values.is_empty() {
             return Err("No values provided for calibration".to_string());

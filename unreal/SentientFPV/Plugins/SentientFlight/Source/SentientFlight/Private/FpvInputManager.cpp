@@ -1,4 +1,5 @@
 #include "FpvInputManager.h"
+#include "fpv_ffi.h"
 
 float FAxisCalibration::Apply(float RawValue) const
 {
@@ -74,21 +75,41 @@ UFpvInputManager::UFpvInputManager()
 {
 	PrimaryComponentTick.bCanEverTick = true;
 	CurrentProfile = FRadioProfile::TaranisUSB();
+	InputHandle = nullptr;
 }
 
 void UFpvInputManager::BeginPlay()
 {
 	Super::BeginPlay();
-	DetectRadio();
+	
+	InputHandle = fpv_input_create();
+	if (InputHandle)
+	{
+		fpv_input_load_taranis_profile(InputHandle);
+		DetectRadio();
+	}
+}
+
+void UFpvInputManager::EndPlay(const EEndPlayReason::Type EndPlayReason)
+{
+	if (InputHandle)
+	{
+		fpv_input_destroy(InputHandle);
+		InputHandle = nullptr;
+	}
+	
+	Super::EndPlay(EndPlayReason);
 }
 
 void UFpvInputManager::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction)
 {
 	Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
 
-	UpdateRawInput();
-
-	if (bEnableKeyboardFallback)
+	if (InputHandle && fpv_input_has_controller(InputHandle))
+	{
+		UpdateRawInput();
+	}
+	else if (bEnableKeyboardFallback)
 	{
 		UpdateKeyboardFallback();
 	}
@@ -108,8 +129,26 @@ void UFpvInputManager::LoadTaranisProfile()
 
 bool UFpvInputManager::DetectRadio()
 {
-	LoadTaranisProfile();
-	return true;
+	if (!InputHandle)
+	{
+		return false;
+	}
+	
+	bool bDetected = fpv_input_detect_controller(InputHandle);
+	if (bDetected)
+	{
+		uint32 DeviceCount = 0;
+		char* DeviceList = fpv_input_list_devices(InputHandle, &DeviceCount);
+		
+		if (DeviceList && DeviceCount > 0)
+		{
+			FString Devices(UTF8_TO_TCHAR(DeviceList));
+			UE_LOG(LogTemp, Log, TEXT("Detected %d controller(s): %s"), DeviceCount, *Devices);
+			fpv_free_string(DeviceList);
+		}
+	}
+	
+	return bDetected;
 }
 
 void UFpvInputManager::GetStickInputs(float& OutThrottle, float& OutRoll, float& OutPitch, float& OutYaw) const
@@ -122,26 +161,24 @@ void UFpvInputManager::GetStickInputs(float& OutThrottle, float& OutRoll, float&
 
 void UFpvInputManager::UpdateRawInput()
 {
-	float RawThrottle = ReadRawAxis(CurrentProfile.Throttle.AxisIndex);
-	float RawRoll = ReadRawAxis(CurrentProfile.Roll.AxisIndex);
-	float RawPitch = ReadRawAxis(CurrentProfile.Pitch.AxisIndex);
-	float RawYaw = ReadRawAxis(CurrentProfile.Yaw.AxisIndex);
-
-	ThrottleValue = CurrentProfile.Throttle.Apply(RawThrottle);
-	ThrottleValue = (ThrottleValue + 1.0f) * 0.5f;
-
-	RollValue = CurrentProfile.Roll.Apply(RawRoll);
-	PitchValue = CurrentProfile.Pitch.Apply(RawPitch);
-	YawValue = CurrentProfile.Yaw.Apply(RawYaw);
-
-	bool bArmNow = ReadRawButton(CurrentProfile.ArmButton);
-	bool bResetNow = ReadRawButton(CurrentProfile.ResetButton);
-
-	bArmButtonPressed = bArmNow && !bArmButtonWasPressed;
-	bResetButtonPressed = bResetNow && !bResetButtonWasPressed;
-
-	bArmButtonWasPressed = bArmNow;
-	bResetButtonWasPressed = bResetNow;
+	if (!InputHandle)
+	{
+		return;
+	}
+	
+	FpvInputState RustState;
+	if (fpv_input_update(InputHandle, &RustState))
+	{
+		ThrottleValue = RustState.throttle;
+		RollValue = RustState.roll;
+		PitchValue = RustState.pitch;
+		YawValue = RustState.yaw;
+		
+		bool bArmNow = RustState.armed;
+		
+		bArmButtonPressed = bArmNow && !bArmButtonWasPressed;
+		bArmButtonWasPressed = bArmNow;
+	}
 }
 
 void UFpvInputManager::UpdateKeyboardFallback()

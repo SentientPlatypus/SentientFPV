@@ -1,5 +1,6 @@
 use fpv_core::{Quad, QuadConfig, PidConfig, State};
 use fpv_rates::RateConfig;
+use fpv_input::{InputManager, InputProfile, InputState};
 use nalgebra::{UnitQuaternion, Vector3};
 use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
@@ -316,6 +317,180 @@ pub extern "C" fn fpv_free_string(s: *mut c_char) {
     }
 }
 
+#[repr(C)]
+pub struct FpvInputHandle {
+    _private: [u8; 0],
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct FpvInputState {
+    pub throttle: f32,
+    pub roll: f32,
+    pub pitch: f32,
+    pub yaw: f32,
+    pub armed: bool,
+    pub mode: u32,
+}
+
+impl From<InputState> for FpvInputState {
+    fn from(s: InputState) -> Self {
+        Self {
+            throttle: s.sticks[0],
+            roll: s.sticks[1],
+            pitch: s.sticks[2],
+            yaw: s.sticks[3],
+            armed: s.armed,
+            mode: s.mode as u32,
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn fpv_input_create() -> *mut FpvInputHandle {
+    match InputManager::new() {
+        Ok(manager) => {
+            let boxed = Box::new(manager);
+            Box::into_raw(boxed) as *mut FpvInputHandle
+        }
+        Err(_) => ptr::null_mut(),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn fpv_input_destroy(handle: *mut FpvInputHandle) {
+    if !handle.is_null() {
+        unsafe {
+            let _ = Box::from_raw(handle as *mut InputManager);
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn fpv_input_detect_controller(handle: *mut FpvInputHandle) -> bool {
+    if handle.is_null() {
+        return false;
+    }
+    
+    let manager = unsafe { &mut *(handle as *mut InputManager) };
+    manager.detect_controller().is_some()
+}
+
+#[no_mangle]
+pub extern "C" fn fpv_input_has_controller(handle: *const FpvInputHandle) -> bool {
+    if handle.is_null() {
+        return false;
+    }
+    
+    let manager = unsafe { &*(handle as *const InputManager) };
+    manager.has_controller()
+}
+
+#[no_mangle]
+pub extern "C" fn fpv_input_list_devices(
+    handle: *const FpvInputHandle,
+    out_count: *mut u32,
+) -> *mut c_char {
+    if handle.is_null() || out_count.is_null() {
+        return ptr::null_mut();
+    }
+    
+    let manager = unsafe { &*(handle as *const InputManager) };
+    
+    let devices = manager.list_devices();
+    
+    unsafe {
+        *out_count = devices.len() as u32;
+    }
+    
+    if devices.is_empty() {
+        return ptr::null_mut();
+    }
+    
+    let joined = devices.join("\n");
+    match CString::new(joined) {
+        Ok(c_str) => c_str.into_raw(),
+        Err(_) => ptr::null_mut(),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn fpv_input_load_profile_toml(
+    handle: *mut FpvInputHandle,
+    profile_toml: *const c_char,
+) -> bool {
+    if handle.is_null() || profile_toml.is_null() {
+        return false;
+    }
+    
+    let profile_str = unsafe {
+        match CStr::from_ptr(profile_toml).to_str() {
+            Ok(s) => s,
+            Err(_) => return false,
+        }
+    };
+    
+    let profile = match InputProfile::from_toml(profile_str) {
+        Ok(p) => p,
+        Err(_) => return false,
+    };
+    
+    let manager = unsafe { &mut *(handle as *mut InputManager) };
+    manager.add_profile(profile.device_name.clone(), profile.clone());
+    match manager.load_profile(&profile.device_name) {
+        Ok(_) => true,
+        Err(_) => false,
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn fpv_input_load_taranis_profile(handle: *mut FpvInputHandle) -> bool {
+    if handle.is_null() {
+        return false;
+    }
+    
+    let manager = unsafe { &mut *(handle as *mut InputManager) };
+    manager.load_profile("Taranis").is_ok()
+}
+
+#[no_mangle]
+pub extern "C" fn fpv_input_update(
+    handle: *mut FpvInputHandle,
+    out_state: *mut FpvInputState,
+) -> bool {
+    if handle.is_null() || out_state.is_null() {
+        return false;
+    }
+    
+    let manager = unsafe { &mut *(handle as *mut InputManager) };
+    let state = manager.update();
+    
+    unsafe {
+        *out_state = state.into();
+    }
+    
+    true
+}
+
+#[no_mangle]
+pub extern "C" fn fpv_input_get_state(
+    handle: *const FpvInputHandle,
+    out_state: *mut FpvInputState,
+) -> bool {
+    if handle.is_null() || out_state.is_null() {
+        return false;
+    }
+    
+    let manager = unsafe { &*(handle as *const InputManager) };
+    let state = manager.get_state();
+    
+    unsafe {
+        *out_state = state.into();
+    }
+    
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -463,5 +638,100 @@ deadband = 0.0
         assert!(success, "Should set rate config from TOML");
         
         fpv_quad_destroy(handle);
+    }
+    
+    #[test]
+    fn test_ffi_input_create_destroy() {
+        let handle = fpv_input_create();
+        assert!(!handle.is_null(), "Should create input handle");
+        fpv_input_destroy(handle);
+    }
+    
+    #[test]
+    fn test_ffi_input_taranis_profile() {
+        let handle = fpv_input_create();
+        assert!(!handle.is_null());
+        
+        let success = fpv_input_load_taranis_profile(handle);
+        assert!(success, "Should load Taranis profile");
+        
+        fpv_input_destroy(handle);
+    }
+    
+    #[test]
+    fn test_ffi_input_custom_profile() {
+        let handle = fpv_input_create();
+        assert!(!handle.is_null());
+        
+        let profile_toml = CString::new(r#"
+device_name = "Test Controller"
+
+[throttle]
+axis = 2
+inverted = true
+min = -1.0
+center = -1.0
+max = 1.0
+deadband = 0.0
+
+[roll]
+axis = 0
+inverted = false
+min = -1.0
+center = 0.0
+max = 1.0
+deadband = 0.02
+
+[pitch]
+axis = 1
+inverted = true
+min = -1.0
+center = 0.0
+max = 1.0
+deadband = 0.02
+
+[yaw]
+axis = 3
+inverted = false
+min = -1.0
+center = 0.0
+max = 1.0
+deadband = 0.02
+
+arm_button = 4
+mode_button = 5
+        "#).unwrap();
+        
+        let success = fpv_input_load_profile_toml(handle, profile_toml.as_ptr());
+        assert!(success, "Should load custom profile from TOML");
+        
+        fpv_input_destroy(handle);
+    }
+    
+    #[test]
+    fn test_ffi_input_state_polling() {
+        let handle = fpv_input_create();
+        assert!(!handle.is_null());
+        
+        fpv_input_load_taranis_profile(handle);
+        
+        let mut state = FpvInputState {
+            throttle: 0.0,
+            roll: 0.0,
+            pitch: 0.0,
+            yaw: 0.0,
+            armed: false,
+            mode: 0,
+        };
+        
+        let success = fpv_input_update(handle, &mut state as *mut FpvInputState);
+        assert!(success, "Should update input state");
+        
+        assert!(state.throttle >= 0.0 && state.throttle <= 1.0, "Throttle should be normalized");
+        assert!(state.roll >= -1.0 && state.roll <= 1.0, "Roll should be normalized");
+        assert!(state.pitch >= -1.0 && state.pitch <= 1.0, "Pitch should be normalized");
+        assert!(state.yaw >= -1.0 && state.yaw <= 1.0, "Yaw should be normalized");
+        
+        fpv_input_destroy(handle);
     }
 }

@@ -117,4 +117,9 @@ private:
 
 	float KeyboardThrottle = 0.0f;
 	const float KeyboardThrottleRate = 1.0f;
+	
+	struct FpvInputHandle* InputHandle = nullptr;
+	
+public:
+	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 };
