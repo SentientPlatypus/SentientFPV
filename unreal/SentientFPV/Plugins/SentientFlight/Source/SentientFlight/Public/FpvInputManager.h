@@ -99,6 +99,7 @@ protected:
 	bool bEnableKeyboardFallback = true;
 
 private:
+	bool AnyFlightKeyDown() const;
 	void UpdateRawInput();
 	void UpdateKeyboardFallback();
 	float ReadRawAxis(int32 AxisIndex) const;

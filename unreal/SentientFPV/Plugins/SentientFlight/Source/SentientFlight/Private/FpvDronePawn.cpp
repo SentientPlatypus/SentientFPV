@@ -1,4 +1,6 @@
 #include "FpvDronePawn.h"
+#include "FpvInputManager.h"
+#include "GameFramework/PlayerController.h"
 #include "Engine/World.h"
 #include "DrawDebugHelpers.h"
 #include "CollisionQueryParams.h"
@@ -17,6 +19,9 @@ AFpvDronePawn::AFpvDronePawn()
 	FpvCamera->SetupAttachment(DroneMesh);
 	FpvCamera->SetRelativeLocation(FVector(10.0f, 0.0f, 5.0f));
 	FpvCamera->bUsePawnControlRotation = false;
+
+	InputManager = CreateDefaultSubobject<UFpvInputManager>(TEXT("InputManager"));
+	AutoPossessPlayer = EAutoReceiveInput::Player0;
 }
 
 void AFpvDronePawn::BeginPlay()
@@ -53,6 +58,10 @@ void AFpvDronePawn::Tick(float DeltaTime)
 
 	if (DroneState == EFpvDroneState::Crashed)
 	{
+		if (APlayerController* PC = Cast<APlayerController>(GetController()))
+		{
+			if (PC->WasInputKeyJustPressed(EKeys::R)) { ResetDrone(); return; }
+		}
 		CrashTimer -= DeltaTime;
 		if (CrashTimer <= 0.0f)
 		{
@@ -61,21 +70,40 @@ void AFpvDronePawn::Tick(float DeltaTime)
 		return;
 	}
 
+	PollInput();
 	StepPhysicsSimulation(DeltaTime);
 	HandleCollision();
+}
+
+void AFpvDronePawn::PollInput()
+{
+	if (InputManager)
+	{
+		InputManager->GetStickInputs(ThrottleInput, RollInput, PitchInput, YawInput);
+		if (InputManager->IsArmButtonPressed())
+		{
+			ToggleArm();
+		}
+	}
+
+	if (APlayerController* PC = Cast<APlayerController>(GetController()))
+	{
+		if (PC->WasInputKeyJustPressed(EKeys::Enter))
+		{
+			ToggleArm();
+		}
+		if (PC->WasInputKeyJustPressed(EKeys::R))
+		{
+			ResetDrone();
+		}
+	}
 }
 
 void AFpvDronePawn::SetupPlayerInputComponent(UInputComponent* PlayerInputComponent)
 {
 	Super::SetupPlayerInputComponent(PlayerInputComponent);
 
-	PlayerInputComponent->BindAxis("Throttle", this, &AFpvDronePawn::InputThrottle);
-	PlayerInputComponent->BindAxis("Roll", this, &AFpvDronePawn::InputRoll);
-	PlayerInputComponent->BindAxis("Pitch", this, &AFpvDronePawn::InputPitch);
-	PlayerInputComponent->BindAxis("Yaw", this, &AFpvDronePawn::InputYaw);
 
-	PlayerInputComponent->BindAction("Arm", IE_Pressed, this, &AFpvDronePawn::ToggleArm);
-	PlayerInputComponent->BindAction("Reset", IE_Pressed, this, &AFpvDronePawn::ResetDrone);
 }
 
 void AFpvDronePawn::InitializeRustSimulation()
@@ -233,10 +261,11 @@ FVector AFpvDronePawn::RustToUnrealPosition(const FpvVector3& RustPos) const
 
 FQuat AFpvDronePawn::RustToUnrealRotation(const FpvQuaternion& RustQuat) const
 {
+	// Mirror across Y (right-handed Y-left -> left-handed Y-right): (x, y, z) -> (-x, y, -z)
 	return FQuat(
-		RustQuat.x,
-		-RustQuat.y,
-		RustQuat.z,
+		-RustQuat.x,
+		RustQuat.y,
+		-RustQuat.z,
 		RustQuat.w
 	);
 }
@@ -254,9 +283,9 @@ FpvQuaternion AFpvDronePawn::UnrealToRustQuaternion(const FQuat& UnrealQuat) con
 {
 	FpvQuaternion Result;
 	Result.w = UnrealQuat.W;
-	Result.x = UnrealQuat.X;
-	Result.y = -UnrealQuat.Y;
-	Result.z = UnrealQuat.Z;
+	Result.x = -UnrealQuat.X;
+	Result.y = UnrealQuat.Y;
+	Result.z = -UnrealQuat.Z;
 	return Result;
 }
 

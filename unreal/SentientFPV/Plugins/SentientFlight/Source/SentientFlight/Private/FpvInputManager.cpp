@@ -1,4 +1,5 @@
 #include "FpvInputManager.h"
+#include "GameFramework/PlayerController.h"
 extern "C" {
 #include "fpv_ffi.h"
 }
@@ -107,11 +108,12 @@ void UFpvInputManager::TickComponent(float DeltaTime, ELevelTick TickType, FActo
 {
 	Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
 
-	if (InputHandle && fpv_input_has_controller(InputHandle))
+	const bool bRadio = InputHandle && fpv_input_has_controller(InputHandle);
+	if (bRadio)
 	{
 		UpdateRawInput();
 	}
-	else if (bEnableKeyboardFallback)
+	if (bEnableKeyboardFallback && (!bRadio || KeyboardThrottle > 0.0f || AnyFlightKeyDown()))
 	{
 		UpdateKeyboardFallback();
 	}
@@ -256,5 +258,23 @@ float UFpvInputManager::ReadRawAxis(int32 AxisIndex) const
 
 bool UFpvInputManager::ReadRawButton(int32 ButtonIndex) const
 {
+	return false;
+}
+
+bool UFpvInputManager::AnyFlightKeyDown() const
+{
+	APlayerController* PC = GetWorld() ? GetWorld()->GetFirstPlayerController() : nullptr;
+	if (!PC)
+	{
+		return false;
+	}
+	static const FKey Keys[] = { EKeys::SpaceBar, EKeys::LeftShift, EKeys::W, EKeys::A, EKeys::S, EKeys::D, EKeys::Q, EKeys::E };
+	for (const FKey& K : Keys)
+	{
+		if (PC->IsInputKeyDown(K))
+		{
+			return true;
+		}
+	}
 	return false;
 }

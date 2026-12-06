@@ -61,6 +61,9 @@ protected:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components")
 	UCameraComponent* FpvCamera;
 
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components")
+	class UFpvInputManager* InputManager;
+
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "FPV Camera")
 	float CameraUptiltDegrees = 30.0f;
 
@@ -81,6 +84,7 @@ protected:
 
 private:
 	void InitializeRustSimulation();
+	void PollInput();
 	void StepPhysicsSimulation(float DeltaTime);
 	void HandleCollision();
 	void ApplySimulationToActor(const FpvState& State);
