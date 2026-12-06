@@ -406,7 +406,6 @@ impl Quad {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use approx::assert_relative_eq;
     
     #[test]
     fn test_hover_throttle() {
@@ -444,7 +443,65 @@ mod tests {
     }
     
     #[test]
-    fn test_airmode() {
+    fn test_step_response_settling() {
+        let config = QuadConfig::freestyle_5inch();
+        let pid_config = PidConfig::default();
+        let rate_config = RateConfig::default();
+        
+        let roll_setpoint = rate_config.apply_roll(0.3);
+        let mut quad = Quad::new(config, pid_config, rate_config);
+        
+        for _ in 0..5000 {
+            quad.step(0.001, [0.2, 0.3, 0.0, 0.0], true);
+        }
+        
+        let body_rates = quad.state.angular_velocity * 180.0 / std::f32::consts::PI;
+        
+        let error = (body_rates.x - roll_setpoint).abs();
+        assert!(error < 50.0, "Step response should settle within 50 deg/s, error={}", error);
+        
+        let motors = quad.get_motor_outputs();
+        assert!(motors.iter().all(|&m| m >= 0.0 && m <= 1.0), "Motors within range");
+    }
+    
+    #[test]
+    fn test_mixer_saturation() {
+        let config = QuadConfig::freestyle_5inch();
+        let pid_config = PidConfig::default();
+        let rate_config = RateConfig::default();
+        
+        let quad = Quad::new(config, pid_config, rate_config);
+        
+        let mut motor_mix = [1.5, -0.3, 0.8, 1.2];
+        quad.apply_airmode(&mut motor_mix, 0.5);
+        
+        assert!(motor_mix.iter().all(|&m| m >= 0.0 && m <= 1.0), 
+                "All motors should be clamped to [0, 1]: {:?}", motor_mix);
+    }
+    
+    #[test]
+    fn test_airmode_zero_throttle() {
+        let config = QuadConfig::freestyle_5inch();
+        let pid_config = PidConfig::default();
+        let rate_config = RateConfig::default();
+        
+        let quad = Quad::new(config, pid_config, rate_config);
+        
+        let mut motor_mix = [-0.5, 0.5, 0.3, -0.3];
+        
+        quad.apply_airmode(&mut motor_mix, 0.0);
+        
+        assert!(motor_mix.iter().all(|&m| m >= 0.0 && m <= 1.0), 
+                "Airmode should preserve control at zero throttle: {:?}", motor_mix);
+        
+        let range_after = motor_mix.iter().copied().fold(f32::NEG_INFINITY, f32::max)
+            - motor_mix.iter().copied().fold(f32::INFINITY, f32::min);
+        
+        assert!(range_after > 0.3, "Should preserve reasonable control authority");
+    }
+    
+    #[test]
+    fn test_airmode_preserves_differential() {
         let config = QuadConfig::freestyle_5inch();
         let pid_config = PidConfig::default();
         let rate_config = RateConfig::default();
@@ -463,5 +520,25 @@ mod tests {
         
         assert!(range_after > 0.5);
         assert!(range_after <= range_before);
+    }
+    
+    #[test]
+    fn test_motor_outputs_valid_range() {
+        let config = QuadConfig::freestyle_5inch();
+        let pid_config = PidConfig::default();
+        let rate_config = RateConfig::default();
+        
+        let mut quad = Quad::new(config, pid_config, rate_config);
+        
+        for _ in 0..5000 {
+            quad.step(0.001, [0.4, 0.8, 0.5, 0.3], true);
+        }
+        
+        let motors = quad.get_motor_outputs();
+        
+        assert!(motors.iter().all(|&m| m >= 0.0 && m <= 1.0), 
+                "All motors should be in valid range [0, 1]: {:?}", motors);
+        
+        assert!(motors.iter().any(|&m| m > 0.1), "At least one motor should be spinning");
     }
 }

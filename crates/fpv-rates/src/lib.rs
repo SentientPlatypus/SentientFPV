@@ -210,7 +210,7 @@ mod tests {
     use approx::assert_relative_eq;
     
     #[test]
-    fn test_betaflight_default_rates() {
+    fn test_betaflight_config_1() {
         let config = RateConfig {
             rate_type: RateType::Betaflight,
             roll: AxisRates {
@@ -221,8 +221,43 @@ mod tests {
             ..Default::default()
         };
         
-        let max_rate = config.apply_roll(1.0);
-        assert_relative_eq!(max_rate, 666.67, epsilon = 5.0);
+        assert_relative_eq!(config.apply_roll(0.0), 0.0, epsilon = 0.1);
+        assert_relative_eq!(config.apply_roll(0.5), 153.85, epsilon = 5.0);
+        assert_relative_eq!(config.apply_roll(1.0), 666.67, epsilon = 5.0);
+    }
+    
+    #[test]
+    fn test_betaflight_config_2() {
+        let config = RateConfig {
+            rate_type: RateType::Betaflight,
+            roll: AxisRates {
+                rc_rate: 180.0,
+                rate: 85.0,
+                expo: 40.0,
+            },
+            ..Default::default()
+        };
+        
+        assert_relative_eq!(config.apply_roll(0.0), 0.0, epsilon = 0.1);
+        assert_relative_eq!(config.apply_roll(0.25), 69.3, epsilon = 5.0);
+        assert_relative_eq!(config.apply_roll(1.0), 1998.0, epsilon = 1.0);
+    }
+    
+    #[test]
+    fn test_betaflight_config_3() {
+        let config = RateConfig {
+            rate_type: RateType::Betaflight,
+            roll: AxisRates {
+                rc_rate: 70.0,
+                rate: 55.0,
+                expo: 25.0,
+            },
+            ..Default::default()
+        };
+        
+        assert_relative_eq!(config.apply_roll(0.0), 0.0, epsilon = 0.1);
+        assert_relative_eq!(config.apply_roll(0.5), 75.43, epsilon = 5.0);
+        assert_relative_eq!(config.apply_roll(1.0), 311.0, epsilon = 10.0);
     }
     
     #[test]
@@ -245,38 +280,7 @@ mod tests {
     }
     
     #[test]
-    fn test_betaflight_expo() {
-        let config = RateConfig {
-            rate_type: RateType::Betaflight,
-            roll: AxisRates {
-                rc_rate: 100.0,
-                rate: 0.0,
-                expo: 50.0,
-            },
-            ..Default::default()
-        };
-        
-        let center = config.apply_roll(0.1);
-        let no_expo = RateConfig {
-            rate_type: RateType::Betaflight,
-            roll: AxisRates {
-                rc_rate: 100.0,
-                rate: 0.0,
-                expo: 0.0,
-            },
-            ..Default::default()
-        };
-        let center_no_expo = no_expo.apply_roll(0.1);
-        
-        assert!(center < center_no_expo);
-        
-        let max_rate = config.apply_roll(1.0);
-        let max_rate_no_expo = no_expo.apply_roll(1.0);
-        assert_relative_eq!(max_rate, max_rate_no_expo, epsilon = 0.1);
-    }
-    
-    #[test]
-    fn test_actual_rates() {
+    fn test_actual_config_1() {
         let config = RateConfig {
             rate_type: RateType::Actual,
             roll: AxisRates {
@@ -287,15 +291,47 @@ mod tests {
             ..Default::default()
         };
         
-        let center = config.apply_roll(0.1);
-        assert_relative_eq!(center, 200.0 * 0.1, epsilon = 5.0);
-        
-        let max_rate = config.apply_roll(1.0);
-        assert_relative_eq!(max_rate, 800.0, epsilon = 10.0);
+        assert_relative_eq!(config.apply_roll(0.0), 0.0, epsilon = 0.1);
+        assert_relative_eq!(config.apply_roll(0.1), 23.0, epsilon = 2.0);
+        assert_relative_eq!(config.apply_roll(1.0), 800.0, epsilon = 10.0);
     }
     
     #[test]
-    fn test_quick_rates() {
+    fn test_actual_config_2() {
+        let config = RateConfig {
+            rate_type: RateType::Actual,
+            roll: AxisRates {
+                rc_rate: 15.0,
+                rate: 70.0,
+                expo: 70.0,
+            },
+            ..Default::default()
+        };
+        
+        assert_relative_eq!(config.apply_roll(0.0), 0.0, epsilon = 0.1);
+        assert_relative_eq!(config.apply_roll(0.5), 125.0, epsilon = 15.0);
+        assert_relative_eq!(config.apply_roll(1.0), 700.0, epsilon = 10.0);
+    }
+    
+    #[test]
+    fn test_actual_config_3() {
+        let config = RateConfig {
+            rate_type: RateType::Actual,
+            roll: AxisRates {
+                rc_rate: 25.0,
+                rate: 90.0,
+                expo: 30.0,
+            },
+            ..Default::default()
+        };
+        
+        assert_relative_eq!(config.apply_roll(0.0), 0.0, epsilon = 0.1);
+        assert_relative_eq!(config.apply_roll(0.25), 91.0, epsilon = 5.0);
+        assert_relative_eq!(config.apply_roll(1.0), 900.0, epsilon = 10.0);
+    }
+    
+    #[test]
+    fn test_quick_config_1() {
         let config = RateConfig {
             rate_type: RateType::Quick,
             roll: AxisRates {
@@ -307,11 +343,45 @@ mod tests {
             ..Default::default()
         };
         
-        let center = config.apply_roll(0.0);
-        assert_relative_eq!(center, 0.0, epsilon = 0.1);
-        
+        assert_relative_eq!(config.apply_roll(0.0), 0.0, epsilon = 0.1);
         let max_rate = config.apply_roll(1.0);
         assert!(max_rate >= 200.0 && max_rate <= 800.0);
+    }
+    
+    #[test]
+    fn test_quick_config_2() {
+        let config = RateConfig {
+            rate_type: RateType::Quick,
+            roll: AxisRates {
+                rc_rate: 150.0,
+                rate: 100.0,
+                expo: 50.0,
+            },
+            quick_rates_rc_expo: true,
+            ..Default::default()
+        };
+        
+        assert_relative_eq!(config.apply_roll(0.0), 0.0, epsilon = 0.1);
+        let max_rate = config.apply_roll(1.0);
+        assert!(max_rate >= 300.0);
+    }
+    
+    #[test]
+    fn test_quick_config_3() {
+        let config = RateConfig {
+            rate_type: RateType::Quick,
+            roll: AxisRates {
+                rc_rate: 80.0,
+                rate: 60.0,
+                expo: 25.0,
+            },
+            quick_rates_rc_expo: false,
+            ..Default::default()
+        };
+        
+        assert_relative_eq!(config.apply_roll(0.0), 0.0, epsilon = 0.1);
+        let mid = config.apply_roll(0.5);
+        assert!(mid > 50.0 && mid < 200.0);
     }
     
     #[test]

@@ -315,3 +315,153 @@ pub extern "C" fn fpv_free_string(s: *mut c_char) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::CString;
+    
+    #[test]
+    fn test_ffi_create_destroy() {
+        let preset = CString::new("freestyle_5inch").unwrap();
+        let handle = fpv_quad_create_preset(preset.as_ptr());
+        
+        assert!(!handle.is_null(), "Should create quad handle");
+        
+        fpv_quad_destroy(handle);
+    }
+    
+    #[test]
+    fn test_ffi_step_round_trip() {
+        let preset = CString::new("freestyle_5inch").unwrap();
+        let handle = fpv_quad_create_preset(preset.as_ptr());
+        assert!(!handle.is_null());
+        
+        let sticks = [0.15f32, 0.0, 0.0, 0.0];
+        let mut result = FpvStepResult {
+            state: FpvState {
+                position: FpvVector3 { x: 0.0, y: 0.0, z: 0.0 },
+                velocity: FpvVector3 { x: 0.0, y: 0.0, z: 0.0 },
+                orientation: FpvQuaternion { w: 1.0, x: 0.0, y: 0.0, z: 0.0 },
+                angular_velocity: FpvVector3 { x: 0.0, y: 0.0, z: 0.0 },
+            },
+            motor_outputs: [0.0; 4],
+        };
+        
+        for _ in 0..1000 {
+            let success = fpv_quad_step(
+                handle,
+                0.001,
+                sticks.as_ptr(),
+                true,
+                &mut result as *mut FpvStepResult,
+            );
+            assert!(success, "Step should succeed");
+        }
+        
+        assert!(result.state.position.z > 0.5, "Quad should rise with throttle");
+        assert!(result.motor_outputs.iter().all(|&m| m > 0.0), "Motors should spin");
+        
+        fpv_quad_destroy(handle);
+    }
+    
+    #[test]
+    fn test_ffi_teleport() {
+        let preset = CString::new("freestyle_5inch").unwrap();
+        let handle = fpv_quad_create_preset(preset.as_ptr());
+        assert!(!handle.is_null());
+        
+        let new_pos = FpvVector3 { x: 10.0, y: 5.0, z: 2.0 };
+        let new_rot = FpvQuaternion { w: 1.0, x: 0.0, y: 0.0, z: 0.0 };
+        
+        let success = fpv_quad_teleport(handle, new_pos, new_rot);
+        assert!(success, "Teleport should succeed");
+        
+        let mut state = FpvState {
+            position: FpvVector3 { x: 0.0, y: 0.0, z: 0.0 },
+            velocity: FpvVector3 { x: 0.0, y: 0.0, z: 0.0 },
+            orientation: FpvQuaternion { w: 1.0, x: 0.0, y: 0.0, z: 0.0 },
+            angular_velocity: FpvVector3 { x: 0.0, y: 0.0, z: 0.0 },
+        };
+        
+        let success = fpv_quad_get_state(handle, &mut state as *mut FpvState);
+        assert!(success);
+        
+        assert!((state.position.x - 10.0).abs() < 0.01, "Position should match teleport");
+        assert!((state.position.y - 5.0).abs() < 0.01);
+        assert!((state.position.z - 2.0).abs() < 0.01);
+        
+        fpv_quad_destroy(handle);
+    }
+    
+    #[test]
+    fn test_ffi_collision_impulse() {
+        let preset = CString::new("freestyle_5inch").unwrap();
+        let handle = fpv_quad_create_preset(preset.as_ptr());
+        assert!(!handle.is_null());
+        
+        let mut state = FpvState {
+            position: FpvVector3 { x: 0.0, y: 0.0, z: 0.0 },
+            velocity: FpvVector3 { x: 0.0, y: 0.0, z: 0.0 },
+            orientation: FpvQuaternion { w: 1.0, x: 0.0, y: 0.0, z: 0.0 },
+            angular_velocity: FpvVector3 { x: 0.0, y: 0.0, z: 0.0 },
+        };
+        
+        fpv_quad_get_state(handle, &mut state as *mut FpvState);
+        
+        let impulse = FpvVector3 { x: 0.0, y: 0.0, z: 1.0 };
+        let contact = FpvVector3 { x: 0.0, y: 0.0, z: 1.0 };
+        
+        let success = fpv_quad_apply_collision_impulse(handle, impulse, contact);
+        assert!(success);
+        
+        let mut new_state = FpvState {
+            position: FpvVector3 { x: 0.0, y: 0.0, z: 0.0 },
+            velocity: FpvVector3 { x: 0.0, y: 0.0, z: 0.0 },
+            orientation: FpvQuaternion { w: 1.0, x: 0.0, y: 0.0, z: 0.0 },
+            angular_velocity: FpvVector3 { x: 0.0, y: 0.0, z: 0.0 },
+        };
+        
+        fpv_quad_get_state(handle, &mut new_state as *mut FpvState);
+        
+        assert!(new_state.velocity.z > state.velocity.z, "Impulse should affect velocity");
+        
+        fpv_quad_destroy(handle);
+    }
+    
+    #[test]
+    fn test_ffi_rate_config() {
+        let preset = CString::new("freestyle_5inch").unwrap();
+        let handle = fpv_quad_create_preset(preset.as_ptr());
+        assert!(!handle.is_null());
+        
+        let rate_toml = CString::new(r#"
+rate_type = "Actual"
+
+[roll]
+rc_rate = 25.0
+rate = 80.0
+expo = 50.0
+
+[pitch]
+rc_rate = 25.0
+rate = 80.0
+expo = 50.0
+
+[yaw]
+rc_rate = 20.0
+rate = 70.0
+expo = 40.0
+
+[throttle]
+mid = 0.5
+expo = 0.0
+deadband = 0.0
+        "#).unwrap();
+        
+        let success = fpv_quad_set_rate_config(handle, rate_toml.as_ptr());
+        assert!(success, "Should set rate config from TOML");
+        
+        fpv_quad_destroy(handle);
+    }
+}
