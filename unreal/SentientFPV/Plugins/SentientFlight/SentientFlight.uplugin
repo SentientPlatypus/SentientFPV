@@ -1,0 +1,24 @@
+{
+	"FileVersion": 3,
+	"Version": 1,
+	"VersionName": "1.0",
+	"FriendlyName": "SentientFlight",
+	"Description": "High-fidelity FPV quadcopter flight simulation powered by Rust",
+	"Category": "Simulation",
+	"CreatedBy": "Geneustace Wicaksono",
+	"CreatedByURL": "https://github.com/SentientPlatypus/SentientFPV",
+	"DocsURL": "",
+	"MarketplaceURL": "",
+	"SupportURL": "",
+	"CanContainContent": true,
+	"IsBetaVersion": false,
+	"IsExperimentalVersion": false,
+	"Installed": false,
+	"Modules": [
+		{
+			"Name": "SentientFlight",
+			"Type": "Runtime",
+			"LoadingPhase": "Default"
+		}
+	]
+}

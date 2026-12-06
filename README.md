@@ -415,6 +415,33 @@ cargo build -p fpv-ffi --release
 - `fpv-core`: PID tracks rate setpoint ✓
 - `fpv-core`: Airmode preserves motor range ✓
 
+## Unreal Engine 5.8 Integration
+
+The `unreal/` directory contains a complete UE 5.8 C++ project with the FPV drone game:
+
+**Features:**
+- **SentientFlight plugin**: Links Rust `fpv-ffi` library (Windows x64 MSVC)
+- **Drone Pawn**: Fixed-timestep physics (2ms), NED→UE coordinate conversion, collision handling (crash/bounce)
+- **FPV camera**: Configurable uptilt (default 30°) and FOV (default 120°)
+- **Radio input**: FrSky Taranis over USB (DirectInput joystick), with keyboard fallback
+- **FreeFly map**: Procedurally generated gates, pillars, and bando structure using engine content
+- **OSD**: Armed state, throttle bar, speed, motor outputs
+
+**Quick start (Windows):**
+```powershell
+# 1. Build Rust FFI
+cd unreal/SentientFPV/scripts
+.\build_ffi.ps1
+
+# 2. Generate VS project files (right-click .uproject or use UE tools)
+
+# 3. Build in Visual Studio 2022 (Development Editor, Win64)
+
+# 4. Open SentientFPV.uproject and press Play
+```
+
+See [`unreal/README.md`](unreal/README.md) for detailed Windows build instructions, controller setup, and configuration.
+
 ## License
 
 MIT

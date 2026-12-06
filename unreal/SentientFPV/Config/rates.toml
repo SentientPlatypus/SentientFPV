@@ -1,0 +1,41 @@
+# FPV Rate Configuration
+# Compatible with Betaflight rates
+
+rate_type = "Betaflight"  # Options: "Betaflight", "Actual", "Quick"
+quick_rates_rc_expo = false
+
+[roll]
+rc_rate = 100.0   # RC Rate (Betaflight: 0-255, affects center sensitivity)
+rate = 70.0       # Super Rate (Betaflight: 0-100, affects max rate)
+expo = 0.0        # RC Expo (0-100, affects stick curve)
+
+[pitch]
+rc_rate = 100.0
+rate = 70.0
+expo = 0.0
+
+[yaw]
+rc_rate = 100.0
+rate = 70.0
+expo = 0.0
+
+[throttle]
+mid = 0.5         # Throttle mid point (0-1)
+expo = 0.0        # Throttle expo (0-1)
+deadband = 0.0    # Throttle deadband (0-1)
+
+# Example profiles:
+# 
+# Freestyle (aggressive):
+# rate_type = "Betaflight"
+# [roll]
+# rc_rate = 180.0
+# rate = 90.0
+# expo = 50.0
+#
+# Cinematic (smooth):
+# rate_type = "Actual"
+# [roll]
+# rc_rate = 20.0  # Center sensitivity (20 * 10 = 200 deg/s)
+# rate = 60.0     # Max rate (60 * 10 = 600 deg/s)
+# expo = 60.0

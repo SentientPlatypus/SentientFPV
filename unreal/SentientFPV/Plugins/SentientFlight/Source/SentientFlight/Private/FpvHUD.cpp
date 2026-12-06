@@ -1,0 +1,153 @@
+#include "FpvHUD.h"
+#include "Engine/Canvas.h"
+#include "Engine/Font.h"
+#include "CanvasItem.h"
+
+AFpvHUD::AFpvHUD()
+{
+	static ConstructorHelpers::FObjectFinder<UFont> FontObj(TEXT("/Engine/EngineFonts/RobotoDistanceField"));
+	if (FontObj.Succeeded())
+	{
+		HUDFont = FontObj.Object;
+	}
+}
+
+void AFpvHUD::DrawHUD()
+{
+	Super::DrawHUD();
+
+	if (!CachedDrone && GetOwningPawn())
+	{
+		CachedDrone = Cast<AFpvDronePawn>(GetOwningPawn());
+	}
+
+	if (CachedDrone)
+	{
+		DrawOSD();
+	}
+}
+
+void AFpvHUD::DrawOSD()
+{
+	DrawCrosshair();
+
+	bool bArmed = CachedDrone->IsArmed();
+	DrawArmedIndicator(bArmed);
+
+	float Throttle = CachedDrone->GetThrottlePercent();
+	DrawThrottleBar(Throttle);
+
+	FVector Velocity = CachedDrone->GetVelocityCms();
+	float Speed = Velocity.Size();
+	DrawVelocity(Speed);
+
+	float M1, M2, M3, M4;
+	CachedDrone->GetMotorOutputs(M1, M2, M3, M4);
+	DrawMotorOutputs(M1, M2, M3, M4);
+}
+
+void AFpvHUD::DrawCrosshair()
+{
+	float CenterX = Canvas->ClipX * 0.5f;
+	float CenterY = Canvas->ClipY * 0.5f;
+	
+	float CrosshairSize = 10.0f;
+	float CrosshairThickness = 2.0f;
+
+	FCanvasLineItem HLine(
+		FVector2D(CenterX - CrosshairSize, CenterY),
+		FVector2D(CenterX + CrosshairSize, CenterY)
+	);
+	HLine.SetColor(FLinearColor::Green);
+	HLine.LineThickness = CrosshairThickness;
+	Canvas->DrawItem(HLine);
+
+	FCanvasLineItem VLine(
+		FVector2D(CenterX, CenterY - CrosshairSize),
+		FVector2D(CenterX, CenterY + CrosshairSize)
+	);
+	VLine.SetColor(FLinearColor::Green);
+	VLine.LineThickness = CrosshairThickness;
+	Canvas->DrawItem(VLine);
+}
+
+void AFpvHUD::DrawArmedIndicator(bool bArmed)
+{
+	FString ArmedText = bArmed ? TEXT("ARMED") : TEXT("DISARMED");
+	FLinearColor TextColor = bArmed ? FLinearColor::Red : FLinearColor::White;
+
+	float TextX = 50.0f;
+	float TextY = 50.0f;
+
+	FCanvasTextItem TextItem(FVector2D(TextX, TextY), FText::FromString(ArmedText), HUDFont, TextColor);
+	TextItem.Scale = FVector2D(1.5f, 1.5f);
+	Canvas->DrawItem(TextItem);
+}
+
+void AFpvHUD::DrawThrottleBar(float ThrottlePercent)
+{
+	float BarX = 50.0f;
+	float BarY = 100.0f;
+	float BarWidth = 20.0f;
+	float BarHeight = 200.0f;
+
+	FCanvasTileItem BackgroundItem(FVector2D(BarX, BarY), FVector2D(BarWidth, BarHeight), FLinearColor(0.2f, 0.2f, 0.2f, 0.5f));
+	BackgroundItem.BlendMode = SE_BLEND_Translucent;
+	Canvas->DrawItem(BackgroundItem);
+
+	float FillHeight = (ThrottlePercent / 100.0f) * BarHeight;
+	float FillY = BarY + BarHeight - FillHeight;
+
+	FLinearColor FillColor = FLinearColor::Green;
+	if (ThrottlePercent > 80.0f)
+	{
+		FillColor = FLinearColor::Yellow;
+	}
+
+	FCanvasTileItem FillItem(FVector2D(BarX, FillY), FVector2D(BarWidth, FillHeight), FillColor);
+	FillItem.BlendMode = SE_BLEND_Translucent;
+	Canvas->DrawItem(FillItem);
+
+	FString ThrottleText = FString::Printf(TEXT("THR: %d%%"), FMath::RoundToInt(ThrottlePercent));
+	FCanvasTextItem TextItem(FVector2D(BarX, BarY + BarHeight + 10.0f), FText::FromString(ThrottleText), HUDFont, FLinearColor::White);
+	Canvas->DrawItem(TextItem);
+}
+
+void AFpvHUD::DrawVelocity(float SpeedCms)
+{
+	float SpeedMs = SpeedCms / 100.0f;
+	float SpeedKmh = SpeedMs * 3.6f;
+
+	FString SpeedText = FString::Printf(TEXT("SPEED: %.1f km/h"), SpeedKmh);
+	
+	float TextX = Canvas->ClipX - 300.0f;
+	float TextY = 50.0f;
+
+	FCanvasTextItem TextItem(FVector2D(TextX, TextY), FText::FromString(SpeedText), HUDFont, FLinearColor::White);
+	TextItem.Scale = FVector2D(1.2f, 1.2f);
+	Canvas->DrawItem(TextItem);
+}
+
+void AFpvHUD::DrawMotorOutputs(float M1, float M2, float M3, float M4)
+{
+	float StartX = Canvas->ClipX - 300.0f;
+	float StartY = 100.0f;
+	float Spacing = 25.0f;
+
+	FString M1Text = FString::Printf(TEXT("M1: %.2f"), M1);
+	FString M2Text = FString::Printf(TEXT("M2: %.2f"), M2);
+	FString M3Text = FString::Printf(TEXT("M3: %.2f"), M3);
+	FString M4Text = FString::Printf(TEXT("M4: %.2f"), M4);
+
+	FCanvasTextItem M1Item(FVector2D(StartX, StartY), FText::FromString(M1Text), HUDFont, FLinearColor::Cyan);
+	Canvas->DrawItem(M1Item);
+
+	FCanvasTextItem M2Item(FVector2D(StartX, StartY + Spacing), FText::FromString(M2Text), HUDFont, FLinearColor::Cyan);
+	Canvas->DrawItem(M2Item);
+
+	FCanvasTextItem M3Item(FVector2D(StartX, StartY + Spacing * 2), FText::FromString(M3Text), HUDFont, FLinearColor::Cyan);
+	Canvas->DrawItem(M3Item);
+
+	FCanvasTextItem M4Item(FVector2D(StartX, StartY + Spacing * 3), FText::FromString(M4Text), HUDFont, FLinearColor::Cyan);
+	Canvas->DrawItem(M4Item);
+}

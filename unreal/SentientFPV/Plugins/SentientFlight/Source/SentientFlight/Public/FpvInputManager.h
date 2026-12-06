@@ -1,0 +1,120 @@
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Components/ActorComponent.h"
+#include "RawInput.h"
+#include "FpvInputManager.generated.h"
+
+USTRUCT(BlueprintType)
+struct FAxisCalibration
+{
+	GENERATED_BODY()
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Calibration")
+	int32 AxisIndex = 0;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Calibration")
+	bool bInverted = false;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Calibration")
+	float MinValue = -1.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Calibration")
+	float CenterValue = 0.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Calibration")
+	float MaxValue = 1.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Calibration")
+	float Deadband = 0.02f;
+
+	float Apply(float RawValue) const;
+};
+
+USTRUCT(BlueprintType)
+struct FRadioProfile
+{
+	GENERATED_BODY()
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Radio")
+	FString DeviceName = "FrSky Taranis";
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Radio")
+	FAxisCalibration Throttle;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Radio")
+	FAxisCalibration Roll;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Radio")
+	FAxisCalibration Pitch;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Radio")
+	FAxisCalibration Yaw;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Radio")
+	int32 ArmButton = 4;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Radio")
+	int32 ResetButton = 5;
+
+	static FRadioProfile TaranisUSB();
+};
+
+UCLASS(ClassGroup=(Custom), meta=(BlueprintSpawnableComponent))
+class SENTIENTFLIGHT_API UFpvInputManager : public UActorComponent
+{
+	GENERATED_BODY()
+
+public:
+	UFpvInputManager();
+
+protected:
+	virtual void BeginPlay() override;
+
+public:
+	virtual void TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction) override;
+
+	UFUNCTION(BlueprintCallable, Category = "FPV Input")
+	void SetRadioProfile(const FRadioProfile& Profile);
+
+	UFUNCTION(BlueprintCallable, Category = "FPV Input")
+	void LoadTaranisProfile();
+
+	UFUNCTION(BlueprintCallable, Category = "FPV Input")
+	bool DetectRadio();
+
+	UFUNCTION(BlueprintCallable, Category = "FPV Input")
+	void GetStickInputs(float& OutThrottle, float& OutRoll, float& OutPitch, float& OutYaw) const;
+
+	UFUNCTION(BlueprintCallable, Category = "FPV Input")
+	bool IsArmButtonPressed() const { return bArmButtonPressed; }
+
+	UFUNCTION(BlueprintCallable, Category = "FPV Input")
+	bool IsResetButtonPressed() const { return bResetButtonPressed; }
+
+protected:
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "FPV Input")
+	FRadioProfile CurrentProfile;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "FPV Input")
+	bool bEnableKeyboardFallback = true;
+
+private:
+	void UpdateRawInput();
+	void UpdateKeyboardFallback();
+	float ReadRawAxis(int32 AxisIndex) const;
+	bool ReadRawButton(int32 ButtonIndex) const;
+
+	float ThrottleValue = 0.0f;
+	float RollValue = 0.0f;
+	float PitchValue = 0.0f;
+	float YawValue = 0.0f;
+
+	bool bArmButtonPressed = false;
+	bool bResetButtonPressed = false;
+	bool bArmButtonWasPressed = false;
+	bool bResetButtonWasPressed = false;
+
+	float KeyboardThrottle = 0.0f;
+	const float KeyboardThrottleRate = 1.0f;
+};

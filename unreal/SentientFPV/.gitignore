@@ -1,0 +1,40 @@
+# Unreal Engine generated files
+Binaries/
+Intermediate/
+Saved/
+DerivedDataCache/
+.vs/
+*.sln
+*.suo
+*.opensdf
+*.sdf
+*.VC.db
+*.VC.opendb
+
+# Build artifacts
+Build/
+
+# VS Code
+.vscode/
+*.code-workspace
+
+# Rider
+.idea/
+*.DotSettings.user
+
+# Visual Studio user-specific files
+*.rsuser
+*.user
+*.userosscache
+*.sln.docstates
+
+# Visual Assist
+*.ncb
+*.aps
+
+# macOS
+.DS_Store
+
+# Plugin intermediate files
+Plugins/**/Binaries/
+Plugins/**/Intermediate/
