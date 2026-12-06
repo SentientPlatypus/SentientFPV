@@ -139,15 +139,15 @@ void AFpvHUD::DrawMotorOutputs(float M1, float M2, float M3, float M4)
 	FString M3Text = FString::Printf(TEXT("M3: %.2f"), M3);
 	FString M4Text = FString::Printf(TEXT("M4: %.2f"), M4);
 
-	FCanvasTextItem M1Item(FVector2D(StartX, StartY), FText::FromString(M1Text), HUDFont, FLinearColor::Cyan);
+	FCanvasTextItem M1Item(FVector2D(StartX, StartY), FText::FromString(M1Text), HUDFont, FLinearColor(0.f, 1.f, 1.f));
 	Canvas->DrawItem(M1Item);
 
-	FCanvasTextItem M2Item(FVector2D(StartX, StartY + Spacing), FText::FromString(M2Text), HUDFont, FLinearColor::Cyan);
+	FCanvasTextItem M2Item(FVector2D(StartX, StartY + Spacing), FText::FromString(M2Text), HUDFont, FLinearColor(0.f, 1.f, 1.f));
 	Canvas->DrawItem(M2Item);
 
-	FCanvasTextItem M3Item(FVector2D(StartX, StartY + Spacing * 2), FText::FromString(M3Text), HUDFont, FLinearColor::Cyan);
+	FCanvasTextItem M3Item(FVector2D(StartX, StartY + Spacing * 2), FText::FromString(M3Text), HUDFont, FLinearColor(0.f, 1.f, 1.f));
 	Canvas->DrawItem(M3Item);
 
-	FCanvasTextItem M4Item(FVector2D(StartX, StartY + Spacing * 3), FText::FromString(M4Text), HUDFont, FLinearColor::Cyan);
+	FCanvasTextItem M4Item(FVector2D(StartX, StartY + Spacing * 3), FText::FromString(M4Text), HUDFont, FLinearColor(0.f, 1.f, 1.f));
 	Canvas->DrawItem(M4Item);
 }

@@ -19,6 +19,10 @@
 		{
 			"Name": "SentientFlight",
 			"Enabled": true
+		},
+		{
+			"Name": "EnhancedInput",
+			"Enabled": true
 		}
 	],
 	"TargetPlatforms": [

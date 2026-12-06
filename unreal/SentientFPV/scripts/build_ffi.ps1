@@ -67,7 +67,8 @@ $HeaderDst = Join-Path $IncludeDir "fpv_ffi.h"
 Copy-Item -Path $HeaderSrc -Destination $HeaderDst -Force
 Write-Host "  Copied: fpv_ffi.h" -ForegroundColor Gray
 
-$LibSrc = Join-Path $TargetDir "fpv_ffi.lib"
+# Import library for the DLL (not the staticlib)
+$LibSrc = Join-Path $TargetDir "fpv_ffi.dll.lib"
 $LibDst = Join-Path $LibDir "fpv_ffi.lib"
 if (Test-Path $LibSrc) {
     Copy-Item -Path $LibSrc -Destination $LibDst -Force

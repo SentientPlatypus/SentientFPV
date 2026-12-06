@@ -13,11 +13,10 @@ public class SentientFlight : ModuleRules
 			"CoreUObject",
 			"Engine",
 			"InputCore",
-			"EnhancedInput",
-			"RawInput"
+			"EnhancedInput"
 		});
 
-		PrivateDependencyModuleNames.AddRange(new string[] { });
+		PrivateDependencyModuleNames.AddRange(new string[] { "Projects" });
 		
 		string ThirdPartyPath = Path.Combine(ModuleDirectory, "../ThirdParty");
 		string FpvFfiPath = Path.Combine(ThirdPartyPath, "fpv-ffi");
@@ -33,7 +32,7 @@ public class SentientFlight : ModuleRules
 			string DllPath = Path.Combine(LibPath, "fpv_ffi.dll");
 			if (File.Exists(DllPath))
 			{
-				RuntimeDependencies.Add(DllPath);
+				RuntimeDependencies.Add("$(PluginDir)/Source/ThirdParty/fpv-ffi/lib/Win64/fpv_ffi.dll");
 			}
 			
 			PublicDelayLoadDLLs.Add("fpv_ffi.dll");
