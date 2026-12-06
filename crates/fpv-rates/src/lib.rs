@@ -189,7 +189,7 @@ fn apply_quick_rates(stick: f32, stick_abs: f32, rates: &AxisRates, rc_expo_enab
     let rc_rate = (rates.rc_rate * 2.0) as u16 as f32;
     let max_dps = (rates.rate * 10.0).max(rc_rate);
     let expof = rates.expo / 100.0;
-    let super_factor_config = ((max_dps / rc_rate - 1.0) / (max_dps / rc_rate));
+    let super_factor_config = (max_dps / rc_rate - 1.0) / (max_dps / rc_rate);
     
     let angle_rate = if rc_expo_enabled {
         let curve = power3(stick) * expof + stick * (1.0 - expof);

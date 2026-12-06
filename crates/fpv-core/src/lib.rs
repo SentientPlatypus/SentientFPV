@@ -1,6 +1,6 @@
 use nalgebra::{Matrix3, Quaternion, UnitQuaternion, Vector3};
 use serde::{Deserialize, Serialize};
-use fpv-rates::RateConfig;
+use fpv_rates::RateConfig;
 
 const GRAVITY: f32 = 9.81;
 
@@ -362,7 +362,7 @@ impl Quad {
         self.state.orientation = UnitQuaternion::from_quaternion(new_quat);
     }
     
-    fn apply_airmode(&self, motor_mix: &mut [f32; 4], throttle: f32) {
+    fn apply_airmode(&self, motor_mix: &mut [f32; 4], _throttle: f32) {
         let min = motor_mix.iter().copied().fold(f32::INFINITY, f32::min);
         let max = motor_mix.iter().copied().fold(f32::NEG_INFINITY, f32::max);
         

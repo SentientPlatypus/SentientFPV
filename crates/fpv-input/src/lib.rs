@@ -207,10 +207,50 @@ impl InputManager {
         while let Some(_event) = self.gilrs.next_event() {
         }
         
-        if let Some((_, gamepad)) = self.gilrs.gamepads().next() {
-            if let Some(profile_name) = &self.active_profile {
-                if let Some(profile) = self.profiles.get(profile_name) {
-                    self.state = self.read_gamepad(&gamepad, profile);
+        let profile_name = self.active_profile.clone();
+        if let Some(name) = profile_name {
+            if let Some(profile) = self.profiles.get(&name).cloned() {
+                if let Some((_, gamepad)) = self.gilrs.gamepads().next() {
+                    let throttle_raw = self.read_axis(&gamepad, profile.throttle.axis);
+                    let throttle = profile.throttle.apply(throttle_raw);
+                    let throttle_normalized = (throttle + 1.0) * 0.5;
+                    
+                    let roll_raw = self.read_axis(&gamepad, profile.roll.axis);
+                    let roll = profile.roll.apply(roll_raw);
+                    
+                    let pitch_raw = self.read_axis(&gamepad, profile.pitch.axis);
+                    let pitch = profile.pitch.apply(pitch_raw);
+                    
+                    let yaw_raw = self.read_axis(&gamepad, profile.yaw.axis);
+                    let yaw = profile.yaw.apply(yaw_raw);
+                    
+                    let arm_pressed = self.read_button(&gamepad, profile.arm_button);
+                    let armed = if arm_pressed && !self.arm_toggle {
+                        self.arm_toggle = true;
+                        !self.state.armed
+                    } else {
+                        if !arm_pressed {
+                            self.arm_toggle = false;
+                        }
+                        self.state.armed
+                    };
+                    
+                    let mode_pressed = self.read_button(&gamepad, profile.mode_button);
+                    let mode = if mode_pressed && !self.mode_toggle {
+                        self.mode_toggle = true;
+                        (self.state.mode + 1) % 3
+                    } else {
+                        if !mode_pressed {
+                            self.mode_toggle = false;
+                        }
+                        self.state.mode
+                    };
+                    
+                    self.state = InputState {
+                        sticks: [throttle_normalized, roll, pitch, yaw],
+                        armed,
+                        mode,
+                    };
                 }
             }
         }
@@ -218,48 +258,6 @@ impl InputManager {
         self.state
     }
     
-    fn read_gamepad(&mut self, gamepad: &Gamepad, profile: &InputProfile) -> InputState {
-        let throttle_raw = self.read_axis(gamepad, profile.throttle.axis);
-        let throttle = profile.throttle.apply(throttle_raw);
-        let throttle_normalized = (throttle + 1.0) * 0.5;
-        
-        let roll_raw = self.read_axis(gamepad, profile.roll.axis);
-        let roll = profile.roll.apply(roll_raw);
-        
-        let pitch_raw = self.read_axis(gamepad, profile.pitch.axis);
-        let pitch = profile.pitch.apply(pitch_raw);
-        
-        let yaw_raw = self.read_axis(gamepad, profile.yaw.axis);
-        let yaw = profile.yaw.apply(yaw_raw);
-        
-        let arm_pressed = self.read_button(gamepad, profile.arm_button);
-        let armed = if arm_pressed && !self.arm_toggle {
-            self.arm_toggle = true;
-            !self.state.armed
-        } else {
-            if !arm_pressed {
-                self.arm_toggle = false;
-            }
-            self.state.armed
-        };
-        
-        let mode_pressed = self.read_button(gamepad, profile.mode_button);
-        let mode = if mode_pressed && !self.mode_toggle {
-            self.mode_toggle = true;
-            (self.state.mode + 1) % 3
-        } else {
-            if !mode_pressed {
-                self.mode_toggle = false;
-            }
-            self.state.mode
-        };
-        
-        InputState {
-            sticks: [throttle_normalized, roll, pitch, yaw],
-            armed,
-            mode,
-        }
-    }
     
     fn read_axis(&self, gamepad: &Gamepad, axis: usize) -> f32 {
         let axis_code = match axis {
