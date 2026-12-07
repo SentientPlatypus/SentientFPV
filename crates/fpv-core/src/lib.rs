@@ -68,22 +68,22 @@ impl Default for PidConfig {
             // ff is applied to the setpoint rate of change (Betaflight-style feedforward).
             // iterm_limit caps the I contribution in motor-command units.
             roll: PidAxis {
-                p: 0.00025,
-                i: 0.0006,
-                d: 0.0000015,
+                p: 0.00038,
+                i: 0.0009,
+                d: 0.0000022,
                 ff: 0.000004,
                 iterm_limit: 0.25,
             },
             pitch: PidAxis {
-                p: 0.00027,
-                i: 0.0006,
-                d: 0.0000017,
+                p: 0.00041,
+                i: 0.0009,
+                d: 0.0000025,
                 ff: 0.000004,
                 iterm_limit: 0.25,
             },
             yaw: PidAxis {
-                p: 0.0012,
-                i: 0.002,
+                p: 0.0018,
+                i: 0.003,
                 d: 0.0,
                 ff: 0.0,
                 iterm_limit: 0.25,
@@ -302,7 +302,8 @@ impl Quad {
         for i in 0..4 {
             let throttle_with_idle = self.config.throttle_idle 
                 + self.motor_outputs[i] * (1.0 - self.config.throttle_idle);
-            let thrust = max_thrust_per_motor * throttle_with_idle;
+            // Prop thrust ~ rpm^2 and rpm ~ motor command, so thrust is quadratic in command.
+            let thrust = max_thrust_per_motor * throttle_with_idle * throttle_with_idle;
             self.motor_velocities[i] = (thrust / self.config.thrust_coefficient).sqrt();
         }
         
@@ -449,7 +450,7 @@ mod tests {
         
         let mut quad = Quad::new(config, pid_config, rate_config);
         
-        let hover_throttle = 0.12;
+        let hover_throttle = 0.30;
         
         for _ in 0..10000 {
             quad.step(0.001, [hover_throttle, 0.0, 0.0, 0.0], true);

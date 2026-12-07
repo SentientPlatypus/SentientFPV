@@ -227,6 +227,15 @@ void UFpvInputManager::UpdateKeyboardFallback()
 	YawValue   = Ramp(YawValue,   MaxDeflection * KeyAxis(EKeys::Q, EKeys::E)); // E = yaw right
 }
 
+void UFpvInputManager::ResetKeyboard()
+{
+	KeyboardThrottle = 0.0f;
+	ThrottleValue = 0.0f;
+	RollValue = 0.0f;
+	PitchValue = 0.0f;
+	YawValue = 0.0f;
+}
+
 float UFpvInputManager::ReadRawAxis(int32 AxisIndex) const
 {
 	return 0.0f;

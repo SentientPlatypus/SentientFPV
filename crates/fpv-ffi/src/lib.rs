@@ -530,7 +530,7 @@ mod tests {
         let handle = fpv_quad_create_preset(preset.as_ptr());
         assert!(!handle.is_null());
         
-        let sticks = [0.15f32, 0.0, 0.0, 0.0];
+        let sticks = [0.5f32, 0.0, 0.0, 0.0];
         let mut result = FpvStepResult {
             state: FpvState {
                 position: FpvVector3 { x: 0.0, y: 0.0, z: 0.0 },

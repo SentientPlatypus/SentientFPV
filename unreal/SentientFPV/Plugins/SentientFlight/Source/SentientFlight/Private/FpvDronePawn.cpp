@@ -28,8 +28,25 @@ void AFpvDronePawn::BeginPlay()
 {
 	Super::BeginPlay();
 
+	// Start like a real quad: sitting level on the ground below the spawn point, facing spawn yaw.
+	SpawnRotation = FRotator(0.0f, GetActorRotation().Yaw, 0.0f);
 	SpawnLocation = GetActorLocation();
-	SpawnRotation = GetActorRotation();
+	if (UWorld* World = GetWorld())
+	{
+		FHitResult GroundHit;
+		FCollisionQueryParams Params(SCENE_QUERY_STAT(FpvSpawnTrace), false, this);
+		const FVector Start = SpawnLocation + FVector(0.0f, 0.0f, 200.0f);
+		const FVector End = SpawnLocation - FVector(0.0f, 0.0f, 100000.0f);
+		if (World->LineTraceSingleByChannel(GroundHit, Start, End, ECC_WorldStatic, Params))
+		{
+			SpawnLocation = GroundHit.ImpactPoint + FVector(0.0f, 0.0f, CollisionRadius + 1.0f);
+		}
+		else
+		{
+			UE_LOG(LogTemp, Warning, TEXT("FPV: no ground found below spawn; starting in the air"));
+		}
+	}
+	SetActorLocationAndRotation(SpawnLocation, SpawnRotation);
 
 	InitializeRustSimulation();
 	UpdateCameraOrientation();
@@ -166,14 +183,19 @@ void AFpvDronePawn::ApplySimulationToActor(const FpvState& State)
 	const bool bHit = GetWorld() && GetWorld()->SweepSingleByChannel(
 		Hit, From, To, FQuat::Identity, ECC_WorldStatic, Shape, QueryParams);
 
-	if (bHit && Hit.bBlockingHit)
+	// A sweep that starts touching a surface reports a hit even when moving away from it; let those through.
+	const bool bLeavingContact = bHit && Hit.bStartPenetrating && Hit.PenetrationDepth < 1.0f
+		&& FVector::DotProduct(To - From, Hit.Normal) > 0.0f;
+	bInContact = bHit && Hit.bBlockingHit && !bLeavingContact;
+
+	if (bInContact)
 	{
-		const FVector N = Hit.ImpactNormal.GetSafeNormal();
+		const FVector N = (Hit.bStartPenetrating ? Hit.Normal : Hit.ImpactNormal).GetSafeNormal();
 		const float Vn = FVector::DotProduct(Velocity, N); // < 0: moving into the surface
 
 		// Stop at the contact, nudged out so the next sweep doesn't start inside.
 		const FVector Resolved = Hit.bStartPenetrating
-			? From + N * (Hit.PenetrationDepth + 0.5f)
+			? From + N * (FMath::Max(Hit.PenetrationDepth, 0.0f) + 0.5f)
 			: Hit.Location + N * 0.5f;
 
 		if (Vn < 0.0f)
@@ -276,6 +298,10 @@ void AFpvDronePawn::ResetDrone()
 	
 	fpv_quad_teleport(QuadHandle, StartPos, StartRot);
 
+	if (InputManager)
+	{
+		InputManager->ResetKeyboard();
+	}
 	ThrottleInput = 0.0f;
 	RollInput = 0.0f;
 	PitchInput = 0.0f;

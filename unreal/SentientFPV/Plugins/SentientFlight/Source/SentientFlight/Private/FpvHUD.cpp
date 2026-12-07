@@ -44,6 +44,17 @@ void AFpvHUD::DrawOSD()
 	float M1, M2, M3, M4;
 	CachedDrone->GetMotorOutputs(M1, M2, M3, M4);
 	DrawMotorOutputs(M1, M2, M3, M4);
+
+	// Flight telemetry: altitude and attitude so the view can be sanity-checked.
+	const FRotator Att = CachedDrone->GetActorRotation();
+	const FString Telemetry = FString::Printf(TEXT("ALT %.1f m   PITCH %+.0f   ROLL %+.0f   HDG %.0f%s%s"),
+		CachedDrone->GetAltitudeMeters(), -Att.Pitch, Att.Roll, FRotator::ClampAxis(Att.Yaw),
+		CachedDrone->IsInContact() ? TEXT("   CONTACT") : TEXT(""),
+		CachedDrone->IsCrashed() ? TEXT("   CRASHED (R to reset)") : TEXT(""));
+	FCanvasTextItem TelemetryItem(FVector2D(50.0f, Canvas->ClipY - 60.0f), FText::FromString(Telemetry), HUDFont, FLinearColor::White);
+	TelemetryItem.Scale = FVector2D(1.2f, 1.2f);
+	TelemetryItem.EnableShadow(FLinearColor::Black);
+	Canvas->DrawItem(TelemetryItem);
 }
 
 void AFpvHUD::DrawCrosshair()

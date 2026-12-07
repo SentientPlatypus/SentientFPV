@@ -3,7 +3,7 @@ use fpv_core::{PidConfig, Quad, QuadConfig};
 use fpv_rates::RateConfig;
 use nalgebra::Vector3;
 
-const HOVERISH: f32 = 0.15;
+const HOVERISH: f32 = 0.28;
 
 fn spun_up() -> Quad {
     let mut q = Quad::new(QuadConfig::freestyle_5inch(), PidConfig::default(), RateConfig::default());
@@ -32,7 +32,7 @@ fn pitch_forward_tilts_nose_down_and_flies_forward() {
     hold(&mut q, [HOVERISH, 0.0, 0.3, 0.0], 0.12);
     let nose = q.state.orientation * Vector3::x();
     assert!(nose.z < -0.1, "nose should point down, nose={nose:?}");
-    hold(&mut q, [0.5, 0.0, 0.0, 0.0], 0.5);
+    hold(&mut q, [0.6, 0.0, 0.0, 0.0], 0.5);
     assert!(q.state.velocity.x > 0.5, "should accelerate forward, v={:?}", q.state.velocity);
 }
 
@@ -42,7 +42,7 @@ fn roll_right_banks_and_moves_right() {
     hold(&mut q, [HOVERISH, 0.3, 0.0, 0.0], 0.12);
     let left_arm = q.state.orientation * Vector3::y();
     assert!(left_arm.z > 0.1, "left side should rise, y_axis={left_arm:?}");
-    hold(&mut q, [0.5, 0.0, 0.0, 0.0], 0.5);
+    hold(&mut q, [0.6, 0.0, 0.0, 0.0], 0.5);
     assert!(q.state.velocity.y < -0.5, "should drift right (-Y), v={:?}", q.state.velocity);
 }
 
@@ -69,4 +69,14 @@ fn rate_tracking_is_tight_and_stable() {
 
     hold(&mut q, [HOVERISH, 0.0, 0.0, 0.0], 0.3);
     assert!(q.state.angular_velocity.x.to_degrees().abs() < 30.0);
+}
+
+#[test]
+fn hovers_around_thirty_percent_throttle() {
+    let mut q = Quad::new(QuadConfig::freestyle_5inch(), PidConfig::default(), RateConfig::default());
+    hold(&mut q, [0.25, 0.0, 0.0, 0.0], 1.0);
+    assert!(q.state.velocity.z < 0.0, "25% should sink, vz={}", q.state.velocity.z);
+    let mut q = Quad::new(QuadConfig::freestyle_5inch(), PidConfig::default(), RateConfig::default());
+    hold(&mut q, [0.35, 0.0, 0.0, 0.0], 1.0);
+    assert!(q.state.velocity.z > 0.0, "35% should climb, vz={}", q.state.velocity.z);
 }

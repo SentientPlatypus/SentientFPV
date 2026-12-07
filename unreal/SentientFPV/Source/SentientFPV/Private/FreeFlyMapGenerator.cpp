@@ -79,14 +79,15 @@ void AFreeFlyMapGenerator::CreateGround()
 	GroundPlane->RegisterComponent();
 	GroundPlane->AttachToComponent(RootComponent, FAttachmentTransformRules::KeepRelativeTransform);
 
-	UStaticMesh* PlaneMesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Plane.Plane"));
+	// A thick cube instead of the one-sided Plane: solid collision, no tunneling, top face at Z=0.
+	UStaticMesh* PlaneMesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube"));
 	UMaterialInterface* GroundMaterial = LoadObject<UMaterialInterface>(nullptr, TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial"));
 	
 	if (PlaneMesh)
 	{
 		GroundPlane->SetStaticMesh(PlaneMesh);
 		GroundPlane->SetWorldScale3D(FVector(500.0f, 500.0f, 1.0f));
-		GroundPlane->SetWorldLocation(FVector(0.0f, 0.0f, 0.0f));
+		GroundPlane->SetWorldLocation(FVector(0.0f, 0.0f, -50.0f));
 		GroundPlane->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
 		GroundPlane->SetCollisionResponseToAllChannels(ECR_Block);
 		

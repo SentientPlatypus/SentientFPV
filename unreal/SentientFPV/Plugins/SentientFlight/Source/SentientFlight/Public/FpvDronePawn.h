@@ -51,6 +51,12 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "FPV Drone")
 	float GetThrottlePercent() const { return ThrottleInput * 100.0f; }
 
+	/** Height of the quad above its spawn ground, in meters. */
+	float GetAltitudeMeters() const { return (GetActorLocation().Z - SpawnLocation.Z) / 100.0f; }
+
+	/** True while the collision sweep is resting/sliding on a surface. */
+	bool IsInContact() const { return bInContact; }
+
 	UFUNCTION(BlueprintCallable, Category = "FPV Drone")
 	void GetMotorOutputs(float& Motor1, float& Motor2, float& Motor3, float& Motor4) const;
 
@@ -123,6 +129,7 @@ private:
 	FRotator SpawnRotation;
 	
 	FVector CurrentVelocity;
+	bool bInContact = false;
 	float MotorOutputs[4] = {0.0f, 0.0f, 0.0f, 0.0f};
 	
 };

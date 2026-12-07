@@ -85,6 +85,9 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "FPV Input")
 	void GetStickInputs(float& OutThrottle, float& OutRoll, float& OutPitch, float& OutYaw) const;
 
+	/** Zero keyboard throttle and sticks (used on reset). */
+	void ResetKeyboard();
+
 	UFUNCTION(BlueprintCallable, Category = "FPV Input")
 	bool IsArmButtonPressed() const { return bArmButtonPressed; }
 
