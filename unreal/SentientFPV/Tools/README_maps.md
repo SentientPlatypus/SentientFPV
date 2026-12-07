@@ -1,0 +1,117 @@
+# SentientFPV maps
+
+Three hand-designed FreeFly maps, built inside the editor by one Python script:
+
+| # | Map | Look | What to fly |
+|---|-----|------|-------------|
+| 1 | **Alpine** (`/Game/Maps/Alpine`) | Lake valley at golden hour, 3.8 km, low sun behind the peaks, volumetric haze | Pine forest gaps, the lake loop (12 gates skimming the water), two dive gates, two rock arches, cliff lines, snow ridges up to 1 km |
+| 2 | **Canyon** (`/Game/Maps/Canyon`) | Red desert canyon at dusk, 3.6 km, sun straight down the main canyon | Meandering slot canyons, mesas and hoodoos, five sandstone arches, 11 gates through the canyon line, quiver trees |
+| 3 | **Bando** (`/Game/Maps/Bando`) | Abandoned industrial yard, overcast and foggy, 1.3 km | Main hall (windows, doors, roof holes, catwalk, crane), 3-storey open office deck, silos + gantry, pipe rack, container stacks, a 48 m chimney you can dive into and exit at the bottom, 8 gates |
+| 4 | **FreeFly** (`/Game/Maps/FreeFly`) | The original procedural map | Generated at play time |
+
+The game starts in **Alpine** (`GameDefaultMap` / `EditorStartupMap` in `Config/DefaultEngine.ini`).
+
+## Switching maps in game
+
+| Input | Action |
+|-------|--------|
+| `1` `2` `3` `4` | Alpine / Canyon / Bando / FreeFly |
+| `M` or `Tab` | next map |
+| `N` | previous map |
+| Gamepad D-pad Right or `Y` | next map |
+| Gamepad D-pad Left | previous map |
+
+The current map shows on the HUD above the telemetry line. Maps that have not been built are skipped.
+The list lives in `AFpvDronePawn::MapCycle` (editable in the pawn's details panel).
+
+## Build the maps (Windows, PowerShell)
+
+1. Close the Unreal Editor.
+2. Update the repo and rebuild the C++ (the map switching and the `FpvScatterActor` used for foliage are C++):
+
+```powershell
+cd D:\Code\SentientFPV
+git checkout -- "D:\Code\SentientFPV\unreal\SentientFPV\Plugins\SentientFlight\Source\ThirdParty\fpv-ffi\include\fpv_ffi.h"
+git pull origin cursor/unreal-integration-b155
+cd D:\Code\SentientFPV\unreal\SentientFPV\scripts
+.\build_ffi.ps1
+cd D:\Code\SentientFPV
+git checkout -- "D:\Code\SentientFPV\unreal\SentientFPV\Plugins\SentientFlight\Source\ThirdParty\fpv-ffi\include\fpv_ffi.h"
+& "D:\Epic\UE_5.8\Engine\Build\BatchFiles\Build.bat" SentientFPVEditor Win64 Development -Project="D:\Code\SentientFPV\unreal\SentientFPV\SentientFPV.uproject" -WaitMutex
+```
+
+3. Build the maps (opens the editor, runs the script, leaves the editor open on Alpine when done):
+
+```powershell
+& "D:\Epic\UE_5.8\Engine\Binaries\Win64\UnrealEditor.exe" "D:\Code\SentientFPV\unreal\SentientFPV\SentientFPV.uproject" -ExecutePythonScript="D:\Code\SentientFPV\unreal\SentientFPV\Tools\build_maps.py"
+```
+
+First run downloads ~290 MB from Poly Haven into `Tools\_downloads` and imports everything; expect
+15-40 minutes plus shader compilation. Re-runs reuse the downloads and imported assets and only
+replace actors the script generated (anything you add to the levels yourself is kept).
+
+Progress is in the editor dialog and in `D:\Code\SentientFPV\unreal\SentientFPV\Saved\Logs\FpvBuildMaps.log`
+(the last lines list every warning).
+
+Build only some maps:
+
+```powershell
+$env:FPV_MAPS = "Canyon,Bando"
+& "D:\Epic\UE_5.8\Engine\Binaries\Win64\UnrealEditor.exe" "D:\Code\SentientFPV\unreal\SentientFPV\SentientFPV.uproject" -ExecutePythonScript="D:\Code\SentientFPV\unreal\SentientFPV\Tools\build_maps.py"
+Remove-Item Env:FPV_MAPS
+```
+
+Headless alternative (no editor window; same script):
+
+```powershell
+& "D:\Epic\UE_5.8\Engine\Binaries\Win64\UnrealEditor-Cmd.exe" "D:\Code\SentientFPV\unreal\SentientFPV\SentientFPV.uproject" -run=pythonscript -script="D:\Code\SentientFPV\unreal\SentientFPV\Tools\build_maps.py" -unattended -nosplash
+```
+
+4. Play:
+
+```powershell
+& "D:\Epic\UE_5.8\Engine\Binaries\Win64\UnrealEditor.exe" "D:\Code\SentientFPV\unreal\SentientFPV\SentientFPV.uproject"
+```
+
+The generated content (`Content/Environment`, `Content/Maps/*.umap`) is git-ignored; it is rebuilt by the script.
+
+## How it works
+
+- `Tools/data/*.r16 + *.json`: heightmaps (16-bit) and layouts (spawn, gates, arches, structures, scatter
+  transforms) produced by `Tools/mapgen/gen_map_data.py` (numpy). They are committed, so the build is deterministic.
+- `Tools/data/polyhaven_manifest.json`: every Poly Haven file the build uses, with sizes, from
+  `Tools/mapgen/make_manifest.py --verify`.
+- `Tools/build_maps.py` → `Tools/fpvmaps/`:
+  - `assets.py` downloads, imports textures and glTF models (Nanite on, complex collision for rocks/props,
+    none for foliage), and calibrates the glTF axis mapping with a test triangle.
+  - `materials.py` builds the master materials: 4-layer world-projected terrain (grass / patches / slope rock /
+    height snow, plus canyon strata), triplanar mossy concrete and rust for the bando, wind-animated foliage,
+    water, and pulsing emissive gates.
+  - `levels.py` builds terrain tiles (Nanite static meshes with exact collision), lighting (sun, sky atmosphere,
+    real-time sky light, volumetric clouds, volumetric height fog, post process), scatter as hierarchical
+    instances, structures, gates, the `PlayerStart` (tagged `FpvAuthoredMap`, so the game mode skips the
+    procedural generator) and a `FpvHardFloor` marker for the lowest flyable point.
+  - `maps_config.py` holds each map's look (terrain layers, sun angle/colour, fog, post). Edit it and re-run.
+- Trees have invisible cylinder trunk colliders; grass and shrubs have no collision.
+
+Regenerate the layouts or the manifest (any machine with Python 3 + numpy + Pillow):
+
+```powershell
+cd D:\Code\SentientFPV\unreal\SentientFPV\Tools\mapgen
+python gen_map_data.py
+python make_manifest.py --verify
+```
+
+## Performance (RTX 4070 laptop, 1080p, Lumen)
+
+Everything is Nanite + virtual shadow maps; grass is culled at 60-90 m and does not cast shadows; trees fade
+at ~1.1-1.6 km. If you are under 60 fps, open the console (`~`) and try `r.ScreenPercentage 75`
+or `sg.ShadowQuality 2`; `r.VolumetricFog 0` is the next biggest win (mainly Bando).
+
+## Credits
+
+All textures and models are from [Poly Haven](https://polyhaven.com) and are **CC0** (public domain).
+
+**Textures:** [concrete_moss](https://polyhaven.com/a/concrete_moss), [concrete_wall_008](https://polyhaven.com/a/concrete_wall_008), [cracked_red_ground](https://polyhaven.com/a/cracked_red_ground), [damaged_concrete_floor](https://polyhaven.com/a/damaged_concrete_floor), [forest_ground_04](https://polyhaven.com/a/forest_ground_04), [leafy_grass](https://polyhaven.com/a/leafy_grass), [metal_grate_rusty](https://polyhaven.com/a/metal_grate_rusty), [painted_concrete](https://polyhaven.com/a/painted_concrete), [quarry_wall](https://polyhaven.com/a/quarry_wall), [red_sand](https://polyhaven.com/a/red_sand), [rubble](https://polyhaven.com/a/rubble), [rusty_corrugated_iron](https://polyhaven.com/a/rusty_corrugated_iron), [rusty_metal_02](https://polyhaven.com/a/rusty_metal_02), [sandstone_cracks](https://polyhaven.com/a/sandstone_cracks), [snow_02](https://polyhaven.com/a/snow_02)
+
+**Models:** [Barrel_01](https://polyhaven.com/a/Barrel_01), [barrel_03](https://polyhaven.com/a/barrel_03), [boulder_01](https://polyhaven.com/a/boulder_01), [concrete_road_barrier](https://polyhaven.com/a/concrete_road_barrier), [dead_quiver_trunk](https://polyhaven.com/a/dead_quiver_trunk), [dead_tree_trunk_02](https://polyhaven.com/a/dead_tree_trunk_02), [fern_02](https://polyhaven.com/a/fern_02), [fir_sapling](https://polyhaven.com/a/fir_sapling), [grass_medium_01](https://polyhaven.com/a/grass_medium_01), [mountainside](https://polyhaven.com/a/mountainside), [namaqualand_boulder_02](https://polyhaven.com/a/namaqualand_boulder_02), [namaqualand_boulder_05](https://polyhaven.com/a/namaqualand_boulder_05), [namaqualand_cliff_01](https://polyhaven.com/a/namaqualand_cliff_01), [namaqualand_cliff_02](https://polyhaven.com/a/namaqualand_cliff_02), [pine_sapling_small](https://polyhaven.com/a/pine_sapling_small), [quiver_tree_01](https://polyhaven.com/a/quiver_tree_01), [quiver_tree_02](https://polyhaven.com/a/quiver_tree_02), [rock_face_01](https://polyhaven.com/a/rock_face_01), [rock_face_02](https://polyhaven.com/a/rock_face_02), [rock_moss_set_01](https://polyhaven.com/a/rock_moss_set_01), [rock_moss_set_02](https://polyhaven.com/a/rock_moss_set_02), [shrub_04](https://polyhaven.com/a/shrub_04), [street_lamp_01](https://polyhaven.com/a/street_lamp_01), [tree_stump_01](https://polyhaven.com/a/tree_stump_01), [utility_box_01](https://polyhaven.com/a/utility_box_01), [wild_rooibos_bush](https://polyhaven.com/a/wild_rooibos_bush)
