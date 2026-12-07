@@ -4,7 +4,6 @@
 #include "FreeFlyMapGenerator.h"
 #include "EngineUtils.h"
 #include "GameFramework/PlayerStart.h"
-#include "GameFramework/PlayerStartPIE.h"
 #include "Engine/World.h"
 
 AFpvGameMode::AFpvGameMode()
@@ -45,7 +44,7 @@ APawn* AFpvGameMode::SpawnDefaultPawnAtTransform_Implementation(AController* New
 		for (TActorIterator<APlayerStart> It(World); It; ++It)
 		{
 			// Skip the temporary start the editor drops at the camera for "Play from here".
-			if (It->IsA<APlayerStartPIE>())
+			if (It->HasAnyFlags(RF_Transient) || It->GetClass()->GetName().Contains(TEXT("PlayerStartPIE")))
 			{
 				continue;
 			}
