@@ -13,12 +13,39 @@ pub struct QuadConfig {
     pub thrust_to_weight: f32,
     pub motor_time_constant: f32,
     pub throttle_idle: f32,
+    /// Legacy isotropic drag (N per m/s). Kept so old TOML configs still load; presets use 0.
+    #[serde(default)]
     pub linear_drag: f32,
+    /// Legacy isotropic drag (N per (m/s)^2). Kept for old TOML configs; presets use 0.
+    #[serde(default)]
     pub quadratic_drag: f32,
+    /// Peak fraction of thrust lost in vortex-ring-state / prop wash (0..1).
     pub prop_wash_factor: f32,
     #[serde(default)]
     pub battery_sag_enabled: bool,
+    /// Air density, kg/m^3 (ISA sea level).
+    #[serde(default = "default_air_density")]
+    pub air_density: f32,
+    /// Parasitic drag area Cd*A (m^2) along body X (nose), Y (left) and Z (up, i.e. the
+    /// top-down plan area that faces the wind when the quad is pitched far forward).
+    #[serde(default = "default_cda")]
+    pub drag_area: [f32; 3],
+    /// Rotor H-force / induced drag: F = -k * T_total * v_xy_body, k in s/m.
+    #[serde(default = "default_rotor_drag")]
+    pub rotor_drag_coeff: f32,
+    /// Propeller pitch speed (m/s): axial airspeed at which a prop makes zero thrust.
+    #[serde(default = "default_pitch_speed")]
+    pub prop_pitch_speed: f32,
+    /// Total rotor disc area (m^2), used for the hover induced velocity (vortex ring onset).
+    #[serde(default = "default_disc_area")]
+    pub rotor_disc_area: f32,
 }
+
+fn default_air_density() -> f32 { 1.225 }
+fn default_cda() -> [f32; 3] { [0.007, 0.010, 0.0125] }
+fn default_rotor_drag() -> f32 { 0.014 }
+fn default_pitch_speed() -> f32 { 50.0 }
+fn default_disc_area() -> f32 { 0.0507 }
 
 impl QuadConfig {
     pub fn freestyle_5inch() -> Self {
@@ -30,10 +57,22 @@ impl QuadConfig {
             thrust_to_weight: 10.0,
             motor_time_constant: 0.02,
             throttle_idle: 0.05,
-            linear_drag: 0.5,
-            quadratic_drag: 0.8,
+            // Aero (see model notes on `Quad::substep`). 5" props: 4 * pi * (0.127/2)^2 = 0.0507 m^2.
+            // CdA: nose-on 0.007 m^2 (~0.0065 m^2 frontal area, Cd ~1.1), side 0.010, top/plan 0.0125
+            // (~0.03 m^2 plan area, Cd ~0.4: open frame, flow passes between arms and through the
+            // prop discs). Level freefall terminal ~29 m/s (105 km/h).
+            // Pitch speed 50 m/s ~ 4.3" pitch (0.109 m) x ~27.5k rpm loaded (6S, 2306 motor).
+            // Rotor H-force k = 0.014 s/m: at hover thrust and 10 m/s in-plane airspeed that is
+            // ~14% of weight. Together these give ~155 km/h level top speed at full throttle.
+            linear_drag: 0.0,
+            quadratic_drag: 0.0,
             prop_wash_factor: 0.3,
             battery_sag_enabled: false,
+            air_density: 1.225,
+            drag_area: [0.007, 0.010, 0.0125],
+            rotor_drag_coeff: 0.014,
+            prop_pitch_speed: 50.0,
+            rotor_disc_area: 0.0507,
         }
     }
     
@@ -46,10 +85,16 @@ impl QuadConfig {
             thrust_to_weight: 6.0,
             motor_time_constant: 0.015,
             throttle_idle: 0.08,
-            linear_drag: 0.8,
-            quadratic_drag: 1.2,
+            // 3" props (0.076 m): 4 * pi * 0.038^2 = 0.0181 m^2; ducts add a bit of frontal/side area.
+            linear_drag: 0.0,
+            quadratic_drag: 0.0,
             prop_wash_factor: 0.2,
             battery_sag_enabled: false,
+            air_density: 1.225,
+            drag_area: [0.0045, 0.0060, 0.0060],
+            rotor_drag_coeff: 0.016,
+            prop_pitch_speed: 40.0,
+            rotor_disc_area: 0.0181,
         }
     }
 }
@@ -295,73 +340,99 @@ impl Quad {
             let alpha = 1.0 - (-dt / self.config.motor_time_constant).exp();
             self.motor_outputs[i] += alpha * (target - self.motor_outputs[i]);
         }
-        
-        let max_total_thrust = self.config.mass * GRAVITY * self.config.thrust_to_weight;
-        let max_thrust_per_motor = max_total_thrust / 4.0;
-        
-        for i in 0..4 {
-            let throttle_with_idle = self.config.throttle_idle 
-                + self.motor_outputs[i] * (1.0 - self.config.throttle_idle);
-            // Prop thrust ~ rpm^2 and rpm ~ motor command, so thrust is quadratic in command.
-            let thrust = max_thrust_per_motor * throttle_with_idle * throttle_with_idle;
-            self.motor_velocities[i] = (thrust / self.config.thrust_coefficient).sqrt();
+        if !armed {
+            // Disarmed: motors are off, no idle spin and no residual spool-down thrust.
+            self.motor_outputs = [0.0; 4];
         }
-        
-        let total_thrust: f32 = self.motor_velocities.iter()
-            .map(|&v| self.config.thrust_coefficient * v * v)
-            .sum();
-        
-        let prop_wash_loss = if self.state.velocity.z < -1.0 {
-            self.config.prop_wash_factor * (-self.state.velocity.z / 5.0).min(1.0)
+
+        // ---- Aerodynamics -------------------------------------------------------------
+        // Everything below uses body-frame air-relative velocity (no wind). Body frame is
+        // X forward, Y left, Z up (the rotor thrust axis).
+        let cfg = &self.config;
+        let v_body = self.state.orientation.inverse() * self.state.velocity;
+        let v_axial = v_body.z; // airspeed along the thrust axis; > 0 = climbing through the discs
+        let v_lat = (v_body.x * v_body.x + v_body.y * v_body.y).sqrt(); // in-plane airspeed
+
+        // Per-motor static thrust: T ~ rpm^2 ~ (command)^2.
+        let max_total_thrust = cfg.mass * GRAVITY * cfg.thrust_to_weight;
+        let max_thrust_per_motor = max_total_thrust / 4.0;
+
+        // Axial inflow: a prop's thrust falls linearly to zero at its pitch speed
+        // (T ~ T0 * (1 - Va / Vpitch)), so top speed is set by the aerodynamics. Descending
+        // (Va < 0) adds some thrust, capped. This is the dominant limit on top speed.
+        let inflow = (1.0 - v_axial / cfg.prop_pitch_speed).clamp(0.0, 1.25);
+
+        // Prop wash / vortex ring state: thrust is lost when descending through your own
+        // downwash at low in-plane airspeed. Hover induced velocity v_h = sqrt(mg / (2 rho A));
+        // the loss peaks around a descent rate of ~1.1 v_h (x = descent / v_h in [0.2, 2.0],
+        // sin^2 bump) and washes out once in-plane airspeed exceeds ~0.8 v_h (you fly out of
+        // your own wake).
+        let v_h = (cfg.mass * GRAVITY / (2.0 * cfg.air_density * cfg.rotor_disc_area)).sqrt();
+        let descent = (-v_axial).max(0.0) / v_h;
+        let ring = if descent > 0.2 && descent < 2.0 {
+            (std::f32::consts::PI * (descent - 0.2) / 1.8).sin().powi(2)
         } else {
             0.0
         };
-        let effective_thrust = total_thrust * (1.0 - prop_wash_loss);
-        
-        let thrust_body = Vector3::new(0.0, 0.0, effective_thrust);
-        let thrust_world = self.state.orientation * thrust_body;
-        let gravity_force = Vector3::new(0.0, 0.0, -self.config.mass * GRAVITY);
-        
-        let vel_norm = self.state.velocity.norm();
-        let drag = if vel_norm > 0.0 {
-            -self.state.velocity.normalize() * (
-                self.config.linear_drag * vel_norm +
-                self.config.quadratic_drag * vel_norm * vel_norm
-            )
+        let wake_exit = (1.0 - v_lat / (0.8 * v_h)).clamp(0.0, 1.0);
+        let prop_wash_loss = cfg.prop_wash_factor * ring * wake_exit;
+
+        let mut thrust = [0.0f32; 4];
+        for i in 0..4 {
+            let static_thrust = if armed {
+                let throttle_with_idle = cfg.throttle_idle + self.motor_outputs[i] * (1.0 - cfg.throttle_idle);
+                max_thrust_per_motor * throttle_with_idle * throttle_with_idle
+            } else {
+                0.0
+            };
+            thrust[i] = static_thrust * inflow * (1.0 - prop_wash_loss);
+            self.motor_velocities[i] = (thrust[i] / cfg.thrust_coefficient).sqrt();
+        }
+        let total_thrust: f32 = thrust.iter().sum();
+
+        // Parasitic drag per body axis: F = -0.5 rho CdA v |v|.
+        let half_rho = 0.5 * cfg.air_density;
+        let mut drag_body = Vector3::new(
+            -half_rho * cfg.drag_area[0] * v_body.x * v_body.x.abs(),
+            -half_rho * cfg.drag_area[1] * v_body.y * v_body.y.abs(),
+            -half_rho * cfg.drag_area[2] * v_body.z * v_body.z.abs(),
+        );
+        // Rotor H-force (induced/blade-flapping drag): in-plane, linear in airspeed and thrust.
+        drag_body.x -= cfg.rotor_drag_coeff * total_thrust * v_body.x;
+        drag_body.y -= cfg.rotor_drag_coeff * total_thrust * v_body.y;
+
+        let thrust_world = self.state.orientation * Vector3::new(0.0, 0.0, total_thrust);
+        let drag_world = self.state.orientation * drag_body;
+        let gravity_force = Vector3::new(0.0, 0.0, -cfg.mass * GRAVITY);
+
+        // Legacy isotropic drag (zero in presets).
+        let speed = self.state.velocity.norm();
+        let legacy = if speed > 0.0 && (cfg.linear_drag != 0.0 || cfg.quadratic_drag != 0.0) {
+            -self.state.velocity / speed * (cfg.linear_drag * speed + cfg.quadratic_drag * speed * speed)
         } else {
             Vector3::zeros()
         };
-        
-        let total_force = thrust_world + gravity_force + drag;
-        let acceleration = total_force / self.config.mass;
-        
+
+        let total_force = thrust_world + gravity_force + drag_world + legacy;
+        let acceleration = total_force / cfg.mass;
+
         self.state.velocity += acceleration * dt;
         self.state.position += self.state.velocity * dt;
-        
-        let arm = self.config.arm_length;
-        let k = self.config.thrust_coefficient;
-        let torque_x = arm * k * (
-            self.motor_velocities[0].powi(2) - self.motor_velocities[1].powi(2) -
-            self.motor_velocities[2].powi(2) + self.motor_velocities[3].powi(2)
-        );
-        let torque_y = arm * k * (
-            -self.motor_velocities[0].powi(2) - self.motor_velocities[1].powi(2) +
-            self.motor_velocities[2].powi(2) + self.motor_velocities[3].powi(2)
-        );
-        
-        let drag_coefficient = k * 0.016;
-        let torque_z = drag_coefficient * (
-            self.motor_velocities[0].powi(2) - self.motor_velocities[1].powi(2) +
-            self.motor_velocities[2].powi(2) - self.motor_velocities[3].powi(2)
-        );
-        
+
+        // Torques from the (inflow-scaled) per-motor thrusts.
+        let arm = cfg.arm_length;
+        let torque_x = arm * (thrust[0] - thrust[1] - thrust[2] + thrust[3]);
+        let torque_y = arm * (-thrust[0] - thrust[1] + thrust[2] + thrust[3]);
+        // Reaction torque ~ 0.016 m * thrust per prop (alternating spin directions).
+        let torque_z = 0.016 * (thrust[0] - thrust[1] + thrust[2] - thrust[3]);
+
         let torque = Vector3::new(torque_x, torque_y, torque_z);
         let inertia = Vector3::new(
-            self.config.inertia[0],
-            self.config.inertia[1],
-            self.config.inertia[2],
+            cfg.inertia[0],
+            cfg.inertia[1],
+            cfg.inertia[2],
         );
-        
+
         let angular_acceleration = Vector3::new(
             torque.x / inertia.x,
             torque.y / inertia.y,
@@ -450,14 +521,15 @@ mod tests {
         
         let mut quad = Quad::new(config, pid_config, rate_config);
         
-        let hover_throttle = 0.30;
+        let hover_throttle = 0.28; // sqrt(1/TWR)=0.316 = idle + 0.95*x  =>  x ~= 0.280
+        quad.state.position.z = 100.0;
         
         for _ in 0..10000 {
             quad.step(0.001, [hover_throttle, 0.0, 0.0, 0.0], true);
         }
         
-        assert!(quad.state.position.z > 0.5, "Quad should hover above ground, z={}", quad.state.position.z);
-        assert!(quad.state.velocity.z.abs() < 3.0, "Should have reasonable vertical velocity, vz={}", quad.state.velocity.z);
+        assert!((quad.state.position.z - 100.0).abs() < 20.0, "Quad should hover near start altitude, z={}", quad.state.position.z);
+        assert!(quad.state.velocity.z.abs() < 1.0, "Should have reasonable vertical velocity, vz={}", quad.state.velocity.z);
     }
     
     #[test]

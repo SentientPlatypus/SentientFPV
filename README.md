@@ -53,7 +53,7 @@ Deterministic rigid-body quad simulator with no engine dependencies:
 - **Mixer**: Betaflight quad-X motor layout
 - **PID controller**: Rate-mode PID (P/I/D + feedforward) with I-term limiting
 - **Airmode**: Mixer scaling that preserves control authority at zero throttle
-- **Drag**: Linear + quadratic body drag
+- **Aero**: body-frame anisotropic quadratic drag (CdA per axis), rotor H-force drag, prop thrust loss with axial airspeed, vortex-ring prop wash; disarmed = zero thrust (free-fall at 9.81 m/s²)
 - **Prop wash**: Thrust loss when descending (approximation)
 - **Collision hooks**: Abstract impulse/contact interface for external collision systems
 
@@ -155,8 +155,13 @@ thrust_coefficient = 1.0e-5
 thrust_to_weight = 10.0
 motor_time_constant = 0.02  # seconds
 throttle_idle = 0.05
-linear_drag = 0.5
-quadratic_drag = 0.8
+linear_drag = 0.0               # legacy isotropic drag, leave 0
+quadratic_drag = 0.0            # legacy, leave 0
+drag_area = [0.007, 0.010, 0.0125]  # Cd*A m^2 along body X, Y, Z
+rotor_drag_coeff = 0.014    # H-force, s/m: F = -k * thrust * v_inplane
+prop_pitch_speed = 50.0     # m/s, thrust -> 0 at this axial airspeed
+rotor_disc_area = 0.0507    # m^2, total (vortex ring onset)
+air_density = 1.225
 prop_wash_factor = 0.3
 battery_sag_enabled = false
 
