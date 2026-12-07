@@ -1413,6 +1413,15 @@ deadband = 0.02
     }
 
     #[test]
+    fn test_ffi_struct_layout_matches_header() {
+        // Sizes the committed C header produces (checked with a C++ compiler on the header).
+        assert_eq!(std::mem::size_of::<FpvAxisRates>(), 16);
+        assert_eq!(std::mem::size_of::<FpvRates>(), 72);
+        assert_eq!(std::mem::size_of::<FpvQuadSetup>(), 20);
+        assert_eq!(std::mem::size_of::<FpvProfile>(), 92);
+    }
+
+    #[test]
     fn test_ffi_profile_toml_and_cli() {
         let mut p: FpvProfile = unsafe { std::mem::zeroed() };
         assert!(fpv_profile_default(&mut p));

@@ -438,6 +438,25 @@ void UFpvInputManager::UpdateKeyboardFallback()
 	YawValue   = Ramp(YawValue,   MaxDeflection * KeyAxis(EKeys::Q, EKeys::E)); // E = yaw right
 }
 
+void UFpvInputManager::FlushPendingEvents()
+{
+	bPadArmRequest = false;
+	bPadResetRequest = false;
+	PadMapCycleRequest = 0;
+	bArmButtonPressed = false;
+	bResetButtonPressed = false;
+	if (InputHandle)
+	{
+		// Drain gilrs' queued events and latch the radio's current arm switch so no edge fires.
+		FpvInputState State = {};
+		if (fpv_input_update(InputHandle, &State))
+		{
+			bArmButtonWasPressed = State.armed;
+		}
+		fpv_input_take_events(InputHandle);
+	}
+}
+
 void UFpvInputManager::ResetKeyboard()
 {
 	KeyboardThrottle = 0.0f;

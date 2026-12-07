@@ -465,6 +465,21 @@ cd unreal/SentientFPV/scripts
 
 See [`unreal/README.md`](unreal/README.md) for detailed Windows build instructions, controller setup, and configuration.
 
+## In-game setup menu (rates + quad)
+
+Open with **P** (PIE-safe), **Esc** (standalone game) or **D-pad Up**. The sim pauses while it is open.
+Navigate with mouse, arrows/Tab or the gamepad (D-pad/stick move, A edits a value, LB/RB switch tabs, B/Start/Esc/P close and save).
+While a value is in edit mode: Left/Right or D-pad change it, Shift / LB / RB for x10, digits type a value, Enter/A commits.
+
+- **RATES**: Betaflight Configurator layout. Rates type BETAFLIGHT / RACEFLIGHT / KISS / ACTUAL / QUICK with the
+  Configurator's column names and units, per-axis Max Vel, live rate-curve preview, throttle MID / EXPO and throttle limit.
+- **QUAD**: preset, all-up weight (g), per-motor max static thrust (g), camera uptilt and FOV, with derived thrust-to-weight
+  and hover throttle. PIDs are rescaled automatically so the rate response stays the same when weight/thrust change.
+- **CLI IMPORT**: paste `diff all` / `dump` output (or drop it in `Saved/Config/SentientFPV/betaflight_cli.txt`); the rate
+  settings of the active rateprofile are imported. The current rates are shown as CLI `set` lines.
+
+The profile is stored in `unreal/SentientFPV/Saved/Config/SentientFPV/quad_profile.toml` and loaded on startup.
+
 ## Performance on an 8 GB laptop GPU (RTX 4070 Laptop)
 
 Defaults target 60+ fps at ~1080p render resolution and keep the machine responsive:

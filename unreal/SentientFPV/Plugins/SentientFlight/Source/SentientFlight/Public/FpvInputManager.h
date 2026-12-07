@@ -88,6 +88,9 @@ public:
 	/** Zero keyboard throttle and sticks (used on reset). */
 	void ResetKeyboard();
 
+	/** Drop button presses queued while the game was paused (setup menu), so they don't fire on resume. */
+	void FlushPendingEvents();
+
 	UFUNCTION(BlueprintCallable, Category = "FPV Input")
 	bool IsArmButtonPressed() const { return bArmButtonPressed; }
 

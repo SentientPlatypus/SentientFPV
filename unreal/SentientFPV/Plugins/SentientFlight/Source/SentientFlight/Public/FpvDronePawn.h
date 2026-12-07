@@ -74,6 +74,21 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "FPV Maps")
 	void CycleMap(int32 Direction);
 
+	/** Rates + airframe + camera as edited by the setup menu (saved in GetProfilePath()). */
+	const FpvProfile& GetProfile() const { return Profile; }
+
+	/** Apply a profile live: rates and airframe to the Rust sim, camera tilt / FOV to the camera. */
+	void ApplyProfile(const FpvProfile& NewProfile);
+
+	/** <Project>/Saved/Config/SentientFPV/quad_profile.toml */
+	FString GetProfilePath() const;
+	bool SaveProfile() const;
+
+	/** Setup menu (Esc / P / gamepad D-pad Up). Pauses the game while open. */
+	void OpenConfigMenu();
+	void CloseConfigMenu();
+	bool IsConfigMenuOpen() const { return ConfigMenu.IsValid(); }
+
 protected:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components")
 	UStaticMeshComponent* DroneMesh;
@@ -129,6 +144,8 @@ protected:
 
 private:
 	void InitializeRustSimulation();
+	void LoadProfile();
+	void PollMenuInput();
 	void PollInput();
 	void PollMapInput();
 	int32 GetCurrentMapIndex() const;
@@ -175,5 +192,9 @@ private:
 	float HardFloorZ = 0.0f;
 	bool bMapTravelPending = false;
 	float MotorOutputs[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+
+	FpvProfile Profile = {};
+	/** The open SFpvConfigMenu (null when closed). */
+	TSharedPtr<class SWidget> ConfigMenu;
 	
 };

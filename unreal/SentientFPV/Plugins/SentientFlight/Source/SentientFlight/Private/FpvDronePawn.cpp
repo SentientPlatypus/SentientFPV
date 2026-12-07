@@ -7,6 +7,12 @@
 #include "EngineUtils.h"
 #include "Kismet/GameplayStatics.h"
 #include "Misc/PackageName.h"
+#include "Misc/FileHelper.h"
+#include "Misc/Paths.h"
+#include "HAL/FileManager.h"
+#include "Engine/GameViewportClient.h"
+#include "Framework/Application/SlateApplication.h"
+#include "FpvConfigMenu.h"
 
 AFpvDronePawn::AFpvDronePawn()
 {
@@ -77,6 +83,7 @@ void AFpvDronePawn::BeginPlay()
 	SetActorLocationAndRotation(SpawnLocation, SpawnRotation);
 	SnapSimPose(SpawnLocation, SpawnRotation.Quaternion());
 
+	LoadProfile();
 	InitializeRustSimulation();
 	UpdateCameraOrientation();
 
@@ -96,6 +103,21 @@ void AFpvDronePawn::BeginPlay()
 
 void AFpvDronePawn::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
+	// Leaving the level with the menu open (map change / end of PIE): drop the widget and save.
+	if (ConfigMenu.IsValid())
+	{
+		const TSharedRef<SWidget> Menu = ConfigMenu.ToSharedRef();
+		ConfigMenu.Reset();
+		if (UWorld* World = GetWorld())
+		{
+			if (UGameViewportClient* Viewport = World->GetGameViewport())
+			{
+				Viewport->RemoveViewportWidgetContent(Menu);
+			}
+		}
+		SaveProfile();
+	}
+
 	if (QuadHandle)
 	{
 		fpv_quad_destroy(QuadHandle);
@@ -108,6 +130,12 @@ void AFpvDronePawn::EndPlay(const EEndPlayReason::Type EndPlayReason)
 void AFpvDronePawn::Tick(float DeltaTime)
 {
 	Super::Tick(DeltaTime);
+
+	PollMenuInput();
+	if (ConfigMenu.IsValid())
+	{
+		return;
+	}
 
 	PollMapInput();
 	if (bMapTravelPending)
@@ -271,7 +299,7 @@ FString AFpvDronePawn::GetMapLabel() const
 	const FString Name = Index != INDEX_NONE
 		? FPackageName::GetShortName(MapCycle[Index])
 		: UGameplayStatics::GetCurrentLevelName(this, true);
-	return FString::Printf(TEXT("MAP %d/%d %s   [1-%d / M next / N prev]"),
+	return FString::Printf(TEXT("MAP %d/%d %s   [1-%d / M next / N prev]   P / Esc: setup"),
 		Index + 1, MapCycle.Num(), *Name, FMath::Min(MapCycle.Num(), 9));
 }
 
@@ -296,6 +324,9 @@ void AFpvDronePawn::InitializeRustSimulation()
 	FpvQuaternion StartRot = UnrealToRustQuaternion(SpawnRotation.Quaternion());
 	
 	fpv_quad_teleport(QuadHandle, StartPos, StartRot);
+
+	// Saved rates / airframe (quad_profile.toml) replace the preset defaults.
+	ApplyProfile(Profile);
 	
 	UE_LOG(LogTemp, Log, TEXT("Rust simulation initialized at (%f, %f, %f)"),
 		SpawnLocation.X, SpawnLocation.Y, SpawnLocation.Z);
@@ -552,4 +583,156 @@ void AFpvDronePawn::InputYaw(float Value)
 FString AFpvDronePawn::GetInputDeviceName() const
 {
 	return InputManager ? InputManager->GetActiveDeviceName() : FString(TEXT("NO INPUT"));
+}
+
+// ---- Setup menu / profile ------------------------------------------------------------------
+
+FString AFpvDronePawn::GetProfilePath() const
+{
+	return FPaths::ConvertRelativePathToFull(
+		FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("Config"), TEXT("SentientFPV"), TEXT("quad_profile.toml")));
+}
+
+void AFpvDronePawn::LoadProfile()
+{
+	fpv_profile_default(&Profile);
+
+	const FString Path = GetProfilePath();
+	FString Text;
+	if (!FFileHelper::LoadFileToString(Text, *Path))
+	{
+		UE_LOG(LogTemp, Log, TEXT("FPV profile: %s not found, using defaults (%.0f g, %.0f g/motor)"),
+			*Path, Profile.quad.auw_g, Profile.quad.motor_thrust_g);
+		return;
+	}
+	if (fpv_profile_from_toml(TCHAR_TO_UTF8(*Text), &Profile))
+	{
+		UE_LOG(LogTemp, Log, TEXT("FPV profile: loaded %s (%.0f g, %.0f g/motor, rates type %u)"),
+			*Path, Profile.quad.auw_g, Profile.quad.motor_thrust_g, Profile.rates.rates_type);
+	}
+	else
+	{
+		UE_LOG(LogTemp, Warning, TEXT("FPV profile: %s is not valid TOML, using defaults"), *Path);
+	}
+}
+
+bool AFpvDronePawn::SaveProfile() const
+{
+	char* Toml = fpv_profile_to_toml(&Profile);
+	if (!Toml)
+	{
+		return false;
+	}
+	const FString Text(UTF8_TO_TCHAR(Toml));
+	fpv_free_string(Toml);
+
+	const FString Path = GetProfilePath();
+	IFileManager::Get().MakeDirectory(*FPaths::GetPath(Path), true);
+	const bool bSaved = FFileHelper::SaveStringToFile(Text, *Path, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
+	UE_LOG(LogTemp, Log, TEXT("FPV profile: %s %s"), bSaved ? TEXT("saved") : TEXT("FAILED to save"), *Path);
+	return bSaved;
+}
+
+void AFpvDronePawn::ApplyProfile(const FpvProfile& NewProfile)
+{
+	Profile = NewProfile;
+
+	if (QuadHandle)
+	{
+		// Neither call moves the quad: position, attitude, motors and PID state are kept.
+		fpv_quad_set_config(QuadHandle, &Profile.quad);
+		fpv_quad_set_rates(QuadHandle, &Profile.rates);
+	}
+
+	CameraUptiltDegrees = FMath::Clamp(Profile.quad.camera_tilt_deg, 0.0f, 80.0f);
+	CameraFOV = FMath::Clamp(Profile.quad.fov_deg, 60.0f, 160.0f);
+	UpdateCameraOrientation();
+	if (FpvCamera)
+	{
+		FpvCamera->SetFieldOfView(CameraFOV);
+	}
+}
+
+void AFpvDronePawn::PollMenuInput()
+{
+	if (ConfigMenu.IsValid() || bMapTravelPending)
+	{
+		return;
+	}
+	APlayerController* PC = Cast<APlayerController>(GetController());
+	if (!PC)
+	{
+		return;
+	}
+	// Esc works in a standalone/packaged game; in Play-In-Editor the editor takes Esc (stop PIE), so use P.
+	if (PC->WasInputKeyJustPressed(EKeys::P) || PC->WasInputKeyJustPressed(EKeys::Escape)
+		|| PC->WasInputKeyJustPressed(EKeys::Gamepad_DPad_Up))
+	{
+		OpenConfigMenu();
+	}
+}
+
+void AFpvDronePawn::OpenConfigMenu()
+{
+	if (ConfigMenu.IsValid())
+	{
+		return;
+	}
+	UWorld* World = GetWorld();
+	UGameViewportClient* Viewport = World ? World->GetGameViewport() : nullptr;
+	APlayerController* PC = Cast<APlayerController>(GetController());
+	if (!Viewport || !PC)
+	{
+		return;
+	}
+
+	TSharedRef<SFpvConfigMenu> Menu = SNew(SFpvConfigMenu).Pawn(TWeakObjectPtr<AFpvDronePawn>(this));
+	ConfigMenu = Menu;
+	Viewport->AddViewportWidgetContent(Menu, 50);
+
+	FInputModeUIOnly InputMode;
+	InputMode.SetWidgetToFocus(Menu->GetInitialFocus());
+	InputMode.SetLockMouseToViewportBehavior(EMouseLockMode::DoNotLock);
+	PC->SetInputMode(InputMode);
+	PC->SetShowMouseCursor(true);
+
+	// Pausing stops this actor's tick, so neither the sim nor its render-interpolation accumulator
+	// advances while the menu is open; the first frame after resume steps a normal frame delta.
+	UGameplayStatics::SetGamePaused(this, true);
+	UE_LOG(LogTemp, Log, TEXT("FPV: setup menu opened"));
+}
+
+void AFpvDronePawn::CloseConfigMenu()
+{
+	if (!ConfigMenu.IsValid())
+	{
+		return;
+	}
+	const TSharedRef<SWidget> Menu = ConfigMenu.ToSharedRef();
+	ConfigMenu.Reset();
+
+	if (UWorld* World = GetWorld())
+	{
+		if (UGameViewportClient* Viewport = World->GetGameViewport())
+		{
+			Viewport->RemoveViewportWidgetContent(Menu);
+		}
+	}
+
+	SaveProfile();
+
+	if (APlayerController* PC = Cast<APlayerController>(GetController()))
+	{
+		FInputModeGameOnly InputMode;
+		PC->SetInputMode(InputMode);
+		PC->SetShowMouseCursor(false);
+	}
+	UGameplayStatics::SetGamePaused(this, false);
+
+	// Buttons pressed in the menu (B / Start / A) must not arm, reset or switch maps on resume.
+	if (InputManager)
+	{
+		InputManager->FlushPendingEvents();
+	}
+	UE_LOG(LogTemp, Log, TEXT("FPV: setup menu closed"));
 }
