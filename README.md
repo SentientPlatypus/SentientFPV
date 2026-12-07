@@ -184,7 +184,7 @@ iterm_limit = 150.0
 
 ## Xbox / gamepad controller
 
-Auto-detected (Windows XInput/WGI, plus other standard gamepads). Device priority: radio
+Auto-detected. On Windows the game reads the pad through Unreal's XInput path (gilrs often cannot see a pad already opened by the editor). Device priority: radio
 (Taranis/EdgeTX/OpenTX) > gamepad > keyboard; hot-plug works. The HUD shows `INPUT: RADIO | GAMEPAD | KEYBOARD`.
 
 | Input | Action |

@@ -1,5 +1,7 @@
 #include "FpvInputManager.h"
+#include "GameFramework/Pawn.h"
 #include "GameFramework/PlayerController.h"
+#include "InputCoreTypes.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
 extern "C" {
@@ -102,6 +104,45 @@ void UFpvInputManager::BeginPlay()
 		}
 
 		DetectRadio();
+		LogGilrsDevices();
+	}
+	else
+	{
+		UE_LOG(LogTemp, Warning, TEXT("FPV input: gilrs init failed (fpv_input_create returned null). UE-native gamepad and keyboard will still work."));
+	}
+}
+
+APlayerController* UFpvInputManager::GetOwnerPlayerController() const
+{
+	if (const APawn* Pawn = Cast<APawn>(GetOwner()))
+	{
+		if (APlayerController* PC = Cast<APlayerController>(Pawn->GetController()))
+		{
+			return PC;
+		}
+	}
+	return GetWorld() ? GetWorld()->GetFirstPlayerController() : nullptr;
+}
+
+void UFpvInputManager::LogGilrsDevices() const
+{
+	if (!InputHandle)
+	{
+		UE_LOG(LogTemp, Log, TEXT("FPV input: gilrs has no handle; UE-native gamepad fallback is enabled."));
+		return;
+	}
+
+	uint32 DeviceCount = 0;
+	char* DeviceList = fpv_input_describe_devices(InputHandle, &DeviceCount);
+	if (DeviceList && DeviceCount > 0)
+	{
+		const FString Devices(UTF8_TO_TCHAR(DeviceList));
+		UE_LOG(LogTemp, Log, TEXT("FPV input: gilrs devices (%u): %s"), DeviceCount, *Devices);
+		fpv_free_string(DeviceList);
+	}
+	else
+	{
+		UE_LOG(LogTemp, Log, TEXT("FPV input: gilrs sees 0 devices. UE-native gamepad fallback is enabled (Xbox/XInput via PlayerController)."));
 	}
 }
 
@@ -120,23 +161,98 @@ void UFpvInputManager::TickComponent(float DeltaTime, ELevelTick TickType, FActo
 {
 	Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
 
-	const bool bRadio = InputHandle && fpv_input_has_controller(InputHandle);
-	if (bRadio)
+	APlayerController* PC = GetOwnerPlayerController();
+	const bool bFlightKeys = bEnableKeyboardFallback && AnyFlightKeyDown();
+
+	// Always pump gilrs so hot-plug is noticed even when no device was present at startup.
+	FpvInputState GilrsState = {};
+	int32 GilrsKind = 0;
+	bool bHaveGilrsState = false;
+	if (InputHandle && fpv_input_update(InputHandle, &GilrsState))
 	{
-		UpdateRawInput();
+		bHaveGilrsState = true;
+		GilrsKind = static_cast<int32>(fpv_input_device_kind(InputHandle));
+	}
+
+	// Sample Unreal's XInput path (works in the editor; gilrs's WGI backend often does not).
+	const bool bUeActivity = ReadAndApplyUeGamepad(PC, false);
+	if (bUeActivity)
+	{
+		bUeGamepadLatched = true;
+	}
+
+	auto GilrsLooksIdle = [&]() -> bool
+	{
+		return FMath::Abs(GilrsState.throttle - 0.5f) < 0.08f
+			&& FMath::Abs(GilrsState.roll) < 0.05f
+			&& FMath::Abs(GilrsState.pitch) < 0.05f
+			&& FMath::Abs(GilrsState.yaw) < 0.05f;
+	};
+
+	// Priority: radio via gilrs > gamepad via gilrs (if it's actually moving) > UE-native gamepad > keyboard.
+	bool bUseGilrsRadio = bHaveGilrsState && GilrsKind == 1;
+	bool bUseGilrsPad = bHaveGilrsState && GilrsKind == 2;
+	if (bUseGilrsPad && bUeActivity && GilrsLooksIdle())
+	{
+		// gilrs listed a pad but isn't delivering stick data; Unreal is.
+		bUseGilrsPad = false;
+	}
+
+	// Flight keys (held this frame only — leftover KeyboardThrottle must not lock out the pad).
+	if (bFlightKeys)
+	{
+		UpdateKeyboardFallback();
+		ActiveDeviceKind = 0;
+		bKeyboardActive = true;
+	}
+	else if (bUseGilrsRadio)
+	{
+		ThrottleValue = GilrsState.throttle;
+		RollValue = GilrsState.roll;
+		PitchValue = GilrsState.pitch;
+		YawValue = GilrsState.yaw;
+		ActiveDeviceKind = 1;
+		bKeyboardActive = false;
+		const bool bArmNow = GilrsState.armed;
+		bArmButtonPressed = bArmNow && !bArmButtonWasPressed;
+		bArmButtonWasPressed = bArmNow;
+	}
+	else if (bUseGilrsPad)
+	{
+		ThrottleValue = GilrsState.throttle;
+		RollValue = GilrsState.roll;
+		PitchValue = GilrsState.pitch;
+		YawValue = GilrsState.yaw;
+		ActiveDeviceKind = 2;
+		bKeyboardActive = false;
+		bArmButtonPressed = false;
+		const uint32 Events = fpv_input_take_events(InputHandle);
+		bPadArmRequest |= (Events & 1u) != 0;
+		bPadResetRequest |= (Events & 2u) != 0;
+		PadMapCycleRequest += ((Events & 4u) != 0 ? 1 : 0) - ((Events & 8u) != 0 ? 1 : 0);
+		KeyboardThrottle = 0.0f;
+	}
+	else if (bUeActivity || bUeGamepadLatched)
+	{
+		ReadAndApplyUeGamepad(PC, true);
+		ActiveDeviceKind = 2;
+		bKeyboardActive = false;
+		bArmButtonPressed = false;
+		KeyboardThrottle = 0.0f;
+	}
+	else if (bEnableKeyboardFallback && KeyboardThrottle > 0.0f)
+	{
+		UpdateKeyboardFallback();
+		ActiveDeviceKind = 0;
+		bKeyboardActive = true;
 	}
 	else
 	{
 		ActiveDeviceKind = 0;
+		bKeyboardActive = false;
 	}
-
-	const bool bUseKeyboard = bEnableKeyboardFallback && (!bRadio || KeyboardThrottle > 0.0f || AnyFlightKeyDown());
-	if (bUseKeyboard)
-	{
-		UpdateKeyboardFallback();
-	}
-	bKeyboardActive = bUseKeyboard;
 }
+
 
 FString UFpvInputManager::GetActiveDeviceName() const
 {
@@ -191,21 +307,9 @@ bool UFpvInputManager::DetectRadio()
 	{
 		return false;
 	}
-	
-	bool bDetected = fpv_input_detect_controller(InputHandle);
-	if (bDetected)
-	{
-		uint32 DeviceCount = 0;
-		char* DeviceList = fpv_input_list_devices(InputHandle, &DeviceCount);
-		
-		if (DeviceList && DeviceCount > 0)
-		{
-			FString Devices(UTF8_TO_TCHAR(DeviceList));
-			UE_LOG(LogTemp, Log, TEXT("Detected %d controller(s): %s"), DeviceCount, *Devices);
-			fpv_free_string(DeviceList);
-		}
-	}
-	
+
+	const bool bDetected = fpv_input_detect_controller(InputHandle);
+	UE_LOG(LogTemp, Log, TEXT("FPV input: gilrs auto-detect %s"), bDetected ? TEXT("picked a device") : TEXT("found nothing"));
 	return bDetected;
 }
 
@@ -217,40 +321,79 @@ void UFpvInputManager::GetStickInputs(float& OutThrottle, float& OutRoll, float&
 	OutYaw = YawValue;
 }
 
-void UFpvInputManager::UpdateRawInput()
+bool UFpvInputManager::ReadAndApplyUeGamepad(APlayerController* PC, bool bApplySticks)
 {
-	if (!InputHandle)
+	if (!PC)
 	{
-		return;
+		return false;
 	}
-	
-	FpvInputState RustState;
-	if (fpv_input_update(InputHandle, &RustState))
+
+	// Sticks: Unreal reports LeftY up-positive, but RightY up-negative (legacy FSceneViewport quirk).
+	const float LeftX = PC->GetInputAnalogKeyState(EKeys::Gamepad_LeftX);
+	const float LeftY = PC->GetInputAnalogKeyState(EKeys::Gamepad_LeftY);
+	const float RightX = PC->GetInputAnalogKeyState(EKeys::Gamepad_RightX);
+	const float RightY = -PC->GetInputAnalogKeyState(EKeys::Gamepad_RightY);
+	const float LeftTrigger = PC->GetInputAnalogKeyState(EKeys::Gamepad_LeftTriggerAxis);
+	const float RightTrigger = PC->GetInputAnalogKeyState(EKeys::Gamepad_RightTriggerAxis);
+
+	const bool bButtonDown =
+		PC->IsInputKeyDown(EKeys::Gamepad_FaceButton_Bottom) ||
+		PC->IsInputKeyDown(EKeys::Gamepad_FaceButton_Right) ||
+		PC->IsInputKeyDown(EKeys::Gamepad_FaceButton_Top) ||
+		PC->IsInputKeyDown(EKeys::Gamepad_Special_Right) ||
+		PC->IsInputKeyDown(EKeys::Gamepad_Special_Left) ||
+		PC->IsInputKeyDown(EKeys::Gamepad_DPad_Right) ||
+		PC->IsInputKeyDown(EKeys::Gamepad_DPad_Left);
+
+	const bool bActivity =
+		bButtonDown ||
+		FMath::Abs(LeftX) > 0.12f || FMath::Abs(LeftY) > 0.12f ||
+		FMath::Abs(RightX) > 0.12f || FMath::Abs(RightY) > 0.12f ||
+		LeftTrigger > 0.10f || RightTrigger > 0.10f;
+
+	if (!bApplySticks)
 	{
-		ThrottleValue = RustState.throttle;
-		RollValue = RustState.roll;
-		PitchValue = RustState.pitch;
-		YawValue = RustState.yaw;
-
-		ActiveDeviceKind = static_cast<int32>(fpv_input_device_kind(InputHandle));
-
-		if (ActiveDeviceKind == 2)
-		{
-			// Gamepad: buttons arrive as latched press events (bit0 arm, bit1 reset, bit2 next map, bit3 prev map).
-			const uint32 Events = fpv_input_take_events(InputHandle);
-			bPadArmRequest |= (Events & 1u) != 0;
-			bPadResetRequest |= (Events & 2u) != 0;
-			PadMapCycleRequest += ((Events & 4u) != 0 ? 1 : 0) - ((Events & 8u) != 0 ? 1 : 0);
-			bArmButtonPressed = false;
-		}
-		else
-		{
-			bool bArmNow = RustState.armed;
-
-			bArmButtonPressed = bArmNow && !bArmButtonWasPressed;
-			bArmButtonWasPressed = bArmNow;
-		}
+		return bActivity;
 	}
+
+	if (!bLoggedUeGamepad)
+	{
+		bLoggedUeGamepad = true;
+		UE_LOG(LogTemp, Log, TEXT("FPV input: using UE-native gamepad. raw LX=%.2f LY=%.2f RX=%.2f RY=%.2f (RightY flipped) LT=%.2f RT=%.2f"),
+			LeftX, LeftY, RightX, RightY, LeftTrigger, RightTrigger);
+	}
+
+	FpvInputState Mapped = {};
+	if (fpv_input_map_gamepad(InputHandle, LeftX, LeftY, RightX, RightY, LeftTrigger, RightTrigger, &Mapped))
+	{
+		ThrottleValue = Mapped.throttle;
+		RollValue = Mapped.roll;
+		PitchValue = Mapped.pitch;
+		YawValue = Mapped.yaw;
+	}
+
+	// Edges: A or Start = arm, B or Back = reset, D-pad Right / Y = next map, D-pad Left = previous.
+	if (PC->WasInputKeyJustPressed(EKeys::Gamepad_FaceButton_Bottom) ||
+		PC->WasInputKeyJustPressed(EKeys::Gamepad_Special_Right))
+	{
+		bPadArmRequest = true;
+	}
+	if (PC->WasInputKeyJustPressed(EKeys::Gamepad_FaceButton_Right) ||
+		PC->WasInputKeyJustPressed(EKeys::Gamepad_Special_Left))
+	{
+		bPadResetRequest = true;
+	}
+	if (PC->WasInputKeyJustPressed(EKeys::Gamepad_DPad_Right) ||
+		PC->WasInputKeyJustPressed(EKeys::Gamepad_FaceButton_Top))
+	{
+		PadMapCycleRequest += 1;
+	}
+	if (PC->WasInputKeyJustPressed(EKeys::Gamepad_DPad_Left))
+	{
+		PadMapCycleRequest -= 1;
+	}
+
+	return bActivity;
 }
 
 void UFpvInputManager::UpdateKeyboardFallback()
@@ -260,13 +403,13 @@ void UFpvInputManager::UpdateKeyboardFallback()
 		return;
 	}
 
-	APlayerController* PC = GetWorld()->GetFirstPlayerController();
+	APlayerController* PC = GetOwnerPlayerController();
 	if (!PC)
 	{
 		return;
 	}
 
-	float DeltaTime = GetWorld()->GetDeltaSeconds();
+	float DeltaTime = GetWorld() ? GetWorld()->GetDeltaSeconds() : 0.0f;
 
 	if (PC->IsInputKeyDown(EKeys::SpaceBar))
 	{
@@ -316,7 +459,7 @@ bool UFpvInputManager::ReadRawButton(int32 ButtonIndex) const
 
 bool UFpvInputManager::AnyFlightKeyDown() const
 {
-	APlayerController* PC = GetWorld() ? GetWorld()->GetFirstPlayerController() : nullptr;
+	APlayerController* PC = GetOwnerPlayerController();
 	if (!PC)
 	{
 		return false;

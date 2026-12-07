@@ -51,7 +51,7 @@ void AFpvHUD::DrawOSD()
 		CachedDrone->GetAltitudeMeters(), -Att.Pitch, Att.Roll, FRotator::ClampAxis(Att.Yaw),
 		CachedDrone->IsInContact() ? TEXT("   CONTACT") : TEXT(""),
 		CachedDrone->IsCrashed() ? TEXT("   CRASHED (R to reset)") : TEXT(""));
-	// Active input device (top right, under speed).
+	// Active input device sits under SPEED; motors start lower so they don't overlap.
 	FCanvasTextItem DeviceItem(FVector2D(Canvas->ClipX - 300.0f, 85.0f),
 		FText::FromString(FString::Printf(TEXT("INPUT: %s"), *CachedDrone->GetInputDeviceName())), HUDFont, FLinearColor::White);
 	DeviceItem.Scale = FVector2D(1.2f, 1.2f);
@@ -149,7 +149,7 @@ void AFpvHUD::DrawVelocity(float SpeedCms)
 void AFpvHUD::DrawMotorOutputs(float M1, float M2, float M3, float M4)
 {
 	float StartX = Canvas->ClipX - 300.0f;
-	float StartY = 100.0f;
+	float StartY = 130.0f;
 	float Spacing = 25.0f;
 
 	FString M1Text = FString::Printf(TEXT("M1: %.2f"), M1);

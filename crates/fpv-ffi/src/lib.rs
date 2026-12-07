@@ -521,6 +521,81 @@ pub extern "C" fn fpv_input_load_gamepad_profile_toml(
     true
 }
 
+/// Map raw gamepad axes through the handle's gamepad.toml profile (or defaults if handle is null).
+/// `left_y`/`right_y` must already be up-positive, `right`/`left` trigger 0..1. Writes sticks only;
+/// armed and mode are left 0.
+#[no_mangle]
+pub extern "C" fn fpv_input_map_gamepad(
+    handle: *const FpvInputHandle,
+    left_x: f32,
+    left_y: f32,
+    right_x: f32,
+    right_y: f32,
+    left_trigger: f32,
+    right_trigger: f32,
+    out_state: *mut FpvInputState,
+) -> bool {
+    if out_state.is_null() {
+        return false;
+    }
+
+    let raw = fpv_input::GamepadRaw {
+        left_x,
+        left_y,
+        right_x,
+        right_y,
+        left_trigger,
+        right_trigger,
+    };
+    let sticks = if handle.is_null() {
+        GamepadProfile::default().map_sticks(&raw)
+    } else {
+        let manager = unsafe { &*(handle as *const InputManager) };
+        manager.map_gamepad_raw(&raw)
+    };
+
+    unsafe {
+        *out_state = FpvInputState {
+            throttle: sticks[0],
+            roll: sticks[1],
+            pitch: sticks[2],
+            yaw: sticks[3],
+            armed: false,
+            mode: 0,
+        };
+    }
+    true
+}
+
+/// Connected gilrs devices as `"name (radio|gamepad)"` lines, for the host log.
+/// Returns null if none are connected; caller must `fpv_free_string`.
+#[no_mangle]
+pub extern "C" fn fpv_input_describe_devices(
+    handle: *const FpvInputHandle,
+    out_count: *mut u32,
+) -> *mut c_char {
+    if handle.is_null() || out_count.is_null() {
+        return ptr::null_mut();
+    }
+
+    let manager = unsafe { &*(handle as *const InputManager) };
+    let devices = manager.describe_devices();
+
+    unsafe {
+        *out_count = devices.len() as u32;
+    }
+
+    if devices.is_empty() {
+        return ptr::null_mut();
+    }
+
+    let joined = devices.join("\n");
+    match CString::new(joined) {
+        Ok(c_str) => c_str.into_raw(),
+        Err(_) => ptr::null_mut(),
+    }
+}
+
 #[no_mangle]
 pub extern "C" fn fpv_input_update(
     handle: *mut FpvInputHandle,
@@ -819,6 +894,94 @@ deadband = 0.02
         assert_eq!(fpv_input_device_kind(std::ptr::null()), 0);
         assert_eq!(fpv_input_take_events(std::ptr::null_mut()), 0);
 
+        fpv_input_destroy(handle);
+    }
+
+    #[test]
+    fn test_ffi_map_gamepad() {
+        let mut state = FpvInputState {
+            throttle: 0.0,
+            roll: 0.0,
+            pitch: 0.0,
+            yaw: 0.0,
+            armed: true,
+            mode: 9,
+        };
+        assert!(!fpv_input_map_gamepad(
+            std::ptr::null(),
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            std::ptr::null_mut()
+        ));
+        assert!(fpv_input_map_gamepad(
+            std::ptr::null(),
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            &mut state as *mut FpvInputState
+        ));
+        assert!((state.throttle - 0.5).abs() < 1e-6);
+        assert_eq!((state.roll, state.pitch, state.yaw), (0.0, 0.0, 0.0));
+        assert!(!state.armed && state.mode == 0);
+
+        // Mode 2: left Y up = full throttle, right X = roll, right Y = pitch, left X = yaw.
+        assert!(fpv_input_map_gamepad(
+            std::ptr::null(),
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            0.0,
+            0.0,
+            &mut state as *mut FpvInputState
+        ));
+        assert!((state.throttle - 1.0).abs() < 1e-6);
+        assert!((state.roll - 1.0).abs() < 1e-6);
+        assert!((state.pitch - 1.0).abs() < 1e-6);
+        assert!((state.yaw - 1.0).abs() < 1e-6);
+
+        let handle = fpv_input_create();
+        assert!(!handle.is_null());
+        let triggers = CString::new("throttle_mode = \"triggers\"\n").unwrap();
+        assert!(fpv_input_load_gamepad_profile_toml(handle, triggers.as_ptr()));
+        assert!(fpv_input_map_gamepad(
+            handle,
+            0.0,
+            1.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            &mut state as *mut FpvInputState
+        ));
+        assert_eq!(state.throttle, 0.0, "stick Y is ignored in triggers mode");
+        assert!(fpv_input_map_gamepad(
+            handle,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            1.0,
+            &mut state as *mut FpvInputState
+        ));
+        assert!((state.throttle - 1.0).abs() < 1e-6);
+
+        let mut count = 99u32;
+        let listed = fpv_input_describe_devices(handle, &mut count as *mut u32);
+        // CI has no pads; a null list is fine, and a non-null list must be freed.
+        if listed.is_null() {
+            assert_eq!(count, 0);
+        } else {
+            fpv_free_string(listed);
+        }
         fpv_input_destroy(handle);
     }
 }

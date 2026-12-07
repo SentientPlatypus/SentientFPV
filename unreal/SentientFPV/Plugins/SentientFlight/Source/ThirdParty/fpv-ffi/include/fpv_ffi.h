@@ -127,6 +127,26 @@ uint32_t fpv_input_take_events(struct FpvInputHandle *handle);
  */
 bool fpv_input_load_gamepad_profile_toml(struct FpvInputHandle *handle, const char *profile_toml);
 
+/**
+ * Map raw gamepad axes through the handle's gamepad.toml profile (or defaults if handle is null).
+ * `left_y`/`right_y` must already be up-positive, `right`/`left` trigger 0..1. Writes sticks only;
+ * armed and mode are left 0.
+ */
+bool fpv_input_map_gamepad(const struct FpvInputHandle *handle,
+                           float left_x,
+                           float left_y,
+                           float right_x,
+                           float right_y,
+                           float left_trigger,
+                           float right_trigger,
+                           struct FpvInputState *out_state);
+
+/**
+ * Connected gilrs devices as `"name (radio|gamepad)"` lines, for the host log.
+ * Returns null if none are connected; caller must `fpv_free_string`.
+ */
+char *fpv_input_describe_devices(const struct FpvInputHandle *handle, uint32_t *out_count);
+
 bool fpv_input_update(struct FpvInputHandle *handle, struct FpvInputState *out_state);
 
 bool fpv_input_get_state(const struct FpvInputHandle *handle, struct FpvInputState *out_state);

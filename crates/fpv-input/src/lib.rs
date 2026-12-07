@@ -589,6 +589,27 @@ impl InputManager {
             .map(|(_id, gamepad)| gamepad.name().to_string())
             .collect()
     }
+
+    /// Same sticks as a physical gamepad would produce with the active gamepad profile.
+    pub fn map_gamepad_raw(&self, raw: &GamepadRaw) -> [f32; 4] {
+        self.gamepad_profile.map_sticks(raw)
+    }
+
+    /// `"<name> (radio|gamepad)"` for each connected gilrs device, for host-side logging.
+    pub fn describe_devices(&self) -> Vec<String> {
+        self.gilrs
+            .gamepads()
+            .map(|(_id, gamepad)| {
+                let (kind, _) = classify_device(gamepad.name(), gamepad.uuid() == [0u8; 16]);
+                let kind_s = match kind {
+                    DeviceKind::Radio => "radio",
+                    DeviceKind::Gamepad => "gamepad",
+                    DeviceKind::None => "none",
+                };
+                format!("{} ({})", gamepad.name(), kind_s)
+            })
+            .collect()
+    }
     
     pub fn calibrate_axis(&mut self, axis_name: &str, raw_values: Vec<f32>) -> Result<(), String> {
         if raw_values.is_empty() {

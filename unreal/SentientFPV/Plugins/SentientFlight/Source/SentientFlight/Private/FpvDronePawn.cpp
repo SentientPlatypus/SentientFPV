@@ -22,6 +22,14 @@ AFpvDronePawn::AFpvDronePawn()
 
 	InputManager = CreateDefaultSubobject<UFpvInputManager>(TEXT("InputManager"));
 	AutoPossessPlayer = EAutoReceiveInput::Player0;
+
+	PrimaryActorTick.TickGroup = TG_PrePhysics;
+	if (InputManager)
+	{
+		InputManager->PrimaryComponentTick.bCanEverTick = true;
+		InputManager->PrimaryComponentTick.TickGroup = TG_PrePhysics;
+		AddTickPrerequisiteComponent(InputManager);
+	}
 }
 
 void AFpvDronePawn::BeginPlay()
@@ -55,6 +63,14 @@ void AFpvDronePawn::BeginPlay()
 	if (FpvCamera)
 	{
 		FpvCamera->SetFieldOfView(CameraFOV);
+	}
+
+	// PIE / standalone: take game input so the Xbox pad reaches this PlayerController.
+	if (APlayerController* PC = Cast<APlayerController>(GetController()))
+	{
+		FInputModeGameOnly InputMode;
+		PC->SetInputMode(InputMode);
+		PC->SetShowMouseCursor(false);
 	}
 }
 

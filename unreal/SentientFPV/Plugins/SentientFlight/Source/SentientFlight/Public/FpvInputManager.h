@@ -114,8 +114,11 @@ protected:
 	bool bEnableKeyboardFallback = true;
 
 private:
+	APlayerController* GetOwnerPlayerController() const;
+	void LogGilrsDevices() const;
 	bool AnyFlightKeyDown() const;
-	void UpdateRawInput();
+	/** Read the pad through Unreal (XInput). Returns true if a stick/trigger moved or a pad button is down. */
+	bool ReadAndApplyUeGamepad(class APlayerController* PC, bool bApplySticks);
 	void UpdateKeyboardFallback();
 	float ReadRawAxis(int32 AxisIndex) const;
 	bool ReadRawButton(int32 ButtonIndex) const;
@@ -130,12 +133,15 @@ private:
 	bool bArmButtonWasPressed = false;
 	bool bResetButtonWasPressed = false;
 
-	/** 0 = none, 1 = radio / joystick, 2 = gamepad (from the Rust input layer). */
+	/** 0 = none, 1 = radio / joystick, 2 = gamepad. */
 	int32 ActiveDeviceKind = 0;
 	bool bKeyboardActive = false;
 	bool bPadArmRequest = false;
 	bool bPadResetRequest = false;
 	int32 PadMapCycleRequest = 0;
+	/** Latched once Unreal sees gamepad activity, so a centered stick stays on GAMEPAD. */
+	bool bUeGamepadLatched = false;
+	bool bLoggedUeGamepad = false;
 
 	float KeyboardThrottle = 0.0f;
 	const float KeyboardThrottleRate = 1.0f;
