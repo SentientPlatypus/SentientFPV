@@ -310,3 +310,166 @@ def rotate(m, v):
     return (v[0] * X[0] + v[1] * Y[0] + v[2] * Z[0],
             v[0] * X[1] + v[1] * Y[1] + v[2] * Z[1],
             v[0] * X[2] + v[1] * Y[2] + v[2] * Z[2])
+
+
+# ----------------------------------------------------------------------------- primitives + palms (real-city maps)
+
+def _orient_out(verts, tris, centre_fn):
+    """Flip triangles whose right-handed normal points towards centre_fn(face centroid)."""
+    out = []
+    for a, b, c in tris:
+        A, B, C = verts[a], verts[b], verts[c]
+        u = [B[k] - A[k] for k in range(3)]
+        v = [C[k] - A[k] for k in range(3)]
+        n = (u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0])
+        m = [(A[k] + B[k] + C[k]) / 3 for k in range(3)]
+        cc = centre_fn(m)
+        d = [m[k] - cc[k] for k in range(3)]
+        out.append((a, b, c) if sum(n[k] * d[k] for k in range(3)) >= 0 else (a, c, b))
+    return out
+
+
+def box_mesh():
+    """Unit cube matching /Engine/BasicShapes/Cube: 100 cm, centred, flat-shaded."""
+    verts, norms, uvs, tris = [], [], [], []
+    for axis in range(3):
+        for s in (-1, 1):
+            n = [0.0, 0.0, 0.0]
+            n[axis] = float(s)
+            a1, a2 = [k for k in range(3) if k != axis]
+            base = len(verts)
+            for (p, q) in ((-1, -1), (1, -1), (1, 1), (-1, 1)):
+                v = [0.0, 0.0, 0.0]
+                v[axis] = 50.0 * s
+                v[a1] = 50.0 * p
+                v[a2] = 50.0 * q
+                verts.append(tuple(v))
+                norms.append(tuple(n))
+                uvs.append(((p + 1) / 2, (q + 1) / 2))
+            tris += [(base, base + 1, base + 2), (base, base + 2, base + 3)]
+    return verts, norms, uvs, _orient_out(verts, tris, lambda m: (0.0, 0.0, 0.0))
+
+
+def cylinder_mesh(seg=16):
+    """Matches /Engine/BasicShapes/Cylinder: radius 50 cm, height 100 cm, centred, axis Z, capped."""
+    verts, norms, uvs, tris = [], [], [], []
+    for i in range(seg + 1):
+        a = 2 * math.pi * i / seg
+        ca, sa = math.cos(a), math.sin(a)
+        for z in (-50.0, 50.0):
+            verts.append((50 * ca, 50 * sa, z))
+            norms.append((ca, sa, 0.0))
+            uvs.append((i / seg, (z + 50) / 100))
+    for i in range(seg):
+        a, b, c, d = 2 * i, 2 * i + 2, 2 * i + 3, 2 * i + 1
+        tris += [(a, b, c), (a, c, d)]
+    side = _orient_out(verts, tris, lambda m: (0.0, 0.0, m[2]))
+    for z in (-50.0, 50.0):
+        base = len(verts)
+        verts.append((0.0, 0.0, z))
+        norms.append((0.0, 0.0, 1.0 if z > 0 else -1.0))
+        uvs.append((0.5, 0.5))
+        for i in range(seg):
+            a = 2 * math.pi * i / seg
+            verts.append((50 * math.cos(a), 50 * math.sin(a), z))
+            norms.append((0.0, 0.0, 1.0 if z > 0 else -1.0))
+            uvs.append((0.5 + 0.5 * math.cos(a), 0.5 + 0.5 * math.sin(a)))
+        cap = [(base, base + 1 + i, base + 1 + (i + 1) % seg) for i in range(seg)]
+        side += _orient_out(verts, cap, lambda m, z=z: (0.0, 0.0, z - (1.0 if z > 0 else -1.0)))
+    return verts, norms, uvs, side
+
+
+def sphere_mesh(seg_u=24, seg_v=12):
+    """Radius 50 cm, centred (like /Engine/BasicShapes/Sphere)."""
+    verts, norms, uvs, tris = [], [], [], []
+    for j in range(seg_v + 1):
+        th = math.pi * j / seg_v
+        for i in range(seg_u + 1):
+            ph = 2 * math.pi * i / seg_u
+            n = (math.sin(th) * math.cos(ph), math.sin(th) * math.sin(ph), math.cos(th))
+            verts.append((50 * n[0], 50 * n[1], 50 * n[2]))
+            norms.append(n)
+            uvs.append((i / seg_u, j / seg_v))
+    w = seg_u + 1
+    for j in range(seg_v):
+        for i in range(seg_u):
+            a = j * w + i
+            if j > 0:
+                tris.append((a, a + 1, a + w + 1))
+            if j < seg_v - 1:
+                tris.append((a, a + w + 1, a + w))
+    return verts, norms, uvs, _orient_out(verts, tris, lambda m: (0.0, 0.0, 0.0))
+
+
+PALMS = [  # (trunk height cm, base radius, top radius, curve cm, frond length cm, fronds)
+    (1650.0, 24.0, 15.0, 90.0, 360.0, 18),    # tall slender fan palm (the LA boulevard silhouette)
+    (950.0, 38.0, 30.0, 40.0, 470.0, 22),     # stockier date palm
+]
+
+
+def _palm_top(v):
+    H, r0, r1, curve = PALMS[v][:4]
+    return curve, 0.0, H
+
+
+def palm_trunk(v=0, seg=10, rings=14):
+    H, r0, r1, curve = PALMS[v][:4]
+    verts, norms, uvs, tris = [], [], [], []
+    for j in range(rings + 1):
+        t = j / rings
+        z = H * t
+        cx = curve * t * t
+        r = r0 + (r1 - r0) * t + (10.0 if t > 0.93 else 0.0) + 3.0 * math.sin(t * 40.0)
+        for i in range(seg + 1):
+            a = 2 * math.pi * i / seg
+            verts.append((cx + r * math.cos(a), r * math.sin(a), z - 30.0))
+            norms.append((math.cos(a), math.sin(a), 0.0))
+            uvs.append((i / seg, t * H / 200.0))
+    w = seg + 1
+    for j in range(rings):
+        for i in range(seg):
+            a = j * w + i
+            tris += [(a, a + 1, a + w + 1), (a, a + w + 1, a + w)]
+    tris = _orient_out(verts, tris, lambda m: (curve * (m[2] / H) ** 2, 0.0, m[2]))
+    return verts, norms, uvs, tris
+
+
+def palm_crown(v=0, seg=7):
+    """Fronds as V-keeled strips arching out and drooping, both faces emitted (any material works)."""
+    H, r0, r1, curve, L, nf = PALMS[v]
+    tx, ty, tz = _palm_top(v)
+    tz -= 20.0
+    verts, norms, uvs, tris = [], [], [], []
+    for f in range(nf):
+        az = 2 * math.pi * f / nf + (0.35 if f % 2 else 0.0)
+        upper = f % 2 == 0
+        rise, droop = (140.0, 330.0) if upper else (40.0, 380.0)
+        if v == 1:
+            rise, droop = rise * 0.7, droop * 0.85
+        dx, dy = math.cos(az), math.sin(az)
+        px, py = -dy, dx
+        Lf = L * (0.9 if upper else 1.0)
+        base = len(verts)
+        for k in range(seg + 1):
+            t = k / seg
+            cx = tx + dx * Lf * t
+            cy = ty + dy * Lf * t
+            cz = tz + rise * t - droop * t * t
+            wid = (55.0 if v == 0 else 42.0) * (math.sin(math.pi * min(t * 1.1, 1.0)) ** 0.6) + 4.0
+            keel = 0.35 * wid
+            for s in (-1, 0, 1):
+                verts.append((cx + px * wid * s, cy + py * wid * s, cz + (keel if s == 0 else 0.0)))
+                norms.append((0.0, 0.0, 1.0))
+                uvs.append((t, (s + 1) / 2))
+        for k in range(seg):
+            a = base + 3 * k
+            b = a + 3
+            for (p, q) in ((0, 1), (1, 2)):
+                tris += [(a + p, b + p, b + q), (a + p, b + q, a + q)]
+    up = _orient_out(verts, tris, lambda m: (m[0], m[1], m[2] - 100.0))
+    n0 = len(verts)
+    verts += list(verts)
+    norms += [(0.0, 0.0, -1.0)] * n0
+    uvs += list(uvs)
+    down = [(a + n0, c + n0, b + n0) for (a, b, c) in up]
+    return verts, norms, uvs, up + down

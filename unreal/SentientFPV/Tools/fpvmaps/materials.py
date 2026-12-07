@@ -204,9 +204,11 @@ def _sample_set(g, prefix, tex, uv):
     return d, n, arm
 
 
-def build_terrain(path, tex):
+def build_terrain(path, tex, vc=False):
     """4-layer world-projected terrain: A base, B patches (noise), C rock on slopes (biplanar), D high/flat
-    (snow / plateau tops). Strata banding on rock for sandstone canyons."""
+    (snow / plateau tops). Strata banding on rock for sandstone canyons.
+    vc=True (real-city maps): masks come from vertex colours instead of noise/height, white = layer A:
+    1-R -> B (grass / parks), 1-G -> D (sand / beach), 1-B -> B tinted by DryTint (dry chaparral)."""
     mat, fresh = _get_or_create_material(path)
     if not fresh:
         return mat
@@ -244,11 +246,22 @@ def build_terrain(path, tex):
     macro = g.sat(g.mul(g.sub(macro, g.sp("MacroMid", 0.35, "Blend")), g.sp("MacroContrast", 3.0, "Blend")))
     b_noise_t = g.tex("B_D", tex["color"], "color", g.div(wpxy, g.sp("BNoiseScale", 4000.0, "Blend")))
     b_noise = g.add(g.mask((b_noise_t, "RGB"), r=True), g.mul(g.sub(macro, 0.5), 0.4))
-    b_mask = g.mul(g.ramp(g.sp("B_Low", 0.35, "Blend"), g.sp("B_High", 0.55, "Blend"), b_noise), g.sp("B_Amount", 1.0, "Blend"))
-    d_mask = g.mul(g.ramp(g.sp("D_HeightStart", 1.0e7, "Blend"),
-                          g.add(g.sp("D_HeightStart", 1.0e7, "Blend"), g.sp("D_HeightBlend", 3000.0, "Blend")),
-                          g.add(wz, g.mul(g.sub(macro, 0.5), g.sp("D_HeightNoise", 4000.0, "Blend")))),
-                   g.sub(1.0, g.ramp(g.sp("D_SlopeMax", 0.35, "Blend"), g.add(g.sp("D_SlopeMax", 0.35, "Blend"), 0.12), steep)))
+    dry = None
+    if vc:
+        vcol = g.node("MaterialExpressionVertexColor")
+        grass = g.sub(1.0, g.mask(vcol, r=True))
+        sand = g.sub(1.0, g.mask(vcol, g=True))
+        dry = g.sub(1.0, g.mask(vcol, b=True))
+        # a little noise on the edges so park / beach outlines are not 11 m stair steps
+        edge = g.mul(g.sub(g.mask((b_noise_t, "RGB"), r=True), 0.5), g.sp("EdgeNoise", 0.5, "Blend"))
+        b_mask = g.mul(g.sat(g.add(g.add(grass, dry), edge)), g.sp("B_Amount", 1.0, "Blend"))
+        d_mask = g.sat(g.add(sand, edge))
+    else:
+        b_mask = g.mul(g.ramp(g.sp("B_Low", 0.35, "Blend"), g.sp("B_High", 0.55, "Blend"), b_noise), g.sp("B_Amount", 1.0, "Blend"))
+        d_mask = g.mul(g.ramp(g.sp("D_HeightStart", 1.0e7, "Blend"),
+                              g.add(g.sp("D_HeightStart", 1.0e7, "Blend"), g.sp("D_HeightBlend", 3000.0, "Blend")),
+                              g.add(wz, g.mul(g.sub(macro, 0.5), g.sp("D_HeightNoise", 4000.0, "Blend")))),
+                       g.sub(1.0, g.ramp(g.sp("D_SlopeMax", 0.35, "Blend"), g.add(g.sp("D_SlopeMax", 0.35, "Blend"), 0.12), steep)))
     rock_noise = g.mul(g.sub(macro, 0.5), g.sp("C_SlopeNoise", 0.12, "Blend"))
     c_mask = g.ramp(g.sp("C_SlopeStart", 0.22, "Blend"), g.sp("C_SlopeEnd", 0.34, "Blend"), g.add(steep, rock_noise))
 
@@ -258,6 +271,8 @@ def build_terrain(path, tex):
 
     col_a = g.mul((a_d, "RGB"), g.vp("A_Tint", (1, 1, 1)))
     col_b = g.mul((b_d, "RGB"), g.vp("B_Tint", (1, 1, 1)))
+    if dry is not None:
+        col_b = g.mul(col_b, g.lerp(g.vec3(1, 1, 1), g.vp("DryTint", (1.25, 0.95, 0.6)), g.sat(g.mul(dry, 1.5))))
     col_c = g.mul(g.mul(c_d, g.vp("C_Tint", (1, 1, 1))), strata_tint)
     col_d = g.mul((d_d, "RGB"), g.vp("D_Tint", (1, 1, 1)))
     col = g.lerp(col_a, col_b, b_mask)

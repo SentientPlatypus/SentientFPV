@@ -32,6 +32,9 @@ TEXTURES = [
     "snow_03", "rusty_painted_metal",
     # city
     "asphalt_02", "concrete_tile_facade", "dark_brick_wall", "rectangular_facade_tiles",
+    # real cities (realcity.py: Los Angeles, ...)
+    "aerial_asphalt_01", "dry_ground_rocks", "white_stucco", "beige_wall_001", "metal_plate", "concrete_panels",
+    "palm_tree_bark", "clay_roof_tiles",
 ]
 TEX_RES = "2k"
 
@@ -74,6 +77,10 @@ MODELS = {
     "exterior_aircon_unit": {"kind": "prop"},
     "metal_trash_can": {"kind": "prop"},
     "covered_car": {"kind": "prop", "max_variants": 1},
+    # real cities
+    "jacaranda_tree": {"kind": "foliage"},
+    "island_tree_01": {"kind": "foliage"},
+    "island_tree_03": {"kind": "foliage"},
 }
 MODEL_RES = "1k"
 

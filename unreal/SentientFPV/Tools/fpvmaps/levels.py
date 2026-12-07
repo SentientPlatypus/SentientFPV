@@ -478,14 +478,20 @@ def build_map(ctx, name, cfg):
         layout = json.load(f)
     path = f"/Game/Maps/{name}"
     ue.log(f"===== {name}: {layout['size_m']:.0f} m, z {layout['z_min_m']}..{layout['z_max_m']} m =====")
-    tiles, _ = build_terrain(ctx, name, cfg, layout)   # assets first (no level needed)
+    realcity = None
+    if layout.get("realcity"):
+        from . import realcity   # real-city maps: vertex-coloured terrain, Nanite box instancing, palms
+    if realcity is not None:
+        tiles, _ = realcity.build_terrain(ctx, name, cfg, layout)
+    else:
+        tiles, _ = build_terrain(ctx, name, cfg, layout)   # assets first (no level needed)
     open_clean_level(path)
     for txi, ty, mesh in tiles:
         sm_actor(mesh, (0, 0, 0), (0, 0, 0), (1, 1, 1), f"Terrain_{txi}_{ty}", "Terrain")
     steps = [("water", lambda: build_water(ctx, name, cfg, layout)),
              ("lighting", lambda: build_lighting(cfg)),
              ("scatter", lambda: build_scatter(ctx, name, layout)),
-             ("structures", lambda: build_structures(ctx, name, cfg, layout)),
+             ("structures", lambda: (realcity.build_structures if realcity else build_structures)(ctx, name, cfg, layout)),
              ("arches", lambda: build_arches(ctx, name, cfg, layout)),
              ("gates", lambda: build_gates(ctx, name, layout)),
              ("spawn", lambda: build_spawn(layout))]

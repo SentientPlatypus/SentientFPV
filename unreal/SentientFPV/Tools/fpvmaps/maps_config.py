@@ -205,10 +205,81 @@ MAPS = {
             "aviation": ((1.0, 0.05, 0.02), 60.0),
         },
     },
+    "LosAngeles": {
+        # real city from open data (Tools/mapgen/realcity.py + cities/losangeles.py): USGS 3DEP + OpenStreetMap
+        "data": "losangeles.json",
+        "tiles": 8,
+        "terrain": {   # vertex-coloured: A urban, B parks (and dry hills via DryTint), C slopes, D beach
+            "A": "aerial_asphalt_01", "B": "leafy_grass", "C": "dry_ground_rocks", "D": "coast_sand_01",
+            "scalars": {"A_Tile": 1800, "B_Tile": 420, "C_Tile": 900, "D_Tile": 650, "B_Amount": 1.0,
+                        "C_SlopeStart": 0.24, "C_SlopeEnd": 0.38, "C_SlopeNoise": 0.10, "EdgeNoise": 0.4,
+                        "MacroStrength": 0.12, "StrataStrength": 0.0},
+            "vectors": {"A_Tint": (0.92, 0.9, 0.86), "B_Tint": (0.82, 0.95, 0.66), "C_Tint": (1.0, 0.9, 0.76),
+                        "D_Tint": (1.02, 0.96, 0.86), "DryTint": (1.25, 0.98, 0.62)},
+        },
+        "water": {"color": (0.02, 0.075, 0.095)},
+        # late-afternoon sun low in the WSW over the Pacific, warm smoggy haze
+        "sun": {"pitch": -8.0, "yaw": -15.0, "lux": 9.0, "temperature": 3500.0, "source_angle": 0.6,
+                "volumetric": 1.6},
+        "sky": {"skylight": 1.1, "mie_scale": 0.02, "mie_anisotropy": 0.8},
+        "fog": {"density": 0.022, "falloff": 0.12, "start_m": 150, "volumetric": True, "scattering": 0.75,
+                "extinction": 0.5, "albedo": (255, 214, 170), "z_m": 0.0},
+        "clouds": {"bottom_km": 3.0, "height_km": 2.0},
+        "post": {"exposure_bias": 0.4, "bloom": 0.8, "saturation": 1.06, "contrast": 1.05, "white_temp": 6000,
+                 "vignette": 0.35, "tint": (1.02, 0.98, 0.93), "motion_blur": 0.15},
+        # (tile cm, tint, moss, metallic, dirt); "set@variant" reuses a Poly Haven set with another tint
+        "kit": {
+            "white_stucco": (300, (1.0, 1.0, 0.98), 0.0, 0.0, 0.25),
+            "white_stucco@cream": (300, (1.02, 0.95, 0.82), 0.0, 0.0, 0.25),
+            "white_stucco@peach": (300, (1.05, 0.86, 0.74), 0.0, 0.0, 0.25),
+            "white_stucco@bright": (250, (1.12, 1.12, 1.1), 0.0, 0.0, 0.1),
+            "beige_wall_001": (350, (1.0, 1.0, 1.0), 0.0, 0.0, 0.3),
+            "beige_wall_001@sand": (350, (1.0, 0.9, 0.75), 0.0, 0.0, 0.3),
+            "clay_roof_tiles": (220, (1.0, 0.88, 0.82), 0.0, 0.0, 0.2),
+            "painted_concrete": (400, (0.95, 0.94, 0.9), 0.0, 0.0, 0.4),
+            "painted_concrete@grey": (400, (0.75, 0.76, 0.78), 0.0, 0.0, 0.5),
+            "painted_concrete@unit": (150, (0.8, 0.82, 0.85), 0.0, 0.3, 0.3),
+            "painted_concrete@insul": (60, (0.75, 0.85, 0.95), 0.0, 0.0, 0.0),
+            "painted_concrete@pierwood": (200, (0.62, 0.48, 0.36), 0.0, 0.0, 0.5),
+            "painted_concrete@white": (400, (1.1, 1.1, 1.1), 0.0, 0.0, 0.1),
+            "painted_concrete@sign": (300, (1.15, 1.15, 1.15), 0.0, 0.0, 0.15),
+            "concrete_tile_facade": (600, (0.95, 0.93, 0.9), 0.0, 0.0, 0.4),
+            "dark_brick_wall": (350, (1.0, 0.95, 0.9), 0.0, 0.0, 0.4),
+            "concrete_panels": (500, (0.92, 0.92, 0.92), 0.0, 0.0, 0.3),
+            "concrete_panels@warm": (500, (1.0, 0.93, 0.82), 0.0, 0.0, 0.4),
+            "concrete_panels@trim": (300, (1.05, 1.05, 1.05), 0.0, 0.0, 0.2),
+            "rectangular_facade_tiles": (500, (0.95, 0.97, 1.0), 0.0, 0.0, 0.3),
+            "metal_plate@glass": (400, (0.32, 0.42, 0.55), 0.0, 1.0, 0.0),
+            "metal_plate@helipad": (300, (0.25, 0.25, 0.27), 0.0, 1.0, 0.2),
+            "metal_plate@ink": (100, (0.05, 0.05, 0.06), 0.0, 0.5, 0.0),
+            "metal_plate@dome": (250, (0.32, 0.38, 0.34), 0.0, 1.0, 0.1),
+            "concrete_wall_008": (350, (0.85, 0.85, 0.85), 0.0, 0.0, 0.6),
+            "concrete_wall_008@barrier": (300, (0.95, 0.94, 0.9), 0.0, 0.0, 0.4),
+            "concrete_wall_008@channel": (600, (0.9, 0.88, 0.84), 0.0, 0.0, 0.5),
+            "concrete_wall_008@piling": (200, (0.6, 0.58, 0.55), 0.0, 0.0, 0.8),
+            "asphalt_02": (500, (0.75, 0.75, 0.77), 0.0, 0.0, 0.2),
+            "asphalt_02@fwy": (500, (0.85, 0.84, 0.82), 0.0, 0.0, 0.2),
+            "rusty_metal_02@steel": (200, (0.6, 0.62, 0.66), 0.0, 1.0, 0.0),
+            "rusty_metal_02@cable": (100, (0.15, 0.15, 0.16), 0.0, 1.0, 0.0),
+            "rusty_metal_02@ride": (200, (1.1, 1.1, 1.15), 0.0, 1.0, 0.0),
+        },
+        # emissives stay subtle in daylight and read at dusk
+        "glow": {
+            "win_warm": ((1.0, 0.7, 0.4), 2.5),
+            "win_cool": ((0.75, 0.85, 1.0), 2.0),
+            "lamp": ((1.0, 0.78, 0.5), 6.0),
+            "crown": ((1.0, 0.92, 0.8), 5.0),
+            "aviation": ((1.0, 0.05, 0.02), 25.0),
+            "neon_cyan": ((0.1, 0.9, 1.0), 10.0),
+            "neon_pink": ((1.0, 0.15, 0.6), 10.0),
+        },
+        "palm": {"bark": "palm_tree_bark", "leaf": "leafy_grass", "bark_tint": (0.9, 0.82, 0.7),
+                 "leaf_tint": (0.55, 0.75, 0.38), "cull_m": 2500},
+    },
 }
 
 # Build order. In game the number keys follow AFpvDronePawn::MapCycle:
-# 1 Alpine, 2 Canyon, 3 Bando, 4 FreeFly, 5 Coast, 6 Autumn, 7 Snow, 8 City.
-ORDER = ["Alpine", "Canyon", "Bando", "Coast", "Autumn", "Snow", "City"]
+# 1 Alpine, 2 Canyon, 3 Bando, 4 FreeFly, 5 Coast, 6 Autumn, 7 Snow, 8 City, 9 LosAngeles.
+ORDER = ["Alpine", "Canyon", "Bando", "Coast", "Autumn", "Snow", "City", "LosAngeles"]
 
 GATE_COLORS = [(0.0, 0.85, 1.0), (1.0, 0.1, 0.8), (1.0, 0.45, 0.0), (0.2, 1.0, 0.2)]

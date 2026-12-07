@@ -2057,6 +2057,15 @@ def main():
         if out_dir:
             preview(terr, layout, out_dir)
             preview_perspective(terr, layout, out_dir)
+    # real-city maps (Tools/mapgen/realcity.py): need the downloaded DEM + OSM cache, so only when asked for
+    try:
+        from cities import CITIES
+    except ImportError:
+        CITIES = {}
+    for city in CITIES:
+        if only and city.lower() in only:
+            import realcity
+            realcity.build(city, out_dir)
     water_normal(os.path.join(DATA, "T_WaterNormal.png"))
     print("wrote", DATA)
 

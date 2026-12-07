@@ -45,7 +45,9 @@ def _needs(names):
             layout = json.load(f)
         models.update(g["asset"] for g in layout["scatter"].values())
         textures.update(cfg["terrain"][k] for k in "ABCD")
-        textures.update(cfg.get("kit", {}).keys())
+        textures.update(k.split("@", 1)[0] for k in cfg.get("kit", {}))   # "set@variant" = same set, other tint
+        if layout.get("palms"):
+            textures.update((cfg.get("palm", {}).get("bark", "palm_tree_bark"), cfg.get("palm", {}).get("leaf", "leafy_grass")))
         if cfg.get("moss_texture"):
             textures.add(cfg["moss_texture"])
         textures.update(a[7] for a in layout.get("arches", []))

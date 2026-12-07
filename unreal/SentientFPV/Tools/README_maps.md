@@ -1,6 +1,6 @@
 # SentientFPV maps
 
-Seven hand-designed FreeFly maps, built inside the editor by one Python script:
+Seven hand-designed FreeFly maps plus real-city maps from open data, built inside the editor by one Python script:
 
 | # | Map | Look | What to fly |
 |---|-----|------|-------------|
@@ -12,6 +12,7 @@ Seven hand-designed FreeFly maps, built inside the editor by one Python script:
 | 6 | **Autumn** (`/Game/Maps/Autumn`) | River gorge on a misty morning, low warm sun, red/gold deciduous forest, 2.5 km | Two-step gorge along a meandering river, a 34 m waterfall with a dive gate into the plunge pool, a 3-arch stone viaduct with a collapsed deck slot to dive through, a ruined footbridge, 16 gates |
 | 7 | **Snow** (`/Game/Maps/Snow`) | Alpine ridge at sunset, 3.2 km, 900 m of vertical | Spawn on the ridge, six couloirs down the north face, sparse pines, an abandoned chairlift (11 towers, one collapsed, swinging chairs), a frozen lake, 17 gates |
 | 8 | **City** (`/Game/Maps/City`) | Downtown at night, 1.3 km, lit windows, neon, aviation lights | 11 x 11 blocks with alleys, rooftops, water tanks and antennas; twin towers with skybridges and a tunnel through one; an open 4-deck parking structure; a skeleton building with an atrium dive; a tower crane; 12 gates |
+| 9 | **LosAngeles** (`/Game/Maps/LosAngeles`) | Real Los Angeles from USGS elevation + OpenStreetMap, late-afternoon smoggy sun, 14 km (28 km of LA at 1:2, heights x0.6) | Santa Monica / Venice beach and pier (wheel + coaster), Downtown towers at their OSM heights with crowns / helipads, elevated freeways and interchanges with lights, the concrete LA River and Ballona Creek channels, Griffith-style observatory on its ridge, a hillside letter sign reading SENTIENT, palm boulevards, power-line towers, parking structures, billboards; ~24 gates (tower gaps, a tower dive, freeway underpasses, the river channel, under the pier, the sign slot, the observatory) |
 
 The game starts in **Alpine** (`GameDefaultMap` / `EditorStartupMap` in `Config/DefaultEngine.ini`).
 
@@ -21,6 +22,7 @@ The game starts in **Alpine** (`GameDefaultMap` / `EditorStartupMap` in `Config/
 |-------|--------|
 | `1` `2` `3` `4` | Alpine / Canyon / Bando / FreeFly |
 | `5` `6` `7` `8` | Coast / Autumn / Snow / City |
+| `9` | LosAngeles |
 | `M` or `Tab` | next map |
 | `N` | previous map |
 | Gamepad D-pad Right or `Y` | next map |
@@ -134,3 +136,40 @@ All textures and models are from [Poly Haven](https://polyhaven.com) and are **C
 **Textures:** [asphalt_02](https://polyhaven.com/a/asphalt_02), [brown_mud_leaves_01](https://polyhaven.com/a/brown_mud_leaves_01), [coast_sand_01](https://polyhaven.com/a/coast_sand_01), [coast_sand_rocks_02](https://polyhaven.com/a/coast_sand_rocks_02), [concrete_moss](https://polyhaven.com/a/concrete_moss), [concrete_tile_facade](https://polyhaven.com/a/concrete_tile_facade), [concrete_wall_008](https://polyhaven.com/a/concrete_wall_008), [cracked_red_ground](https://polyhaven.com/a/cracked_red_ground), [damaged_concrete_floor](https://polyhaven.com/a/damaged_concrete_floor), [dark_brick_wall](https://polyhaven.com/a/dark_brick_wall), [forest_ground_04](https://polyhaven.com/a/forest_ground_04), [forest_leaves_04](https://polyhaven.com/a/forest_leaves_04), [leafy_grass](https://polyhaven.com/a/leafy_grass), [metal_grate_rusty](https://polyhaven.com/a/metal_grate_rusty), [mossy_rock](https://polyhaven.com/a/mossy_rock), [mossy_stone_wall](https://polyhaven.com/a/mossy_stone_wall), [old_stone_wall](https://polyhaven.com/a/old_stone_wall), [painted_concrete](https://polyhaven.com/a/painted_concrete), [quarry_wall](https://polyhaven.com/a/quarry_wall), [rectangular_facade_tiles](https://polyhaven.com/a/rectangular_facade_tiles), [red_sand](https://polyhaven.com/a/red_sand), [rubble](https://polyhaven.com/a/rubble), [rusty_corrugated_iron](https://polyhaven.com/a/rusty_corrugated_iron), [rusty_metal_02](https://polyhaven.com/a/rusty_metal_02), [rusty_painted_metal](https://polyhaven.com/a/rusty_painted_metal), [sandstone_cracks](https://polyhaven.com/a/sandstone_cracks), [seaside_rock](https://polyhaven.com/a/seaside_rock), [snow_02](https://polyhaven.com/a/snow_02), [snow_03](https://polyhaven.com/a/snow_03)
 
 **Models:** [Barrel_01](https://polyhaven.com/a/Barrel_01), [barrel_03](https://polyhaven.com/a/barrel_03), [boulder_01](https://polyhaven.com/a/boulder_01), [coast_rocks_01](https://polyhaven.com/a/coast_rocks_01), [coast_rocks_05](https://polyhaven.com/a/coast_rocks_05), [coastal_cliff_02](https://polyhaven.com/a/coastal_cliff_02), [concrete_road_barrier](https://polyhaven.com/a/concrete_road_barrier), [covered_car](https://polyhaven.com/a/covered_car), [dead_quiver_trunk](https://polyhaven.com/a/dead_quiver_trunk), [dead_tree_trunk_02](https://polyhaven.com/a/dead_tree_trunk_02), [exterior_aircon_unit](https://polyhaven.com/a/exterior_aircon_unit), [fern_02](https://polyhaven.com/a/fern_02), [fir_sapling](https://polyhaven.com/a/fir_sapling), [grass_medium_01](https://polyhaven.com/a/grass_medium_01), [grass_medium_02](https://polyhaven.com/a/grass_medium_02), [island_tree_02](https://polyhaven.com/a/island_tree_02), [metal_trash_can](https://polyhaven.com/a/metal_trash_can), [mountainside](https://polyhaven.com/a/mountainside), [namaqualand_boulder_02](https://polyhaven.com/a/namaqualand_boulder_02), [namaqualand_boulder_05](https://polyhaven.com/a/namaqualand_boulder_05), [namaqualand_cliff_01](https://polyhaven.com/a/namaqualand_cliff_01), [namaqualand_cliff_02](https://polyhaven.com/a/namaqualand_cliff_02), [pine_sapling_small](https://polyhaven.com/a/pine_sapling_small), [quiver_tree_01](https://polyhaven.com/a/quiver_tree_01), [quiver_tree_02](https://polyhaven.com/a/quiver_tree_02), [rock_face_01](https://polyhaven.com/a/rock_face_01), [rock_face_02](https://polyhaven.com/a/rock_face_02), [rock_moss_set_01](https://polyhaven.com/a/rock_moss_set_01), [rock_moss_set_02](https://polyhaven.com/a/rock_moss_set_02), [searsia_lucida](https://polyhaven.com/a/searsia_lucida), [shrub_01](https://polyhaven.com/a/shrub_01), [shrub_04](https://polyhaven.com/a/shrub_04), [street_lamp_01](https://polyhaven.com/a/street_lamp_01), [tree_stump_01](https://polyhaven.com/a/tree_stump_01), [utility_box_01](https://polyhaven.com/a/utility_box_01), [wild_rooibos_bush](https://polyhaven.com/a/wild_rooibos_bush)
+
+
+## Real-city maps (LosAngeles, ...)
+
+Built from open data only (no game assets, no real company signage or logos):
+
+- `Tools/mapgen/realcity.py`: city-agnostic generator. Each city is a module in `Tools/mapgen/cities/` exporting
+  `CONFIG` (centre lat/lon, real size, horizontal / vertical scale, grid, DEM source `3dep` or `copernicus`, ocean,
+  flood channels, materials, vegetation, palms, gates) plus optional hooks `terrain_edits`, `reserve`, `landmarks`,
+  `gates`, `spawn`, `preview_views`. Register it in `cities/__init__.py` and add a `MAPS` entry in
+  `fpvmaps/maps_config.py` (kit keys may be `texture@variant` to reuse a Poly Haven set with another tint).
+- Data: DEM -> heightmap (sea = low cells connected to the border, with a sloping shelf for bathymetry); OSM
+  buildings -> oriented boxes / cylinders at their tagged `height` / `building:levels` (tiered `building:part`s
+  replace their outline; budget drops the smallest low-rise footprints first); roads -> pitched deck segments,
+  motorways with barriers, lights and elevated decks on pillars where tagged `bridge` (height by `layer`); flood
+  channels carved as concrete trapezoids with low-flow water; piers on pilings; power lines as lattice towers with
+  cables; parks / beach / scrub -> terrain vertex colours; trees, chaparral and palms scattered off the obstacle mask.
+- `fpvmaps/realcity.py` (Unreal side): vertex-coloured terrain material `M_FpvTerrainVC`, Nanite unit
+  box / cylinder / sphere instanced per material and size class (small and detail instances get cull distances and
+  stay out of Lumen), procedural palm meshes.
+- `Tools/data/<city>.json` stores box materials by index (`box_materials`) to stay compact; `<city>_lu.bin.z` is the
+  zlib landuse grid (n x n x RGB).
+
+Regenerate (box or any machine with Python 3.10+, `pip install numpy pillow scipy shapely rasterio osmium`):
+
+```powershell
+cd D:\Code\SentientFPV\unreal\SentientFPV\Tools\mapgen
+python realcity.py fetch LosAngeles
+python gen_map_data.py --only LosAngeles --preview D:\Code\SentientFPV\previews
+```
+
+`fetch` downloads the DEM (USGS 3DEP export) and OSM via Overpass into `%USERPROFILE%\.cache\sentientfpv-realcity`
+(override with `FPV_REALCITY_CACHE`). For big cities Overpass is slow; `python realcity_pbf.py LosAngeles <extract.osm.pbf>`
+converts buildings from a Geofabrik / BBBike extract instead (both sources are merged and de-duplicated by OSM id).
+
+Attribution (see `Tools/data/CREDITS_realcity.md`): map data (c) OpenStreetMap contributors, ODbL 1.0;
+elevation USGS 3DEP (public domain); textures and plants Poly Haven (CC0).
