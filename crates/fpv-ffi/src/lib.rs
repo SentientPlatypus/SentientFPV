@@ -266,6 +266,24 @@ pub extern "C" fn fpv_quad_apply_collision_impulse(
     true
 }
 
+/// Overwrite position, velocity and angular velocity (world/body frames as in FpvState)
+/// without resetting orientation, motor spool or PID state. For host-side collision response.
+#[no_mangle]
+pub extern "C" fn fpv_quad_set_kinematics(
+    handle: *mut FpvQuadHandle,
+    position: FpvVector3,
+    velocity: FpvVector3,
+    angular_velocity: FpvVector3,
+) -> bool {
+    if handle.is_null() {
+        return false;
+    }
+
+    let quad = unsafe { &mut *(handle as *mut Quad) };
+    quad.set_kinematics(position.into(), velocity.into(), angular_velocity.into());
+    true
+}
+
 #[no_mangle]
 pub extern "C" fn fpv_quad_get_state(
     handle: *const FpvQuadHandle,
@@ -665,6 +683,8 @@ deadband = 0.0
         
         let profile_toml = CString::new(r#"
 device_name = "Test Controller"
+arm_button = 4
+mode_button = 5
 
 [throttle]
 axis = 2
@@ -698,8 +718,6 @@ center = 0.0
 max = 1.0
 deadband = 0.02
 
-arm_button = 4
-mode_button = 5
         "#).unwrap();
         
         let success = fpv_input_load_profile_toml(handle, profile_toml.as_ptr());

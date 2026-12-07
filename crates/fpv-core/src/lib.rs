@@ -64,26 +64,29 @@ pub struct PidConfig {
 impl Default for PidConfig {
     fn default() -> Self {
         Self {
+            // Units: motor command (0..1) per deg/s of rate error. D acts on measured rate.
+            // ff is applied to the setpoint rate of change (Betaflight-style feedforward).
+            // iterm_limit caps the I contribution in motor-command units.
             roll: PidAxis {
-                p: 0.045,
-                i: 0.080,
-                d: 0.030,
-                ff: 0.5,
-                iterm_limit: 150.0,
+                p: 0.00025,
+                i: 0.0006,
+                d: 0.0000015,
+                ff: 0.000004,
+                iterm_limit: 0.25,
             },
             pitch: PidAxis {
-                p: 0.045,
-                i: 0.080,
-                d: 0.030,
-                ff: 0.5,
-                iterm_limit: 150.0,
+                p: 0.00027,
+                i: 0.0006,
+                d: 0.0000017,
+                ff: 0.000004,
+                iterm_limit: 0.25,
             },
             yaw: PidAxis {
-                p: 0.040,
-                i: 0.070,
+                p: 0.0012,
+                i: 0.002,
                 d: 0.0,
-                ff: 0.5,
-                iterm_limit: 150.0,
+                ff: 0.0,
+                iterm_limit: 0.25,
             },
         }
     }
@@ -101,40 +104,57 @@ pub struct PidAxis {
 #[derive(Debug, Clone)]
 struct PidState {
     integral: f32,
-    last_error: f32,
+    last_measurement: f32,
+    last_setpoint: f32,
+    d_filtered: f32,
 }
 
 impl PidState {
     fn new() -> Self {
         Self {
             integral: 0.0,
-            last_error: 0.0,
+            last_measurement: 0.0,
+            last_setpoint: 0.0,
+            d_filtered: 0.0,
         }
     }
     
     fn reset(&mut self) {
         self.integral = 0.0;
-        self.last_error = 0.0;
+        self.last_measurement = 0.0;
+        self.last_setpoint = 0.0;
+        self.d_filtered = 0.0;
     }
     
     fn update(&mut self, setpoint: f32, measurement: f32, dt: f32, config: &PidAxis) -> f32 {
         let error = setpoint - measurement;
-        
-        self.integral += error * dt;
-        self.integral = self.integral.clamp(-config.iterm_limit, config.iterm_limit);
-        
-        let derivative = if dt > 0.0 {
-            (error - self.last_error) / dt
+
+        let (d_measurement, d_setpoint) = if dt > 0.0 {
+            (
+                (measurement - self.last_measurement) / dt,
+                (setpoint - self.last_setpoint) / dt,
+            )
         } else {
-            0.0
+            (0.0, 0.0)
         };
-        self.last_error = error;
-        
+        self.last_measurement = measurement;
+        self.last_setpoint = setpoint;
+
+        // ~100 Hz low-pass on the D term, like a gyro D filter.
+        let alpha = (dt / (dt + 1.0 / (2.0 * std::f32::consts::PI * 100.0))).clamp(0.0, 1.0);
+        self.d_filtered += alpha * (d_measurement - self.d_filtered);
+
         let p_term = config.p * error;
+        let d_term = -config.d * self.d_filtered;
+        let ff_term = config.ff * d_setpoint;
+
+        if config.i > 0.0 {
+            self.integral += error * dt;
+            let limit = config.iterm_limit / config.i;
+            self.integral = self.integral.clamp(-limit, limit);
+        }
         let i_term = config.i * self.integral;
-        let d_term = config.d * derivative;
-        let ff_term = config.ff * setpoint;
-        
+
         p_term + i_term + d_term + ff_term
     }
 }
@@ -229,7 +249,8 @@ impl Quad {
         let throttle = self.rate_config.apply_throttle(sticks[0]);
         let roll_setpoint = self.rate_config.apply_roll(sticks[1]);
         let pitch_setpoint = self.rate_config.apply_pitch(sticks[2]);
-        let yaw_setpoint = self.rate_config.apply_yaw(sticks[3]);
+        // Stick right = yaw clockwise from above = negative rate about +Z (Z-up body frame).
+        let yaw_setpoint = -self.rate_config.apply_yaw(sticks[3]);
         
         let body_rates = self.state.angular_velocity * 180.0 / std::f32::consts::PI;
         
@@ -327,7 +348,7 @@ impl Quad {
             self.motor_velocities[2].powi(2) + self.motor_velocities[3].powi(2)
         );
         
-        let drag_coefficient = k * 0.1;
+        let drag_coefficient = k * 0.016;
         let torque_z = drag_coefficient * (
             self.motor_velocities[0].powi(2) - self.motor_velocities[1].powi(2) +
             self.motor_velocities[2].powi(2) - self.motor_velocities[3].powi(2)
@@ -398,6 +419,19 @@ impl Quad {
         }
     }
     
+    /// Overwrite position/velocity/angular velocity without touching orientation,
+    /// motor spool or PID state. Used by the host engine to resolve collisions.
+    pub fn set_kinematics(
+        &mut self,
+        position: Vector3<f32>,
+        velocity: Vector3<f32>,
+        angular_velocity: Vector3<f32>,
+    ) {
+        self.state.position = position;
+        self.state.velocity = velocity;
+        self.state.angular_velocity = angular_velocity;
+    }
+
     pub fn get_motor_outputs(&self) -> [f32; 4] {
         self.motor_outputs
     }
@@ -433,7 +467,8 @@ mod tests {
         
         let mut quad = Quad::new(config, pid_config, rate_config);
         
-        for _ in 0..2000 {
+        // Check while the rate is still building; at steady rate no torque is needed.
+        for _ in 0..20 {
             quad.step(0.001, [0.3, 0.5, 0.0, 0.0], true);
         }
         

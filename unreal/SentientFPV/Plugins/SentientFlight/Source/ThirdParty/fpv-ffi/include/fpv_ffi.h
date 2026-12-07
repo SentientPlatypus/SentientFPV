@@ -80,6 +80,15 @@ bool fpv_quad_apply_collision_impulse(struct FpvQuadHandle *handle,
                                       struct FpvVector3 impulse,
                                       struct FpvVector3 contact_point);
 
+/**
+ * Overwrite position, velocity and angular velocity (world/body frames as in FpvState)
+ * without resetting orientation, motor spool or PID state. For host-side collision response.
+ */
+bool fpv_quad_set_kinematics(struct FpvQuadHandle *handle,
+                             struct FpvVector3 position,
+                             struct FpvVector3 velocity,
+                             struct FpvVector3 angular_velocity);
+
 bool fpv_quad_get_state(const struct FpvQuadHandle *handle, struct FpvState *out_state);
 
 bool fpv_quad_get_motor_outputs(const struct FpvQuadHandle *handle, float *out_motors);

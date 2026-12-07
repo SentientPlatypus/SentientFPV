@@ -30,7 +30,6 @@ void AFpvDronePawn::BeginPlay()
 
 	SpawnLocation = GetActorLocation();
 	SpawnRotation = GetActorRotation();
-	LastPosition = SpawnLocation;
 
 	InitializeRustSimulation();
 	UpdateCameraOrientation();
@@ -72,7 +71,6 @@ void AFpvDronePawn::Tick(float DeltaTime)
 
 	PollInput();
 	StepPhysicsSimulation(DeltaTime);
-	HandleCollision();
 }
 
 void AFpvDronePawn::PollInput()
@@ -134,7 +132,7 @@ void AFpvDronePawn::StepPhysicsSimulation(float DeltaTime)
 
 	PhysicsAccumulator += DeltaTime;
 
-	while (PhysicsAccumulator >= FixedPhysicsTimestep)
+	while (PhysicsAccumulator >= FixedPhysicsTimestep && DroneState != EFpvDroneState::Crashed)
 	{
 		float Sticks[4] = { ThrottleInput, RollInput, PitchInput, YawInput };
 		bool bArmed = (DroneState == EFpvDroneState::Armed);
@@ -154,89 +152,61 @@ void AFpvDronePawn::StepPhysicsSimulation(float DeltaTime)
 	}
 }
 
-void AFpvDronePawn::HandleCollision()
-{
-	if (!QuadHandle)
-	{
-		return;
-	}
-
-	FVector CurrentPosition = GetActorLocation();
-	FVector Movement = CurrentPosition - LastPosition;
-	
-	if (Movement.Size() < 0.1f)
-	{
-		LastPosition = CurrentPosition;
-		return;
-	}
-
-	FHitResult HitResult;
-	FCollisionQueryParams QueryParams;
-	QueryParams.AddIgnoredActor(this);
-
-	bool bHit = GetWorld()->SweepSingleByChannel(
-		HitResult,
-		LastPosition,
-		CurrentPosition,
-		FQuat::Identity,
-		ECC_WorldStatic,
-		FCollisionShape::MakeSphere(10.0f),
-		QueryParams
-	);
-
-	if (bHit && !bHadCollisionLastFrame)
-	{
-		FVector ImpactVelocity = CurrentVelocity;
-		float ImpactSpeed = ImpactVelocity.Size();
-
-		if (ImpactSpeed > CrashImpactThreshold)
-		{
-			DroneState = EFpvDroneState::Crashed;
-			CrashTimer = CrashRecoveryTime;
-			
-			UE_LOG(LogTemp, Warning, TEXT("CRASH! Impact speed: %.1f cm/s"), ImpactSpeed);
-			
-			FpvState CurrentState;
-			fpv_quad_get_state(QuadHandle, &CurrentState);
-			CurrentState.velocity.x = 0.0f;
-			CurrentState.velocity.y = 0.0f;
-			CurrentState.velocity.z = 0.0f;
-			CurrentState.angular_velocity.x = 0.0f;
-			CurrentState.angular_velocity.y = 0.0f;
-			CurrentState.angular_velocity.z = 0.0f;
-			fpv_quad_reset(QuadHandle, CurrentState);
-		}
-		else
-		{
-			FVector ImpulseWorld = -HitResult.Normal * ImpactSpeed * 0.65f * CollisionRestitution;
-			FpvVector3 Impulse = UnrealToRustVector(ImpulseWorld);
-			FpvVector3 ContactPt = UnrealToRustVector(HitResult.Location);
-			
-			fpv_quad_apply_collision_impulse(QuadHandle, Impulse, ContactPt);
-		}
-
-		bHadCollisionLastFrame = true;
-	}
-	else
-	{
-		bHadCollisionLastFrame = false;
-	}
-
-	LastPosition = CurrentPosition;
-}
-
 void AFpvDronePawn::ApplySimulationToActor(const FpvState& State)
 {
-	FVector NewLocation = RustToUnrealPosition(State.position);
-	FQuat NewRotation = RustToUnrealRotation(State.orientation);
-	
-	SetActorLocationAndRotation(NewLocation, NewRotation, true);
-	
-	CurrentVelocity = FVector(
-		State.velocity.x * 100.0f,
-		-State.velocity.y * 100.0f,
-		State.velocity.z * 100.0f
-	);
+	const FVector From = GetActorLocation();
+	FVector To = RustToUnrealPosition(State.position);
+	FVector Velocity(State.velocity.x * 100.0f, -State.velocity.y * 100.0f, State.velocity.z * 100.0f);
+	const FQuat NewRotation = RustToUnrealRotation(State.orientation);
+
+	FCollisionQueryParams QueryParams(SCENE_QUERY_STAT(FpvDroneSweep), false, this);
+	const FCollisionShape Shape = FCollisionShape::MakeSphere(CollisionRadius);
+
+	FHitResult Hit;
+	const bool bHit = GetWorld() && GetWorld()->SweepSingleByChannel(
+		Hit, From, To, FQuat::Identity, ECC_WorldStatic, Shape, QueryParams);
+
+	if (bHit && Hit.bBlockingHit)
+	{
+		const FVector N = Hit.ImpactNormal.GetSafeNormal();
+		const float Vn = FVector::DotProduct(Velocity, N); // < 0: moving into the surface
+
+		// Stop at the contact, nudged out so the next sweep doesn't start inside.
+		const FVector Resolved = Hit.bStartPenetrating
+			? From + N * (Hit.PenetrationDepth + 0.5f)
+			: Hit.Location + N * 0.5f;
+
+		if (Vn < 0.0f)
+		{
+			if (-Vn > CrashImpactThreshold && DroneState == EFpvDroneState::Armed)
+			{
+				UE_LOG(LogTemp, Warning, TEXT("CRASH! Normal impact speed: %.1f cm/s"), -Vn);
+				DroneState = EFpvDroneState::Crashed;
+				CrashTimer = CrashRecoveryTime;
+				Velocity = FVector::ZeroVector;
+			}
+			else
+			{
+				// Bounce the normal component, scrub the tangential one (ground/prop friction).
+				const FVector VNormal = N * Vn;
+				const FVector VTangent = Velocity - VNormal;
+				Velocity = VTangent * CollisionFriction - VNormal * CollisionRestitution;
+			}
+		}
+
+		// Feed the resolved state back so the Rust sim never tunnels through geometry.
+		const float AngularDamping = (DroneState == EFpvDroneState::Crashed) ? 0.0f : 0.6f;
+		FpvVector3 AngVel;
+		AngVel.x = State.angular_velocity.x * AngularDamping;
+		AngVel.y = State.angular_velocity.y * AngularDamping;
+		AngVel.z = State.angular_velocity.z * AngularDamping;
+		fpv_quad_set_kinematics(QuadHandle, UnrealToRustVector(Resolved), UnrealToRustVector(Velocity), AngVel);
+
+		To = Resolved;
+	}
+
+	SetActorLocationAndRotation(To, NewRotation, false, nullptr, ETeleportType::TeleportPhysics);
+	CurrentVelocity = Velocity;
 }
 
 void AFpvDronePawn::UpdateCameraOrientation()

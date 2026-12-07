@@ -74,7 +74,7 @@ protected:
 	float FixedPhysicsTimestep = 0.002f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "FPV Physics")
-	float CrashImpactThreshold = 500.0f;
+	float CrashImpactThreshold = 700.0f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "FPV Physics")
 	float CrashRecoveryTime = 3.0f;
@@ -82,11 +82,18 @@ protected:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "FPV Physics")
 	float CollisionRestitution = 0.3f;
 
+	/** Fraction of tangential velocity kept on contact (1 = frictionless). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "FPV Physics")
+	float CollisionFriction = 0.85f;
+
+	/** Sphere radius (cm) used to sweep the quad against the world. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "FPV Physics")
+	float CollisionRadius = 12.0f;
+
 private:
 	void InitializeRustSimulation();
 	void PollInput();
 	void StepPhysicsSimulation(float DeltaTime);
-	void HandleCollision();
 	void ApplySimulationToActor(const FpvState& State);
 	void UpdateCameraOrientation();
 	
@@ -118,6 +125,4 @@ private:
 	FVector CurrentVelocity;
 	float MotorOutputs[4] = {0.0f, 0.0f, 0.0f, 0.0f};
 	
-	FVector LastPosition;
-	bool bHadCollisionLastFrame = false;
 };

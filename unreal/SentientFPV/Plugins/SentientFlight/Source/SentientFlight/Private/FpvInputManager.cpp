@@ -211,44 +211,20 @@ void UFpvInputManager::UpdateKeyboardFallback()
 
 	ThrottleValue = KeyboardThrottle;
 
-	if (PC->IsInputKeyDown(EKeys::A))
+	// Keys are digital; ramp them like a thumb on a gimbal so full rate isn't instant.
+	auto KeyAxis = [PC](const FKey& Neg, const FKey& Pos) -> float
 	{
-		RollValue = -1.0f;
-	}
-	else if (PC->IsInputKeyDown(EKeys::D))
+		return (PC->IsInputKeyDown(Pos) ? 1.0f : 0.0f) - (PC->IsInputKeyDown(Neg) ? 1.0f : 0.0f);
+	};
+	auto Ramp = [DeltaTime](float Current, float Target) -> float
 	{
-		RollValue = 1.0f;
-	}
-	else
-	{
-		RollValue = 0.0f;
-	}
-
-	if (PC->IsInputKeyDown(EKeys::W))
-	{
-		PitchValue = 1.0f;
-	}
-	else if (PC->IsInputKeyDown(EKeys::S))
-	{
-		PitchValue = -1.0f;
-	}
-	else
-	{
-		PitchValue = 0.0f;
-	}
-
-	if (PC->IsInputKeyDown(EKeys::Q))
-	{
-		YawValue = -1.0f;
-	}
-	else if (PC->IsInputKeyDown(EKeys::E))
-	{
-		YawValue = 1.0f;
-	}
-	else
-	{
-		YawValue = 0.0f;
-	}
+		const float Rate = FMath::IsNearlyZero(Target) ? 8.0f : 4.0f; // stick units per second
+		return FMath::FInterpConstantTo(Current, Target, DeltaTime, Rate);
+	};
+	const float MaxDeflection = 0.7f;
+	RollValue  = Ramp(RollValue,  MaxDeflection * KeyAxis(EKeys::A, EKeys::D)); // D = roll right
+	PitchValue = Ramp(PitchValue, MaxDeflection * KeyAxis(EKeys::S, EKeys::W)); // W = pitch forward (nose down)
+	YawValue   = Ramp(YawValue,   MaxDeflection * KeyAxis(EKeys::Q, EKeys::E)); // E = yaw right
 }
 
 float UFpvInputManager::ReadRawAxis(int32 AxisIndex) const

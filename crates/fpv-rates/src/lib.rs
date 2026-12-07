@@ -36,9 +36,10 @@ pub struct AxisRates {
 
 impl Default for AxisRates {
     fn default() -> Self {
+        // Betaflight internal units: rc_rate 100 = 1.00, rate 70 = 0.70 super rate.
         Self {
-            rc_rate: 1.0,
-            rate: 0.7,
+            rc_rate: 100.0,
+            rate: 70.0,
             expo: 0.0,
         }
     }
@@ -78,11 +79,7 @@ impl Default for RateConfig {
             rate_type: RateType::Betaflight,
             roll: AxisRates::default(),
             pitch: AxisRates::default(),
-            yaw: AxisRates {
-                rc_rate: 1.0,
-                rate: 0.7,
-                expo: 0.0,
-            },
+            yaw: AxisRates::default(),
             throttle: ThrottleConfig::default(),
             quick_rates_rc_expo: false,
         }
