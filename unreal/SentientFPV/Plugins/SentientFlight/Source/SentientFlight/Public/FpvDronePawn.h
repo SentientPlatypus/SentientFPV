@@ -114,6 +114,15 @@ protected:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "FPV Physics")
 	float CollisionRadius = 12.0f;
 
+	/** Draw the quad between the last two fixed physics steps (removes 500 Hz vs frame-rate stutter). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "FPV Physics")
+	bool bInterpolateRender = true;
+
+	/** Longest frame fed to the physics accumulator (s); hitches beyond this slow the sim instead of
+	 *  running hundreds of catch-up steps in one frame. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "FPV Physics")
+	float MaxPhysicsFrameSeconds = 0.1f;
+
 	/** Maps reachable in game with 1-9 / M / N / gamepad D-pad, in order. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "FPV Maps")
 	TArray<FString> MapCycle;
@@ -126,6 +135,8 @@ private:
 	void StepPhysicsSimulation(float DeltaTime);
 	void ApplySimulationToActor(const FpvState& State);
 	void UpdateCameraOrientation();
+	/** Set both interpolation poses (spawn, reset, teleports). */
+	void SnapSimPose(const FVector& Location, const FQuat& Rotation);
 	
 	FVector RustToUnrealPosition(const FpvVector3& RustPos) const;
 	FQuat RustToUnrealRotation(const FpvQuaternion& RustQuat) const;
@@ -140,6 +151,11 @@ private:
 	FpvQuadHandle* QuadHandle = nullptr;
 	
 	float PhysicsAccumulator = 0.0f;
+	/** Physics pose after the previous and the latest fixed step; the actor is drawn between them. */
+	FVector SimPrevLocation = FVector::ZeroVector;
+	FVector SimLocation = FVector::ZeroVector;
+	FQuat SimPrevRotation = FQuat::Identity;
+	FQuat SimRotation = FQuat::Identity;
 	float CrashTimer = 0.0f;
 	
 	EFpvDroneState DroneState = EFpvDroneState::Disarmed;

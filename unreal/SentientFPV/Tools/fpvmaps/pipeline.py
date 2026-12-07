@@ -7,7 +7,7 @@ import zlib
 
 import unreal
 
-from . import assets, levels, ue
+from . import assets, levels, perf, ue
 from .maps_config import MAPS, ORDER
 
 TOOLS_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -105,6 +105,10 @@ def run(selected=None):
             except Exception:
                 ue.log_exception(f"model {m}")
     ue.save_dirty()
+    try:
+        perf.cap_textures()
+    except Exception:
+        ue.log_exception("texture cap")
 
     # 5. levels, each on its own so one failure doesn't block the rest
     ctx = levels.Ctx(axis, DATA_DIR, work, textures, models, masters, white_mask, water_n)
@@ -132,3 +136,22 @@ def run(selected=None):
             ue.log("  - " + w.splitlines()[0])
     ue.log(f"full log: {os.path.join(project, 'Saved', 'Logs', 'FpvBuildMaps.log')}")
     return not failed
+
+
+def run_perf_only(selected=None):
+    """Re-apply the perf pass to levels that are already built. Minutes, not the full rebuild."""
+    t0 = time.time()
+    project = _project_dir()
+    ue.set_log_file(os.path.join(project, "Saved", "Logs", "FpvApplyPerf.log"))
+    names = [n for n in ORDER if not selected or n.lower() in {s.lower() for s in selected}]
+    ue.log(f"perf pass: {', '.join(names)}  (project {project})")
+    done, missing = perf.apply_all(DATA_DIR, MAPS, names)
+    if done:
+        ue.level_load(f"/Game/Maps/{done[0]}")
+    ue.log(f"perf pass done in {(time.time() - t0) / 60:.1f} min. updated: {done or 'none'}  "
+           f"not built / failed: {missing or 'none'}")
+    if ue.WARNINGS:
+        ue.log(f"{len(ue.WARNINGS)} warning(s):")
+        for w in ue.WARNINGS[:60]:
+            ue.log("  - " + w.splitlines()[0])
+    return not missing

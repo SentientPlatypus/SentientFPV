@@ -104,9 +104,16 @@ python make_manifest.py --verify
 
 ## Performance (RTX 4070 laptop, 1080p, Lumen)
 
-Everything is Nanite + virtual shadow maps; grass is culled at 60-90 m and does not cast shadows; trees fade
-at ~1.1-1.6 km. If you are under 60 fps, open the console (`~`) and try `r.ScreenPercentage 75`
-or `sg.ShadowQuality 2`; `r.VolumetricFog 0` is the next biggest win (mainly Bando).
+Everything is Nanite + virtual shadow maps. `fpvmaps/perf.py` runs at the end of every level build: grass is
+culled at <= 100 m, has wind only within 25 m, casts no shadows and stays out of Lumen / distance fields; tree
+wind stops at 60 m; textures are capped at 2048 px. Re-apply it to already-built maps without rebuilding:
+
+```powershell
+& "D:\Epic\UE_5.8\Engine\Binaries\Win64\UnrealEditor.exe" "D:\Code\SentientFPV\unreal\SentientFPV\SentientFPV.uproject" -ExecutePythonScript="D:\Code\SentientFPV\unreal\SentientFPV\Tools\apply_perf.py"
+```
+
+In game F6 cycles the graphics preset and F7 the stat overlays; see "Performance on an 8 GB laptop GPU" in the
+top-level README.
 
 ## Credits
 

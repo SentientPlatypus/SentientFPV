@@ -2,6 +2,7 @@
 #include "Engine/Canvas.h"
 #include "Engine/Font.h"
 #include "CanvasItem.h"
+#include "FpvDisplaySubsystem.h"
 
 AFpvHUD::AFpvHUD()
 {
@@ -63,6 +64,14 @@ void AFpvHUD::DrawOSD()
 	MapItem.Scale = FVector2D(1.1f, 1.1f);
 	MapItem.EnableShadow(FLinearColor::Black);
 	Canvas->DrawItem(MapItem);
+
+	if (const UFpvDisplaySubsystem* Display = GetWorld() ? GetWorld()->GetSubsystem<UFpvDisplaySubsystem>() : nullptr)
+	{
+		FCanvasTextItem DisplayItem(FVector2D(Canvas->ClipX * 0.5f - 230.0f, 20.0f), FText::FromString(Display->GetStatusLine()),
+			HUDFont, FLinearColor(0.85f, 0.85f, 0.85f));
+		DisplayItem.EnableShadow(FLinearColor::Black);
+		Canvas->DrawItem(DisplayItem);
+	}
 
 	FCanvasTextItem TelemetryItem(FVector2D(50.0f, Canvas->ClipY - 60.0f), FText::FromString(Telemetry), HUDFont, FLinearColor::White);
 	TelemetryItem.Scale = FVector2D(1.2f, 1.2f);

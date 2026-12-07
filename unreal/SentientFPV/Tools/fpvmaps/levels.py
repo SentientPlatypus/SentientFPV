@@ -5,7 +5,7 @@ import os
 
 import unreal
 
-from . import assets, geom, materials, ue
+from . import assets, geom, materials, perf, ue
 from .maps_config import GATE_COLORS
 
 ROOT = assets.ROOT
@@ -305,7 +305,7 @@ def build_scatter(ctx, name, layout):
                 continue
             scatter_actor(info.variants[vi][0], xfs, f"{gname}_{vi}", f"Scatter/{gname}",
                           collision=kind in ("rock", "prop"), cull_m=cull,
-                          shadows=kind != "grass", wpo_disable_m={"grass": 60, "tree": 250}.get(kind, 0))
+                          shadows=kind != "grass", wpo_disable_m={"grass": 25, "tree": 60}.get(kind, 0))
             total += len(xfs)
         if kind == "tree":
             scatter_actor(cyl, _trunks(info, g["items"]), f"{gname}_trunks", f"Scatter/{gname}",
@@ -446,6 +446,10 @@ def build_map(ctx, name, cfg):
             fn()
         except Exception:
             ue.log_exception(f"{name}/{step}")
+    try:
+        ue.log(f"{name}: perf pass on {perf.apply_level(layout)} scatter components")
+    except Exception:
+        ue.log_exception(f"{name}/perf")
     if not ue.level_save():
         raise RuntimeError(f"saving {path} failed")
     ue.log(f"{name}: saved {path}")

@@ -75,6 +75,7 @@ void AFpvDronePawn::BeginPlay()
 		}
 	}
 	SetActorLocationAndRotation(SpawnLocation, SpawnRotation);
+	SnapSimPose(SpawnLocation, SpawnRotation.Quaternion());
 
 	InitializeRustSimulation();
 	UpdateCameraOrientation();
@@ -307,10 +308,13 @@ void AFpvDronePawn::StepPhysicsSimulation(float DeltaTime)
 		return;
 	}
 
-	PhysicsAccumulator += DeltaTime;
+	PhysicsAccumulator += FMath::Min(DeltaTime, MaxPhysicsFrameSeconds);
 
 	while (PhysicsAccumulator >= FixedPhysicsTimestep && DroneState != EFpvDroneState::Crashed)
 	{
+		SimPrevLocation = SimLocation;
+		SimPrevRotation = SimRotation;
+
 		float Sticks[4] = { ThrottleInput, RollInput, PitchInput, YawInput };
 		bool bArmed = (DroneState == EFpvDroneState::Armed);
 
@@ -327,11 +331,26 @@ void AFpvDronePawn::StepPhysicsSimulation(float DeltaTime)
 
 		PhysicsAccumulator -= FixedPhysicsTimestep;
 	}
+
+	// Move the actor once per frame, between the last two physics poses by the leftover fraction of a
+	// step. Without this the drawn pose is quantised to 2 ms steps (8 or 9 per frame), which reads as
+	// jitter at speed. Costs at most one physics step (2 ms) of visual latency.
+	const bool bBlend = bInterpolateRender && DroneState != EFpvDroneState::Crashed;
+	const float Alpha = bBlend ? FMath::Clamp(PhysicsAccumulator / FixedPhysicsTimestep, 0.0f, 1.0f) : 1.0f;
+	SetActorLocationAndRotation(FMath::Lerp(SimPrevLocation, SimLocation, Alpha),
+		FQuat::Slerp(SimPrevRotation, SimRotation, Alpha), false, nullptr, ETeleportType::TeleportPhysics);
+}
+
+void AFpvDronePawn::SnapSimPose(const FVector& Location, const FQuat& Rotation)
+{
+	SimPrevLocation = SimLocation = Location;
+	SimPrevRotation = SimRotation = Rotation;
+	PhysicsAccumulator = 0.0f;
 }
 
 void AFpvDronePawn::ApplySimulationToActor(const FpvState& State)
 {
-	const FVector From = GetActorLocation();
+	const FVector From = SimLocation;
 	FVector To = RustToUnrealPosition(State.position);
 	FVector Velocity(State.velocity.x * 100.0f, -State.velocity.y * 100.0f, State.velocity.z * 100.0f);
 	const FQuat NewRotation = RustToUnrealRotation(State.orientation);
@@ -398,7 +417,8 @@ void AFpvDronePawn::ApplySimulationToActor(const FpvState& State)
 		To = Resolved;
 	}
 
-	SetActorLocationAndRotation(To, NewRotation, false, nullptr, ETeleportType::TeleportPhysics);
+	SimLocation = To;
+	SimRotation = NewRotation;
 	CurrentVelocity = Velocity;
 }
 
@@ -463,6 +483,7 @@ void AFpvDronePawn::ResetDrone()
 	CrashTimer = 0.0f;
 
 	SetActorLocationAndRotation(SpawnLocation, SpawnRotation);
+	SnapSimPose(SpawnLocation, SpawnRotation.Quaternion());
 
 	FpvVector3 StartPos = UnrealToRustVector(SpawnLocation);
 	FpvQuaternion StartRot = UnrealToRustQuaternion(SpawnRotation.Quaternion());

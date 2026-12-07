@@ -465,6 +465,50 @@ cd unreal/SentientFPV/scripts
 
 See [`unreal/README.md`](unreal/README.md) for detailed Windows build instructions, controller setup, and configuration.
 
+## Performance on an 8 GB laptop GPU (RTX 4070 Laptop)
+
+Defaults target 60+ fps at ~1080p render resolution and keep the machine responsive:
+
+- **Graphics preset, F6 in game:** cycles Low / Medium / High / Epic (screen percentage 50 / 67 / 75 / 100,
+  TSR upscales to the window). Starts on **High**; the choice is saved in `GameUserSettings.ini` under `unreal\SentientFPV\Saved\Config`.
+  F1-F5 are the engine's debug view modes in PIE (F1 = wireframe), so the game uses F6/F7.
+- **Stats, F7 in game:** off -> `stat fps` -> `+ stat unit` -> `+ stat unitgraph` -> off. The HUD's top line
+  always shows the preset, measured fps and frame time.
+- **No PC freezes:** shader compiles run below normal priority on at most ~8 workers (60% of the logical cores
+  left free, worker count capped by RAM); texture pool 1.5 GB on High and never above VRAM; t.MaxFPS 144.
+  See `[DevOptions.Shaders]` / `[SystemSettings]` in `unreal\SentientFPV\Config\DefaultEngine.ini` and
+  `unreal\SentientFPV\Config\DefaultScalability.ini`.
+- **Smooth motion:** the quad is drawn between its last two 2 ms physics steps (render interpolation), the
+  engine's frame-rate smoothing is off, and a hitch longer than 0.1 s slows the sim instead of running
+  hundreds of catch-up steps.
+- **Maps:** grass culled at <= 100 m with wind off past 25 m and no shadows / Lumen cards; tree wind off past
+  60 m (WPO invalidates virtual shadow pages); textures capped at 2048 px. `build_maps.py` applies this on
+  every build; `apply_perf.py` re-applies it to maps that are already built.
+
+Apply it after pulling (close the editor first). C++ rebuild, then the perf pass (a few minutes; the editor
+stays open on Alpine when it is done):
+
+```powershell
+cd D:\Code\SentientFPV
+git checkout -- unreal/SentientFPV/Config/DefaultEngine.ini unreal/SentientFPV/Config/DefaultInput.ini unreal/SentientFPV/Plugins/SentientFlight/Source/ThirdParty/fpv-ffi/include/fpv_ffi.h
+git pull origin cursor/unreal-integration-b155
+& "D:\Epic\UE_5.8\Engine\Build\BatchFiles\Build.bat" SentientFPVEditor Win64 Development -Project="D:\Code\SentientFPV\unreal\SentientFPV\SentientFPV.uproject" -WaitMutex
+& "D:\Epic\UE_5.8\Engine\Binaries\Win64\UnrealEditor.exe" "D:\Code\SentientFPV\unreal\SentientFPV\SentientFPV.uproject" -ExecutePythonScript="D:\Code\SentientFPV\unreal\SentientFPV\Tools\apply_perf.py"
+```
+
+Log: `D:\Code\SentientFPV\unreal\SentientFPV\Saved\Logs\FpvApplyPerf.log`.
+
+Measure in a standalone window rather than PIE (the editor UI costs several ms per frame):
+
+```powershell
+& "D:\Epic\UE_5.8\Engine\Binaries\Win64\UnrealEditor.exe" "D:\Code\SentientFPV\unreal\SentientFPV\SentientFPV.uproject" -game -windowed -ResX=1920 -ResY=1080
+```
+
+Reading `stat unit` (F7 twice): **Frame** is what you feel. If **GPU** is the largest, press F6 for a lower
+preset (or console `r.ScreenPercentage 67`, `r.VolumetricFog 0`). If **Game** or **Draw** is the largest it
+is CPU-side: check the laptop is on AC power in Turbo/Performance mode with the dGPU active (not Eco /
+iGPU). `t.MaxFPS 0` uncaps the frame rate, `t.MaxFPS 60` locks it.
+
 ## License
 
 MIT
