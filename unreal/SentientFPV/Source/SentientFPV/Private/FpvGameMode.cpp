@@ -4,6 +4,7 @@
 #include "FreeFlyMapGenerator.h"
 #include "EngineUtils.h"
 #include "GameFramework/PlayerStart.h"
+#include "GameFramework/PlayerStartPIE.h"
 #include "Engine/World.h"
 
 AFpvGameMode::AFpvGameMode()
@@ -43,6 +44,11 @@ APawn* AFpvGameMode::SpawnDefaultPawnAtTransform_Implementation(AController* New
 	{
 		for (TActorIterator<APlayerStart> It(World); It; ++It)
 		{
+			// Skip the temporary start the editor drops at the camera for "Play from here".
+			if (It->IsA<APlayerStartPIE>())
+			{
+				continue;
+			}
 			bHasPlayerStart = true;
 			T = It->GetActorTransform();
 			break;
@@ -58,5 +64,6 @@ APawn* AFpvGameMode::SpawnDefaultPawnAtTransform_Implementation(AController* New
 			T = FTransform(FRotator::ZeroRotator, Center);
 		}
 	}
+	UE_LOG(LogTemp, Log, TEXT("FPV spawn at %s (PlayerStart: %s)"), *T.GetLocation().ToString(), bHasPlayerStart ? TEXT("yes") : TEXT("no, map center"));
 	return Super::SpawnDefaultPawnAtTransform_Implementation(NewPlayer, T);
 }
