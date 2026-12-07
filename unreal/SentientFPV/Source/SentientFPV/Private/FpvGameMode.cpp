@@ -28,6 +28,15 @@ void AFpvGameMode::InitGame(const FString& MapName, const FString& Options, FStr
 		return;
 	}
 
+	// Authored maps (built by Tools/build_maps.py) tag an actor; they bring their own terrain.
+	for (TActorIterator<AActor> It(World); It; ++It)
+	{
+		if (It->ActorHasTag(FName(TEXT("FpvAuthoredMap"))))
+		{
+			return;
+		}
+	}
+
 	FActorSpawnParameters Params;
 	Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
 	World->SpawnActor<AFreeFlyMapGenerator>(AFreeFlyMapGenerator::StaticClass(), FTransform::Identity, Params);

@@ -58,6 +58,12 @@ void AFpvHUD::DrawOSD()
 	DeviceItem.EnableShadow(FLinearColor::Black);
 	Canvas->DrawItem(DeviceItem);
 
+	FCanvasTextItem MapItem(FVector2D(50.0f, Canvas->ClipY - 95.0f), FText::FromString(CachedDrone->GetMapLabel()),
+		HUDFont, FLinearColor(0.6f, 0.9f, 1.0f));
+	MapItem.Scale = FVector2D(1.1f, 1.1f);
+	MapItem.EnableShadow(FLinearColor::Black);
+	Canvas->DrawItem(MapItem);
+
 	FCanvasTextItem TelemetryItem(FVector2D(50.0f, Canvas->ClipY - 60.0f), FText::FromString(Telemetry), HUDFont, FLinearColor::White);
 	TelemetryItem.Scale = FVector2D(1.2f, 1.2f);
 	TelemetryItem.EnableShadow(FLinearColor::Black);

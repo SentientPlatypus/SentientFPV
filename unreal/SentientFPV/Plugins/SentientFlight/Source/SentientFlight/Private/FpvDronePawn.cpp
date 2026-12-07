@@ -4,6 +4,9 @@
 #include "Engine/World.h"
 #include "DrawDebugHelpers.h"
 #include "CollisionQueryParams.h"
+#include "EngineUtils.h"
+#include "Kismet/GameplayStatics.h"
+#include "Misc/PackageName.h"
 
 AFpvDronePawn::AFpvDronePawn()
 {
@@ -21,6 +24,12 @@ AFpvDronePawn::AFpvDronePawn()
 	FpvCamera->bUsePawnControlRotation = false;
 
 	InputManager = CreateDefaultSubobject<UFpvInputManager>(TEXT("InputManager"));
+	MapCycle = {
+		TEXT("/Game/Maps/Alpine"),
+		TEXT("/Game/Maps/Canyon"),
+		TEXT("/Game/Maps/Bando"),
+		TEXT("/Game/Maps/FreeFly")
+	};
 	AutoPossessPlayer = EAutoReceiveInput::Player0;
 
 	PrimaryActorTick.TickGroup = TG_PrePhysics;
@@ -54,6 +63,16 @@ void AFpvDronePawn::BeginPlay()
 			UE_LOG(LogTemp, Warning, TEXT("FPV: no ground found below spawn; using Z=%.0f as the floor"), GroundZ);
 		}
 		SpawnLocation.Z = GroundZ + SpawnHeight;
+
+		// Authored maps go below the spawn ground (lakes, valleys): they mark their real floor.
+		HardFloorZ = GroundZ;
+		for (TActorIterator<AActor> It(World); It; ++It)
+		{
+			if (It->ActorHasTag(FName(TEXT("FpvHardFloor"))))
+			{
+				HardFloorZ = FMath::Min(HardFloorZ, static_cast<float>(It->GetActorLocation().Z));
+			}
+		}
 	}
 	SetActorLocationAndRotation(SpawnLocation, SpawnRotation);
 
@@ -88,6 +107,12 @@ void AFpvDronePawn::EndPlay(const EEndPlayReason::Type EndPlayReason)
 void AFpvDronePawn::Tick(float DeltaTime)
 {
 	Super::Tick(DeltaTime);
+
+	PollMapInput();
+	if (bMapTravelPending)
+	{
+		return;
+	}
 
 	if (DroneState == EFpvDroneState::Crashed)
 	{
@@ -148,6 +173,105 @@ void AFpvDronePawn::PollInput()
 			ResetDrone();
 		}
 	}
+}
+
+void AFpvDronePawn::PollMapInput()
+{
+	// Gamepad D-pad/Y and keyboard M/Tab/N feed the same +1/-1 request; 1-9 jump straight to a map.
+	int32 Request = InputManager ? InputManager->ConsumeMapCycleRequest() : 0;
+	APlayerController* PC = Cast<APlayerController>(GetController());
+	if (PC)
+	{
+		if (PC->WasInputKeyJustPressed(EKeys::M) || PC->WasInputKeyJustPressed(EKeys::Tab))
+		{
+			Request += 1;
+		}
+		if (PC->WasInputKeyJustPressed(EKeys::N))
+		{
+			Request -= 1;
+		}
+		static const FKey NumberKeys[] = {
+			EKeys::One, EKeys::Two, EKeys::Three, EKeys::Four, EKeys::Five,
+			EKeys::Six, EKeys::Seven, EKeys::Eight, EKeys::Nine
+		};
+		const int32 NumKeys = static_cast<int32>(UE_ARRAY_COUNT(NumberKeys));
+		for (int32 i = 0; i < NumKeys && i < MapCycle.Num(); ++i)
+		{
+			if (PC->WasInputKeyJustPressed(NumberKeys[i]))
+			{
+				OpenMapByIndex(i);
+				return;
+			}
+		}
+	}
+	if (Request != 0)
+	{
+		CycleMap(Request > 0 ? 1 : -1);
+	}
+}
+
+int32 AFpvDronePawn::GetCurrentMapIndex() const
+{
+	const FString Current = UGameplayStatics::GetCurrentLevelName(this, true);
+	for (int32 i = 0; i < MapCycle.Num(); ++i)
+	{
+		if (FPackageName::GetShortName(MapCycle[i]) == Current)
+		{
+			return i;
+		}
+	}
+	return INDEX_NONE;
+}
+
+void AFpvDronePawn::CycleMap(int32 Direction)
+{
+	const int32 Num = MapCycle.Num();
+	if (Num == 0 || bMapTravelPending)
+	{
+		return;
+	}
+	const int32 Step = Direction >= 0 ? 1 : -1;
+	int32 Index = GetCurrentMapIndex();
+	if (Index == INDEX_NONE)
+	{
+		Index = Step > 0 ? -1 : 0;
+	}
+	for (int32 Tries = 0; Tries < Num; ++Tries)
+	{
+		Index = (Index + Step + Num) % Num;
+		if (FPackageName::DoesPackageExist(MapCycle[Index]))
+		{
+			OpenMapByIndex(Index);
+			return;
+		}
+	}
+}
+
+void AFpvDronePawn::OpenMapByIndex(int32 Index)
+{
+	if (bMapTravelPending || !MapCycle.IsValidIndex(Index) || Index == GetCurrentMapIndex())
+	{
+		return;
+	}
+	const FString& Map = MapCycle[Index];
+	if (!FPackageName::DoesPackageExist(Map))
+	{
+		UE_LOG(LogTemp, Warning, TEXT("FPV: map %s has not been built (run Tools/build_maps.py)"), *Map);
+		return;
+	}
+	UE_LOG(LogTemp, Log, TEXT("FPV: opening map %s"), *Map);
+	bMapTravelPending = true;
+	UGameplayStatics::OpenLevel(this, FName(*Map));
+}
+
+FString AFpvDronePawn::GetMapLabel() const
+{
+	const int32 Index = GetCurrentMapIndex();
+	const FString Name = Index != INDEX_NONE
+		? FPackageName::GetShortName(MapCycle[Index])
+		: UGameplayStatics::GetCurrentLevelName(this, true);
+	return FString::Printf(TEXT("MAP %d/%d %s   [1-%d / M next / N prev]"),
+		Index + 1, MapCycle.Num(), *Name, FMath::Min(MapCycle.Num(), 9));
 }
 
 void AFpvDronePawn::SetupPlayerInputComponent(UInputComponent* PlayerInputComponent)
@@ -225,7 +349,7 @@ void AFpvDronePawn::ApplySimulationToActor(const FpvState& State)
 	const bool bSweepContact = bHit && Hit.bBlockingHit && !bLeavingContact;
 
 	// Hard floor: never let the quad go below the ground, even if the sweep misses it.
-	const float MinZ = GroundZ + CollisionRadius;
+	const float MinZ = HardFloorZ + CollisionRadius;
 	const bool bFloorContact = !bSweepContact && To.Z < MinZ;
 
 	bInContact = bSweepContact || bFloorContact;

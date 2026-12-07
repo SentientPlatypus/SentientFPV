@@ -63,6 +63,17 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "FPV Drone")
 	void GetMotorOutputs(float& Motor1, float& Motor2, float& Motor3, float& Motor4) const;
 
+	/** HUD line: current map and the switch keys. */
+	FString GetMapLabel() const;
+
+	/** Open MapCycle[Index] (0-based). Ignored if it is the current map or does not exist. */
+	UFUNCTION(BlueprintCallable, Category = "FPV Maps")
+	void OpenMapByIndex(int32 Index);
+
+	/** +1 next / -1 previous map in MapCycle, skipping maps that have not been built. */
+	UFUNCTION(BlueprintCallable, Category = "FPV Maps")
+	void CycleMap(int32 Direction);
+
 protected:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components")
 	UStaticMeshComponent* DroneMesh;
@@ -103,9 +114,15 @@ protected:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "FPV Physics")
 	float CollisionRadius = 12.0f;
 
+	/** Maps reachable in game with 1-9 / M / N / gamepad D-pad, in order. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "FPV Maps")
+	TArray<FString> MapCycle;
+
 private:
 	void InitializeRustSimulation();
 	void PollInput();
+	void PollMapInput();
+	int32 GetCurrentMapIndex() const;
 	void StepPhysicsSimulation(float DeltaTime);
 	void ApplySimulationToActor(const FpvState& State);
 	void UpdateCameraOrientation();
@@ -138,6 +155,9 @@ private:
 	FVector CurrentVelocity;
 	bool bInContact = false;
 	float GroundZ = 0.0f;
+	/** Absolute floor clamp: GroundZ, or lower if the level has an actor tagged FpvHardFloor. */
+	float HardFloorZ = 0.0f;
+	bool bMapTravelPending = false;
 	float MotorOutputs[4] = {0.0f, 0.0f, 0.0f, 0.0f};
 	
 };
