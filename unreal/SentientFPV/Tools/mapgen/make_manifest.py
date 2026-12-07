@@ -24,6 +24,14 @@ TEXTURES = [
     # bando
     "concrete_wall_008", "painted_concrete", "damaged_concrete_floor", "rusty_metal_02",
     "rusty_corrugated_iron", "metal_grate_rusty", "concrete_moss", "rubble",
+    # coast
+    "coast_sand_01", "coast_sand_rocks_02", "seaside_rock",
+    # autumn
+    "forest_leaves_04", "brown_mud_leaves_01", "mossy_rock", "old_stone_wall", "mossy_stone_wall",
+    # snow
+    "snow_03", "rusty_painted_metal",
+    # city
+    "asphalt_02", "concrete_tile_facade", "dark_brick_wall", "rectangular_facade_tiles",
 ]
 TEX_RES = "2k"
 
@@ -55,6 +63,17 @@ MODELS = {
     "barrel_03": {"kind": "prop"},
     "utility_box_01": {"kind": "prop"},
     "street_lamp_01": {"kind": "prop"},
+    # coast / autumn / snow / city
+    "island_tree_02": {"kind": "foliage"},
+    "searsia_lucida": {"kind": "foliage"},
+    "coastal_cliff_02": {"kind": "rock"},
+    "coast_rocks_01": {"kind": "rock"},
+    "coast_rocks_05": {"kind": "rock"},
+    "grass_medium_02": {"kind": "grass"},
+    "shrub_01": {"kind": "grass"},
+    "exterior_aircon_unit": {"kind": "prop"},
+    "metal_trash_can": {"kind": "prop"},
+    "covered_car": {"kind": "prop", "max_variants": 1},
 }
 MODEL_RES = "1k"
 
@@ -163,11 +182,19 @@ def model_entry(asset_id, opts):
 
 def main():
     verify = "--verify" in sys.argv
+    # --missing: keep every existing entry byte-for-byte and only fetch ids not in the manifest yet
     manifest = {"source": "Poly Haven (polyhaven.com), all assets CC0", "textures": {}, "models": {}}
+    if "--missing" in sys.argv and os.path.isfile(OUT):
+        with open(OUT) as f:
+            manifest = json.load(f)
     for t in TEXTURES:
+        if t in manifest["textures"]:
+            continue
         manifest["textures"][t] = texture_set(t)
         print("texture", t)
     for mid, opts in MODELS.items():
+        if mid in manifest["models"]:
+            continue
         manifest["models"][mid] = model_entry(mid, opts)
         print("model", mid, len(manifest["models"][mid]["variants"]), "variants")
     total = 0

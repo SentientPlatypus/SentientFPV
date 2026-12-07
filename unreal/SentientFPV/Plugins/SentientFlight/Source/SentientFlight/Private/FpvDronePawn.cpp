@@ -34,7 +34,11 @@ AFpvDronePawn::AFpvDronePawn()
 		TEXT("/Game/Maps/Alpine"),
 		TEXT("/Game/Maps/Canyon"),
 		TEXT("/Game/Maps/Bando"),
-		TEXT("/Game/Maps/FreeFly")
+		TEXT("/Game/Maps/FreeFly"),
+		TEXT("/Game/Maps/Coast"),
+		TEXT("/Game/Maps/Autumn"),
+		TEXT("/Game/Maps/Snow"),
+		TEXT("/Game/Maps/City")
 	};
 	AutoPossessPlayer = EAutoReceiveInput::Player0;
 

@@ -1,6 +1,6 @@
 # SentientFPV maps
 
-Three hand-designed FreeFly maps, built inside the editor by one Python script:
+Seven hand-designed FreeFly maps, built inside the editor by one Python script:
 
 | # | Map | Look | What to fly |
 |---|-----|------|-------------|
@@ -8,6 +8,10 @@ Three hand-designed FreeFly maps, built inside the editor by one Python script:
 | 2 | **Canyon** (`/Game/Maps/Canyon`) | Red desert canyon at dusk, 3.6 km, sun straight down the main canyon | Meandering slot canyons, mesas and hoodoos, five sandstone arches, 11 gates through the canyon line, quiver trees |
 | 3 | **Bando** (`/Game/Maps/Bando`) | Abandoned industrial yard, overcast and foggy, 1.3 km | Main hall (windows, doors, roof holes, catwalk, crane), 3-storey open office deck, silos + gantry, pipe rack, container stacks, a 48 m chimney you can dive into and exit at the bottom, 8 gates |
 | 4 | **FreeFly** (`/Game/Maps/FreeFly`) | The original procedural map | Generated at play time |
+| 5 | **Coast** (`/Game/Maps/Coast`) | Tropical volcanic island, clear afternoon, 3 km of sea (2.5 km island ring) | Sea cliffs, 7 sea stacks, 3 rock arches over the water, beaches, palm-like broadleaf trees, 15 gates (offshore loop, arch gates, a dive off a stack top) |
+| 6 | **Autumn** (`/Game/Maps/Autumn`) | River gorge on a misty morning, low warm sun, red/gold deciduous forest, 2.5 km | Two-step gorge along a meandering river, a 34 m waterfall with a dive gate into the plunge pool, a 3-arch stone viaduct with a collapsed deck slot to dive through, a ruined footbridge, 16 gates |
+| 7 | **Snow** (`/Game/Maps/Snow`) | Alpine ridge at sunset, 3.2 km, 900 m of vertical | Spawn on the ridge, six couloirs down the north face, sparse pines, an abandoned chairlift (11 towers, one collapsed, swinging chairs), a frozen lake, 17 gates |
+| 8 | **City** (`/Game/Maps/City`) | Downtown at night, 1.3 km, lit windows, neon, aviation lights | 11 x 11 blocks with alleys, rooftops, water tanks and antennas; twin towers with skybridges and a tunnel through one; an open 4-deck parking structure; a skeleton building with an atrium dive; a tower crane; 12 gates |
 
 The game starts in **Alpine** (`GameDefaultMap` / `EditorStartupMap` in `Config/DefaultEngine.ini`).
 
@@ -16,6 +20,7 @@ The game starts in **Alpine** (`GameDefaultMap` / `EditorStartupMap` in `Config/
 | Input | Action |
 |-------|--------|
 | `1` `2` `3` `4` | Alpine / Canyon / Bando / FreeFly |
+| `5` `6` `7` `8` | Coast / Autumn / Snow / City |
 | `M` or `Tab` | next map |
 | `N` | previous map |
 | Gamepad D-pad Right or `Y` | next map |
@@ -40,13 +45,14 @@ git checkout -- "D:\Code\SentientFPV\unreal\SentientFPV\Plugins\SentientFlight\S
 & "D:\Epic\UE_5.8\Engine\Build\BatchFiles\Build.bat" SentientFPVEditor Win64 Development -Project="D:\Code\SentientFPV\unreal\SentientFPV\SentientFPV.uproject" -WaitMutex
 ```
 
-3. Build the maps (opens the editor, runs the script, leaves the editor open on Alpine when done):
+3. Build the maps (opens the editor, runs the script, leaves the editor open on the first built map when done;
+   set `$env:FPV_QUIT = "1"` first to close it automatically):
 
 ```powershell
 & "D:\Epic\UE_5.8\Engine\Binaries\Win64\UnrealEditor.exe" "D:\Code\SentientFPV\unreal\SentientFPV\SentientFPV.uproject" -ExecutePythonScript="D:\Code\SentientFPV\unreal\SentientFPV\Tools\build_maps.py"
 ```
 
-First run downloads ~290 MB from Poly Haven into `Tools\_downloads` and imports everything; expect
+First run downloads ~290 MB (Alpine/Canyon/Bando) + ~300 MB (Coast/Autumn/Snow/City) from Poly Haven into `Tools\_downloads` and imports everything; expect
 15-40 minutes plus shader compilation. Re-runs reuse the downloads and imported assets and only
 replace actors the script generated (anything you add to the levels yourself is kept).
 
@@ -56,9 +62,11 @@ Progress is in the editor dialog and in `D:\Code\SentientFPV\unreal\SentientFPV\
 Build only some maps:
 
 ```powershell
-$env:FPV_MAPS = "Canyon,Bando"
+$env:FPV_MAPS = "Coast,Autumn,Snow,City"
+$env:FPV_QUIT = "1"
 & "D:\Epic\UE_5.8\Engine\Binaries\Win64\UnrealEditor.exe" "D:\Code\SentientFPV\unreal\SentientFPV\SentientFPV.uproject" -ExecutePythonScript="D:\Code\SentientFPV\unreal\SentientFPV\Tools\build_maps.py"
 Remove-Item Env:FPV_MAPS
+Remove-Item Env:FPV_QUIT
 ```
 
 Headless alternative (no editor window; same script):
@@ -102,6 +110,10 @@ python gen_map_data.py
 python make_manifest.py --verify
 ```
 
+`python gen_map_data.py --only Coast,City --preview <folder>` regenerates just those maps and writes top-down and
+perspective previews. `python make_manifest.py --missing --verify` adds new asset ids to the manifest without
+touching existing entries.
+
 ## Performance (RTX 4070 laptop, 1080p, Lumen)
 
 Everything is Nanite + virtual shadow maps. `fpvmaps/perf.py` runs at the end of every level build: grass is
@@ -119,6 +131,6 @@ top-level README.
 
 All textures and models are from [Poly Haven](https://polyhaven.com) and are **CC0** (public domain).
 
-**Textures:** [concrete_moss](https://polyhaven.com/a/concrete_moss), [concrete_wall_008](https://polyhaven.com/a/concrete_wall_008), [cracked_red_ground](https://polyhaven.com/a/cracked_red_ground), [damaged_concrete_floor](https://polyhaven.com/a/damaged_concrete_floor), [forest_ground_04](https://polyhaven.com/a/forest_ground_04), [leafy_grass](https://polyhaven.com/a/leafy_grass), [metal_grate_rusty](https://polyhaven.com/a/metal_grate_rusty), [painted_concrete](https://polyhaven.com/a/painted_concrete), [quarry_wall](https://polyhaven.com/a/quarry_wall), [red_sand](https://polyhaven.com/a/red_sand), [rubble](https://polyhaven.com/a/rubble), [rusty_corrugated_iron](https://polyhaven.com/a/rusty_corrugated_iron), [rusty_metal_02](https://polyhaven.com/a/rusty_metal_02), [sandstone_cracks](https://polyhaven.com/a/sandstone_cracks), [snow_02](https://polyhaven.com/a/snow_02)
+**Textures:** [asphalt_02](https://polyhaven.com/a/asphalt_02), [brown_mud_leaves_01](https://polyhaven.com/a/brown_mud_leaves_01), [coast_sand_01](https://polyhaven.com/a/coast_sand_01), [coast_sand_rocks_02](https://polyhaven.com/a/coast_sand_rocks_02), [concrete_moss](https://polyhaven.com/a/concrete_moss), [concrete_tile_facade](https://polyhaven.com/a/concrete_tile_facade), [concrete_wall_008](https://polyhaven.com/a/concrete_wall_008), [cracked_red_ground](https://polyhaven.com/a/cracked_red_ground), [damaged_concrete_floor](https://polyhaven.com/a/damaged_concrete_floor), [dark_brick_wall](https://polyhaven.com/a/dark_brick_wall), [forest_ground_04](https://polyhaven.com/a/forest_ground_04), [forest_leaves_04](https://polyhaven.com/a/forest_leaves_04), [leafy_grass](https://polyhaven.com/a/leafy_grass), [metal_grate_rusty](https://polyhaven.com/a/metal_grate_rusty), [mossy_rock](https://polyhaven.com/a/mossy_rock), [mossy_stone_wall](https://polyhaven.com/a/mossy_stone_wall), [old_stone_wall](https://polyhaven.com/a/old_stone_wall), [painted_concrete](https://polyhaven.com/a/painted_concrete), [quarry_wall](https://polyhaven.com/a/quarry_wall), [rectangular_facade_tiles](https://polyhaven.com/a/rectangular_facade_tiles), [red_sand](https://polyhaven.com/a/red_sand), [rubble](https://polyhaven.com/a/rubble), [rusty_corrugated_iron](https://polyhaven.com/a/rusty_corrugated_iron), [rusty_metal_02](https://polyhaven.com/a/rusty_metal_02), [rusty_painted_metal](https://polyhaven.com/a/rusty_painted_metal), [sandstone_cracks](https://polyhaven.com/a/sandstone_cracks), [seaside_rock](https://polyhaven.com/a/seaside_rock), [snow_02](https://polyhaven.com/a/snow_02), [snow_03](https://polyhaven.com/a/snow_03)
 
-**Models:** [Barrel_01](https://polyhaven.com/a/Barrel_01), [barrel_03](https://polyhaven.com/a/barrel_03), [boulder_01](https://polyhaven.com/a/boulder_01), [concrete_road_barrier](https://polyhaven.com/a/concrete_road_barrier), [dead_quiver_trunk](https://polyhaven.com/a/dead_quiver_trunk), [dead_tree_trunk_02](https://polyhaven.com/a/dead_tree_trunk_02), [fern_02](https://polyhaven.com/a/fern_02), [fir_sapling](https://polyhaven.com/a/fir_sapling), [grass_medium_01](https://polyhaven.com/a/grass_medium_01), [mountainside](https://polyhaven.com/a/mountainside), [namaqualand_boulder_02](https://polyhaven.com/a/namaqualand_boulder_02), [namaqualand_boulder_05](https://polyhaven.com/a/namaqualand_boulder_05), [namaqualand_cliff_01](https://polyhaven.com/a/namaqualand_cliff_01), [namaqualand_cliff_02](https://polyhaven.com/a/namaqualand_cliff_02), [pine_sapling_small](https://polyhaven.com/a/pine_sapling_small), [quiver_tree_01](https://polyhaven.com/a/quiver_tree_01), [quiver_tree_02](https://polyhaven.com/a/quiver_tree_02), [rock_face_01](https://polyhaven.com/a/rock_face_01), [rock_face_02](https://polyhaven.com/a/rock_face_02), [rock_moss_set_01](https://polyhaven.com/a/rock_moss_set_01), [rock_moss_set_02](https://polyhaven.com/a/rock_moss_set_02), [shrub_04](https://polyhaven.com/a/shrub_04), [street_lamp_01](https://polyhaven.com/a/street_lamp_01), [tree_stump_01](https://polyhaven.com/a/tree_stump_01), [utility_box_01](https://polyhaven.com/a/utility_box_01), [wild_rooibos_bush](https://polyhaven.com/a/wild_rooibos_bush)
+**Models:** [Barrel_01](https://polyhaven.com/a/Barrel_01), [barrel_03](https://polyhaven.com/a/barrel_03), [boulder_01](https://polyhaven.com/a/boulder_01), [coast_rocks_01](https://polyhaven.com/a/coast_rocks_01), [coast_rocks_05](https://polyhaven.com/a/coast_rocks_05), [coastal_cliff_02](https://polyhaven.com/a/coastal_cliff_02), [concrete_road_barrier](https://polyhaven.com/a/concrete_road_barrier), [covered_car](https://polyhaven.com/a/covered_car), [dead_quiver_trunk](https://polyhaven.com/a/dead_quiver_trunk), [dead_tree_trunk_02](https://polyhaven.com/a/dead_tree_trunk_02), [exterior_aircon_unit](https://polyhaven.com/a/exterior_aircon_unit), [fern_02](https://polyhaven.com/a/fern_02), [fir_sapling](https://polyhaven.com/a/fir_sapling), [grass_medium_01](https://polyhaven.com/a/grass_medium_01), [grass_medium_02](https://polyhaven.com/a/grass_medium_02), [island_tree_02](https://polyhaven.com/a/island_tree_02), [metal_trash_can](https://polyhaven.com/a/metal_trash_can), [mountainside](https://polyhaven.com/a/mountainside), [namaqualand_boulder_02](https://polyhaven.com/a/namaqualand_boulder_02), [namaqualand_boulder_05](https://polyhaven.com/a/namaqualand_boulder_05), [namaqualand_cliff_01](https://polyhaven.com/a/namaqualand_cliff_01), [namaqualand_cliff_02](https://polyhaven.com/a/namaqualand_cliff_02), [pine_sapling_small](https://polyhaven.com/a/pine_sapling_small), [quiver_tree_01](https://polyhaven.com/a/quiver_tree_01), [quiver_tree_02](https://polyhaven.com/a/quiver_tree_02), [rock_face_01](https://polyhaven.com/a/rock_face_01), [rock_face_02](https://polyhaven.com/a/rock_face_02), [rock_moss_set_01](https://polyhaven.com/a/rock_moss_set_01), [rock_moss_set_02](https://polyhaven.com/a/rock_moss_set_02), [searsia_lucida](https://polyhaven.com/a/searsia_lucida), [shrub_01](https://polyhaven.com/a/shrub_01), [shrub_04](https://polyhaven.com/a/shrub_04), [street_lamp_01](https://polyhaven.com/a/street_lamp_01), [tree_stump_01](https://polyhaven.com/a/tree_stump_01), [utility_box_01](https://polyhaven.com/a/utility_box_01), [wild_rooibos_bush](https://polyhaven.com/a/wild_rooibos_bush)

@@ -1,8 +1,9 @@
-"""Build the SentientFPV maps (Alpine, Canyon, Bando) inside the Unreal Editor.
+"""Build the SentientFPV maps (Alpine, Canyon, Bando, Coast, Autumn, Snow, City) inside the Unreal Editor.
 
     UnrealEditor.exe <project>.uproject -ExecutePythonScript="<this file>"
 
-Optional: set FPV_MAPS=Alpine,Bando (or pass names after the script path) to build a subset.
+Optional: set FPV_MAPS=Coast,City (or pass names after the script path) to build a subset.
+Optional: set FPV_QUIT=1 to close the editor when the script finishes.
 Safe to re-run: downloads are cached, imported assets are reused, and only actors this script
 generated are replaced in the levels.
 """
@@ -20,6 +21,9 @@ def main():
     names = [n.strip() for n in (",".join(args) + "," + env).split(",") if n.strip()]
     ok = pipeline.run(names or None)
     print("SentientFPV build_maps: " + ("OK" if ok else "FINISHED WITH ERRORS (see Saved/Logs/FpvBuildMaps.log)"))
+    if os.environ.get("FPV_QUIT", "") == "1":
+        import unreal
+        unreal.SystemLibrary.quit_editor()
 
 
 main()

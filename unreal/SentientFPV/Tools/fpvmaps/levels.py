@@ -64,7 +64,7 @@ _SCATTER_FALLBACK_WARNED = [False]
 
 
 def scatter_actor(mesh, transforms, label, folder, material=None, collision=True, cull_m=(0, 0), shadows=True,
-                  visible=True, wpo_disable_m=0):
+                  visible=True, wpo_disable_m=0, slot_materials=None):
     if not transforms:
         return None
     cls = getattr(unreal, "FpvScatterActor", None)
@@ -87,6 +87,9 @@ def scatter_actor(mesh, transforms, label, folder, material=None, collision=True
         ue.try_set(comp, "static_mesh", mesh)
     if material is not None:
         comp.set_material(0, material)
+    for si, smat in enumerate(slot_materials or []):
+        if smat is not None:
+            comp.set_material(si, smat)
     if not collision:
         comp.set_collision_enabled(unreal.CollisionEnabled.NO_COLLISION)
     if not shadows:
@@ -252,10 +255,19 @@ def build_water(ctx, name, cfg, layout):
     mat = materials.build_water(f"{ROOT}/Materials/M_FpvWater", ctx.water_normal)
     mi = materials.instance(f"{ROOT}/Maps/{name}/MI_{name}_Water", mat, {"WaterN": ctx.water_normal}, {},
                             {"WaterColor": cfg["water"]["color"]})
-    size = layout["size_m"]
+    size = layout.get("water_size_m") or layout["size_m"]
     cube = ue.load(CUBE)
     # a 1 m thick slab (not a one-sided plane) so the quad's sweep can never tunnel through the surface
     sm_actor(cube, (0, 0, wz * 100 - 50), (0, 0, 0), (size, size, 1.0), "Water", "Terrain", mi, True, False)
+    # river sections above the main water level: [x, y, surface z, length, width, yaw]
+    slabs = [_xf((x * 100, y * 100, z * 100 - 50), (0, yaw, 0), (ln, w, 1.0))
+             for x, y, z, ln, w, yaw in layout.get("water_slabs", [])]
+    if slabs:
+        scatter_actor(cube, slabs, "WaterSlabs", "Terrain", mi, collision=True, shadows=False)
+    # waterfalls: [x, y, center z, sx, sy, sz, yaw], no collision so you can fly through them
+    for i, (x, y, z, sx, sy, sz, yaw) in enumerate(layout.get("water_curtains", [])):
+        sm_actor(cube, (x * 100, y * 100, z * 100), (0, yaw, 0), (sx, sy, sz), f"Waterfall_{i}", "Terrain", mi,
+                 False, False)
 
 
 # ----------------------------------------------------------------------------- scatter
@@ -289,6 +301,29 @@ def _trunks(info, items):
     return out
 
 
+def _tinted_materials(ctx, name, mesh, tint):
+    """Per-map children of a foliage mesh's leaf materials (the slots with a cutout map), recoloured with
+    the foliage master's Tint/TintB (e.g. autumn leaves). Only "leaf" slots when the mesh names any (some bark
+    slots carry an alpha map too). Bark and the shared parent materials are untouched."""
+    out = []
+    white = ctx.white_mask.get_path_name() if ctx.white_mask is not None else ""
+    bases = [slot.get_editor_property("material_interface") for slot in mesh.get_editor_property("static_materials")]
+    leafy = [b is not None and "leaf" in b.get_name().lower() for b in bases]
+    for i, base in enumerate(bases):
+        mi = None
+        if base is not None and (leafy[i] or not any(leafy)):
+            alpha = None
+            try:
+                alpha = unreal.MaterialEditingLibrary.get_material_instance_texture_parameter_value(base, unreal.Name("Alpha"))
+            except Exception:
+                pass
+            if alpha is not None and alpha.get_path_name() != white:
+                mi = materials.instance(f"{ROOT}/Maps/{name}/MI_{name}_{base.get_name()}_Tint", base, {}, {},
+                                        {"Tint": tint[0], "TintB": tint[1]})
+        out.append(mi)
+    return out
+
+
 def build_scatter(ctx, name, layout):
     cyl = ue.load(CYLINDER)
     total = 0
@@ -303,9 +338,16 @@ def build_scatter(ctx, name, layout):
             xfs = _item_transforms(info, g["items"], vi)
             if not xfs:
                 continue
+            slot_mats = None
+            if g.get("tint"):
+                try:
+                    slot_mats = _tinted_materials(ctx, name, info.variants[vi][0], g["tint"])
+                except Exception:
+                    ue.log_exception(f"{name}: tint for {gname}")
             scatter_actor(info.variants[vi][0], xfs, f"{gname}_{vi}", f"Scatter/{gname}",
                           collision=kind in ("rock", "prop"), cull_m=cull,
-                          shadows=kind != "grass", wpo_disable_m={"grass": 25, "tree": 60}.get(kind, 0))
+                          shadows=kind != "grass", wpo_disable_m={"grass": 25, "tree": 60}.get(kind, 0),
+                          slot_materials=slot_mats)
             total += len(xfs)
         if kind == "tree":
             scatter_actor(cyl, _trunks(info, g["items"]), f"{gname}_trunks", f"Scatter/{gname}",
@@ -327,6 +369,10 @@ def _kit_materials(ctx, name, cfg):
                                          {"Tile": tile, "MossAmount": moss_amt if moss else 0.0,
                                           "MetallicScale": metal, "DirtAmount": dirt},
                                          {"Tint": tint})
+    # emissive kit materials (window lights, neon, aviation lights): name -> (rgb, intensity)
+    for gid, (rgb, intensity) in cfg.get("glow", {}).items():
+        mis[gid] = materials.instance(f"{ROOT}/Maps/{name}/MI_{name}_{gid}", ctx.masters["gate"], {},
+                                      {"Intensity": intensity, "PulseSpeed": 0.0}, {"Color": rgb})
     return mis
 
 
@@ -354,15 +400,17 @@ def build_structures(ctx, name, cfg, layout):
     cyl = ue.load(CYLINDER)
     by_mat = {}
     for b in boxes:
-        by_mat.setdefault(b[7], []).append(_xf((b[0] * 100, b[1] * 100, b[2] * 100), (0, b[6], 0), (b[3], b[4], b[5])))
+        pitch = b[8] if len(b) > 8 else 0.0  # optional 9th field: pitch (ramps)
+        by_mat.setdefault(b[7], []).append(_xf((b[0] * 100, b[1] * 100, b[2] * 100), (pitch, b[6], 0), (b[3], b[4], b[5])))
+    glow = cfg.get("glow", {})
     for mat, xfs in by_mat.items():
-        scatter_actor(cube, xfs, f"blocks_{mat}", "Structures", mis.get(mat))
+        scatter_actor(cube, xfs, f"blocks_{mat}", "Structures", mis.get(mat), shadows=mat not in glow)
     by_mat = {}
     for c in layout.get("cylinders", []):
         cx, cy, cz, r, h, pitch, yaw, mat = c
         by_mat.setdefault(mat, []).append(_xf((cx * 100, cy * 100, cz * 100), (pitch, yaw, 0), (2 * r, 2 * r, h)))
     for mat, xfs in by_mat.items():
-        scatter_actor(cyl, xfs, f"cylinders_{mat}", "Structures", mis.get(mat))
+        scatter_actor(cyl, xfs, f"cylinders_{mat}", "Structures", mis.get(mat), shadows=mat not in glow)
     ue.log(f"{name}: {len(boxes)} blocks, {len(layout.get('cylinders', []))} cylinders")
 
 
