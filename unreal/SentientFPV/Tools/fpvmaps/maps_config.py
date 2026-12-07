@@ -278,8 +278,152 @@ MAPS = {
     },
 }
 
+# ----------------------------------------------------------------------------- OSM city maps
+# NewYork, Jakarta, Singapore, Tokyo, Seattle (Tools/mapgen/osmcity.py + osmcities.py). Layouts use the same
+# real-city format as LosAngeles (fpvmaps/realcity.py); building / structure materials are "texture@id" kit keys.
+# id -> (texture set, tile cm, tint, moss, metallic, dirt)
+_OSM_MATS = {
+    "fac_glass": ("metal_plate", 400, (0.30, 0.40, 0.52), 0.0, 1.0, 0.0),
+    "fac_glass2": ("metal_plate", 400, (0.45, 0.52, 0.56), 0.0, 0.9, 0.05),
+    "fac_stone": ("concrete_tile_facade", 600, (0.95, 0.88, 0.76), 0.0, 0.0, 0.4),
+    "fac_concrete": ("concrete_panels", 500, (0.85, 0.85, 0.84), 0.0, 0.0, 0.4),
+    "fac_brick": ("dark_brick_wall", 350, (1.05, 0.85, 0.75), 0.0, 0.0, 0.3),
+    "fac_brick2": ("dark_brick_wall", 350, (0.78, 0.68, 0.62), 0.0, 0.0, 0.4),
+    "fac_white": ("white_stucco", 300, (1.04, 1.04, 1.02), 0.0, 0.0, 0.25),
+    "fac_beige": ("beige_wall_001", 350, (1.0, 0.94, 0.84), 0.0, 0.0, 0.3),
+    "fac_panel": ("rectangular_facade_tiles", 500, (0.95, 0.97, 1.0), 0.0, 0.0, 0.3),
+    "roof_clay": ("clay_roof_tiles", 220, (1.0, 0.78, 0.66), 0.0, 0.0, 0.25),
+    "roof_grey": ("clay_roof_tiles", 220, (0.42, 0.44, 0.48), 0.0, 0.0, 0.25),
+    "roof_tin": ("rusty_corrugated_iron", 250, (0.9, 0.86, 0.8), 0.0, 0.5, 0.3),
+    "road": ("asphalt_02", 500, (0.72, 0.72, 0.74), 0.0, 0.0, 0.2),
+    "rail": ("concrete_wall_008", 300, (0.5, 0.48, 0.45), 0.0, 0.0, 0.7),
+    "deck": ("concrete_wall_008", 400, (0.85, 0.84, 0.8), 0.0, 0.0, 0.4),
+    "pillar": ("concrete_wall_008", 300, (0.8, 0.8, 0.78), 0.0, 0.0, 0.6),
+    "pier": ("painted_concrete", 200, (0.62, 0.48, 0.36), 0.0, 0.0, 0.5),
+    "pole": ("rusty_metal_02", 100, (0.25, 0.25, 0.27), 0.0, 1.0, 0.0),
+    "granite": ("old_stone_wall", 400, (0.78, 0.7, 0.62), 0.0, 0.0, 0.4),
+    "verdigris": ("rusty_metal_02", 200, (0.35, 0.68, 0.58), 0.0, 0.6, 0.1),
+    "steel_blue": ("rusty_painted_metal", 200, (0.45, 0.55, 0.72), 0.0, 0.8, 0.1),
+    "steel_dark": ("rusty_metal_02", 200, (0.3, 0.3, 0.32), 0.0, 1.0, 0.0),
+    "tank": ("painted_concrete", 120, (0.55, 0.42, 0.3), 0.0, 0.0, 0.6),
+    "tank_roof": ("rusty_metal_02", 150, (0.25, 0.25, 0.25), 0.0, 1.0, 0.2),
+    "hl_deck": ("painted_concrete", 250, (0.6, 0.6, 0.55), 0.0, 0.0, 0.5),
+    "red_paint": ("painted_concrete", 300, (1.1, 0.22, 0.08), 0.0, 0.2, 0.15),
+    "white_paint": ("painted_concrete", 300, (1.1, 1.1, 1.1), 0.0, 0.2, 0.1),
+    "gold": ("rusty_metal_02", 150, (1.0, 0.78, 0.3), 0.0, 1.0, 0.0),
+    "zebra": ("painted_concrete", 300, (1.2, 1.2, 1.2), 0.0, 0.0, 0.2),
+    "white_steel": ("painted_concrete", 300, (1.08, 1.08, 1.08), 0.0, 0.3, 0.1),
+    "stone_white": ("concrete_tile_facade", 500, (1.05, 1.03, 0.98), 0.0, 0.0, 0.2),
+    "hull": ("painted_concrete", 300, (1.05, 1.05, 1.05), 0.0, 0.2, 0.15),
+    "hull_green": ("painted_concrete", 300, (0.2, 0.45, 0.3), 0.0, 0.2, 0.2),
+    "tree_trunk": ("rusty_painted_metal", 200, (0.45, 0.35, 0.5), 0.0, 0.6, 0.1),
+    "wheel": ("painted_concrete", 200, (1.05, 1.05, 1.08), 0.0, 0.5, 0.0),
+    "skydeck": ("painted_concrete", 300, (0.9, 0.9, 0.92), 0.0, 0.2, 0.1),
+    "dome": ("metal_plate", 250, (0.5, 0.6, 0.65), 0.0, 0.8, 0.0),
+    "palm_trunk": ("palm_tree_bark", 120, (0.9, 0.82, 0.7), 0.0, 0.0, 0.2),
+    "frond": ("leafy_grass", 90, (0.55, 0.75, 0.38), 0.0, 0.0, 0.0),
+}
+OSM_CITY_KIT = {f"{t}@{k}": (tile, tint, moss, metal, dirt) for k, (t, tile, tint, moss, metal, dirt) in _OSM_MATS.items()}
+
+
+def _osm_city(data, terrain, water, sun, sky, fog, clouds, post, glow, kit_scale=None, backdrop=None):
+    kit = dict(OSM_CITY_KIT)
+    for k, tint in (kit_scale or {}).items():   # per-city tint overrides: id -> tint
+        key = f"{_OSM_MATS[k][0]}@{k}"
+        tile, _, moss, metal, dirt = kit[key]
+        kit[key] = (tile, tint, moss, metal, dirt)
+    cfg = {"data": data, "tiles": 8, "terrain": terrain, "water": water, "sun": sun, "sky": sky, "fog": fog,
+           "clouds": clouds, "post": post, "kit": kit, "glow": glow,
+           "palm": {"bark": "palm_tree_bark", "leaf": "leafy_grass", "bark_tint": (0.88, 0.8, 0.68),
+                    "leaf_tint": (0.45, 0.72, 0.32), "cull_m": 2200}}
+    if backdrop:
+        cfg["backdrop"] = backdrop
+    return cfg
+
+
+def _osm_terrain(a_tint=(0.82, 0.82, 0.84), b_tint=(0.75, 0.92, 0.6), d_tint=(1.0, 0.95, 0.85)):
+    # vertex-coloured: A pavement, B parks / grass, C slopes, D sand
+    return {"A": "aerial_asphalt_01", "B": "leafy_grass", "C": "concrete_wall_008", "D": "coast_sand_01",
+            "scalars": {"A_Tile": 1600, "B_Tile": 420, "C_Tile": 900, "D_Tile": 650, "B_Amount": 1.0,
+                        "C_SlopeStart": 0.45, "C_SlopeEnd": 0.7, "C_SlopeNoise": 0.10, "EdgeNoise": 0.4,
+                        "MacroStrength": 0.12, "StrataStrength": 0.0},
+            "vectors": {"A_Tint": a_tint, "B_Tint": b_tint, "C_Tint": (0.8, 0.8, 0.8), "D_Tint": d_tint,
+                        "DryTint": (0.85, 0.8, 0.7)}}
+
+
+_GLOW_BASE = {
+    "lamp": ((1.0, 0.75, 0.45), 10.0), "deck_light": ((1.0, 0.8, 0.5), 8.0), "aviation": ((1.0, 0.05, 0.02), 40.0),
+    "win_warm": ((1.0, 0.62, 0.28), 6.0), "win_cool": ((0.75, 0.85, 1.0), 5.0),
+}
+
+MAPS.update({
+    # blue hour over the harbour; the lamps, torch and aviation lights carry the scene
+    "NewYork": _osm_city(
+        "newyork.json", _osm_terrain(), {"color": (0.02, 0.06, 0.08)},
+        {"pitch": -2.5, "yaw": -12.0, "lux": 2.5, "temperature": 7500.0, "source_angle": 1.0, "volumetric": 1.2},
+        {"skylight": 0.9, "mie_scale": 0.012, "mie_anisotropy": 0.75},
+        {"density": 0.018, "falloff": 0.15, "start_m": 120, "volumetric": True, "scattering": 0.65,
+         "extinction": 0.6, "albedo": (150, 160, 190), "z_m": 0.0},
+        {"bottom_km": 2.0, "height_km": 2.5},
+        {"exposure_bias": 0.9, "bloom": 1.0, "saturation": 1.05, "contrast": 1.08, "white_temp": 6200,
+         "vignette": 0.4, "tint": (0.97, 0.98, 1.04), "motion_blur": 0.15},
+        dict(_GLOW_BASE, torch=((1.0, 0.7, 0.25), 30.0))),
+    # hazy late afternoon, warm sun low in the west over the city
+    "Jakarta": _osm_city(
+        "jakarta.json", _osm_terrain(a_tint=(0.86, 0.84, 0.8), b_tint=(0.7, 0.95, 0.5)), {"color": (0.06, 0.08, 0.05)},
+        {"pitch": -12.0, "yaw": 5.0, "lux": 8.0, "temperature": 3800.0, "source_angle": 0.8, "volumetric": 1.8},
+        {"skylight": 1.0, "mie_scale": 0.03, "mie_anisotropy": 0.8},
+        {"density": 0.03, "falloff": 0.12, "start_m": 100, "volumetric": True, "scattering": 0.8,
+         "extinction": 0.6, "albedo": (255, 220, 175), "z_m": 0.0},
+        {"bottom_km": 2.5, "height_km": 2.0},
+        {"exposure_bias": 0.4, "bloom": 0.9, "saturation": 1.08, "contrast": 1.04, "white_temp": 6000,
+         "vignette": 0.35, "tint": (1.03, 0.99, 0.92), "motion_blur": 0.15},
+        dict(_GLOW_BASE, flame=((1.0, 0.75, 0.2), 20.0), pool=((0.2, 0.8, 1.0), 6.0))),
+    # blue hour / early night by the bay
+    "Singapore": _osm_city(
+        "singapore.json", _osm_terrain(b_tint=(0.7, 0.95, 0.55)), {"color": (0.02, 0.06, 0.07)},
+        {"pitch": -2.0, "yaw": 0.0, "lux": 2.0, "temperature": 8000.0, "source_angle": 1.0, "volumetric": 1.0},
+        {"skylight": 0.8, "mie_scale": 0.015, "mie_anisotropy": 0.75},
+        {"density": 0.02, "falloff": 0.15, "start_m": 100, "volumetric": True, "scattering": 0.6,
+         "extinction": 0.6, "albedo": (150, 165, 200), "z_m": 0.0},
+        {"bottom_km": 1.8, "height_km": 2.5},
+        {"exposure_bias": 1.0, "bloom": 1.1, "saturation": 1.1, "contrast": 1.08, "white_temp": 6200,
+         "vignette": 0.4, "tint": (0.97, 0.98, 1.05), "motion_blur": 0.15},
+        dict(_GLOW_BASE, pool=((0.2, 0.8, 1.0), 12.0), capsule=((0.8, 0.9, 1.0), 25.0),
+             tree_glow=((0.9, 0.2, 0.9), 25.0))),
+    # night: neon, lamps and aviation lights; Fuji on the horizon to the WSW
+    "Tokyo": _osm_city(
+        "tokyo.json", _osm_terrain(a_tint=(0.7, 0.7, 0.74)), {"color": (0.02, 0.04, 0.06)},
+        {"pitch": -1.5, "yaw": 160.0, "lux": 1.5, "temperature": 9000.0, "source_angle": 1.0, "volumetric": 1.0},
+        {"skylight": 0.7, "mie_scale": 0.010, "mie_anisotropy": 0.7},
+        {"density": 0.016, "falloff": 0.18, "start_m": 80, "volumetric": True, "scattering": 0.6,
+         "extinction": 0.8, "albedo": (120, 130, 165), "z_m": 0.0},
+        {"bottom_km": 1.6, "height_km": 3.0},
+        {"exposure_bias": 0.8, "bloom": 1.2, "saturation": 1.1, "contrast": 1.1, "white_temp": 5800,
+         "vignette": 0.5, "tint": (0.96, 0.98, 1.04), "motion_blur": 0.15},
+        dict(_GLOW_BASE, neon_pink=((1.0, 0.1, 0.55), 35.0), neon_cyan=((0.1, 0.9, 1.0), 35.0),
+             neon_yellow=((1.0, 0.85, 0.1), 30.0), neon_green=((0.2, 1.0, 0.3), 30.0),
+             neon_red=((1.0, 0.1, 0.05), 35.0), neon_blue=((0.15, 0.3, 1.0), 35.0)),
+        backdrop={"texture": "snow_02", "tile": 9000.0, "tint": (0.8, 0.84, 0.95)}),
+    # overcast Pacific Northwest daylight; Rainier on the horizon to the SE
+    "Seattle": _osm_city(
+        "seattle.json", _osm_terrain(b_tint=(0.6, 0.85, 0.5)), {"color": (0.03, 0.06, 0.07)},
+        {"pitch": -35.0, "yaw": 150.0, "lux": 3.5, "temperature": 6800.0, "source_angle": 8.0, "volumetric": 0.6},
+        {"skylight": 1.4, "mie_scale": 0.02, "mie_anisotropy": 0.6},
+        {"density": 0.022, "falloff": 0.12, "start_m": 150, "volumetric": True, "scattering": 0.5,
+         "extinction": 0.6, "albedo": (200, 205, 210), "z_m": 0.0},
+        {"bottom_km": 1.2, "height_km": 3.0},
+        {"exposure_bias": 0.5, "bloom": 0.6, "saturation": 0.92, "contrast": 1.02, "white_temp": 6800,
+         "vignette": 0.35, "tint": (0.97, 0.99, 1.02), "motion_blur": 0.15},
+        dict(_GLOW_BASE, ferry_light=((1.0, 0.9, 0.7), 10.0)),
+        backdrop={"texture": "snow_02", "tile": 9000.0, "tint": (0.9, 0.93, 1.0)}),
+})
+
+
 # Build order. In game the number keys follow AFpvDronePawn::MapCycle:
-# 1 Alpine, 2 Canyon, 3 Bando, 4 FreeFly, 5 Coast, 6 Autumn, 7 Snow, 8 City, 9 LosAngeles.
-ORDER = ["Alpine", "Canyon", "Bando", "Coast", "Autumn", "Snow", "City", "LosAngeles"]
+# 1 Alpine, 2 Canyon, 3 Bando, 4 FreeFly, 5 Coast, 6 Autumn, 7 Snow, 8 City, 9 LosAngeles, 0 NewYork,
+# then Jakarta, Singapore, Tokyo, Seattle with M / N / D-pad.
+ORDER = ["Alpine", "Canyon", "Bando", "Coast", "Autumn", "Snow", "City", "LosAngeles",
+         "NewYork", "Jakarta", "Singapore", "Tokyo", "Seattle"]
 
 GATE_COLORS = [(0.0, 0.85, 1.0), (1.0, 0.1, 0.8), (1.0, 0.45, 0.0), (0.2, 1.0, 0.2)]

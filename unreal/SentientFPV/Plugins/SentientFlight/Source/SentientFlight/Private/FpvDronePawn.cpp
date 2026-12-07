@@ -39,7 +39,12 @@ AFpvDronePawn::AFpvDronePawn()
 		TEXT("/Game/Maps/Autumn"),
 		TEXT("/Game/Maps/Snow"),
 		TEXT("/Game/Maps/City"),
-		TEXT("/Game/Maps/LosAngeles")
+		TEXT("/Game/Maps/LosAngeles"),
+		TEXT("/Game/Maps/NewYork"),
+		TEXT("/Game/Maps/Jakarta"),
+		TEXT("/Game/Maps/Singapore"),
+		TEXT("/Game/Maps/Tokyo"),
+		TEXT("/Game/Maps/Seattle")
 	};
 	AutoPossessPlayer = EAutoReceiveInput::Player0;
 
@@ -211,7 +216,7 @@ void AFpvDronePawn::PollInput()
 
 void AFpvDronePawn::PollMapInput()
 {
-	// Gamepad D-pad/Y and keyboard M/Tab/N feed the same +1/-1 request; 1-9 jump straight to a map.
+	// Gamepad D-pad/Y and keyboard M/Tab/N feed the same +1/-1 request; 1-9 jump straight to a map, 0 to the tenth.
 	int32 Request = InputManager ? InputManager->ConsumeMapCycleRequest() : 0;
 	APlayerController* PC = Cast<APlayerController>(GetController());
 	if (PC)
@@ -236,6 +241,12 @@ void AFpvDronePawn::PollMapInput()
 				OpenMapByIndex(i);
 				return;
 			}
+		}
+		// 0 = the first map after the nine number keys (NewYork); the rest are reached with M/N/D-pad
+		if (MapCycle.Num() > NumKeys && PC->WasInputKeyJustPressed(EKeys::Zero))
+		{
+			OpenMapByIndex(NumKeys);
+			return;
 		}
 	}
 	if (Request != 0)
@@ -304,8 +315,8 @@ FString AFpvDronePawn::GetMapLabel() const
 	const FString Name = Index != INDEX_NONE
 		? FPackageName::GetShortName(MapCycle[Index])
 		: UGameplayStatics::GetCurrentLevelName(this, true);
-	return FString::Printf(TEXT("MAP %d/%d %s   [1-%d / M next / N prev]   P / Esc: setup"),
-		Index + 1, MapCycle.Num(), *Name, FMath::Min(MapCycle.Num(), 9));
+	return FString::Printf(TEXT("MAP %d/%d %s   [1-%d%s / M next / N prev]   P / Esc: setup"),
+		Index + 1, MapCycle.Num(), *Name, FMath::Min(MapCycle.Num(), 9), MapCycle.Num() > 9 ? TEXT(",0") : TEXT(""));
 }
 
 void AFpvDronePawn::SetupPlayerInputComponent(UInputComponent* PlayerInputComponent)

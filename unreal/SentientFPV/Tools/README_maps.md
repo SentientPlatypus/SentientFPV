@@ -13,6 +13,11 @@ Seven hand-designed FreeFly maps plus real-city maps from open data, built insid
 | 7 | **Snow** (`/Game/Maps/Snow`) | Alpine ridge at sunset, 3.2 km, 900 m of vertical | Spawn on the ridge, six couloirs down the north face, sparse pines, an abandoned chairlift (11 towers, one collapsed, swinging chairs), a frozen lake, 17 gates |
 | 8 | **City** (`/Game/Maps/City`) | Downtown at night, 1.3 km, lit windows, neon, aviation lights | 11 x 11 blocks with alleys, rooftops, water tanks and antennas; twin towers with skybridges and a tunnel through one; an open 4-deck parking structure; a skeleton building with an atrium dive; a tower crane; 12 gates |
 | 9 | **LosAngeles** (`/Game/Maps/LosAngeles`) | Real Los Angeles from USGS elevation + OpenStreetMap, late-afternoon smoggy sun, 14 km (28 km of LA at 1:2, heights x0.6) | Santa Monica / Venice beach and pier (wheel + coaster), Downtown towers at their OSM heights with crowns / helipads, elevated freeways and interchanges with lights, the concrete LA River and Ballona Creek channels, Griffith-style observatory on its ridge, a hillside letter sign reading SENTIENT, palm boulevards, power-line towers, parking structures, billboards; ~24 gates (tower gaps, a tower dive, freeway underpasses, the river channel, under the pier, the sign slot, the observatory) |
+| 0 | **NewYork** (`/Game/Maps/NewYork`) | Real Lower / Midtown Manhattan + Brooklyn waterfront from USGS 3DEP + OpenStreetMap, blue hour, 10 km at 1:1 | Battery spawn facing a generic harbour statue on its island, the two big East River suspension bridges (fly under the spans and through the towers), Wall St / Broadway canyons, an elevated park on old rail viaduct, rooftop water tanks, piers, aviation-lit towers; ~22 gates |
+| - | **Jakarta** (`/Game/Maps/Jakarta`) | Real central Jakarta from Copernicus GLO-30 + OpenStreetMap, hazy late-afternoon sun, 9 km | A 115 m obelisk with a gold flame on the big square (dive gate), the Thamrin / Sudirman tower corridor and SCBD, the roundabout fountain, toll-road flyovers on pillars, dense clay / tin kampung roofscape, canals, palms; ~20 gates |
+| - | **Singapore** (`/Game/Maps/Singapore`) | Real Marina Bay / CBD from Copernicus GLO-30 + OpenStreetMap, blue hour, 8 km | Three-tower hotel with a sky deck and pool, glowing steel "supertree" grove, a giant observation wheel, glass domes, the reservoir bay, river bridges, CBD towers; ~19 gates |
+| - | **Tokyo** (`/Game/Maps/Tokyo`) | Real central Tokyo (Shinjuku to the river towers) from Copernicus GLO-30 + OpenStreetMap, night, 12 km | A red / white 333 m lattice tower, a 634 m broadcast tower, stacked elevated expressways, the scramble crossing, Shinjuku / Shibuya towers, generic neon signs (no real brands), the palace moat, the bay; Fuji-shaped backdrop on the horizon; ~20 gates |
+| - | **Seattle** (`/Game/Maps/Seattle`) | Real Seattle from USGS 3DEP + OpenStreetMap, overcast, 10 km | A 184 m needle tower with a saucer (between the legs, under the saucer), downtown towers, the Elliott Bay waterfront with piers and two ferries, Lake Union, the elevated I-5, evergreen hills; Rainier-shaped backdrop to the SE; ~20 gates |
 
 The game starts in **Alpine** (`GameDefaultMap` / `EditorStartupMap` in `Config/DefaultEngine.ini`).
 
@@ -23,6 +28,7 @@ The game starts in **Alpine** (`GameDefaultMap` / `EditorStartupMap` in `Config/
 | `1` `2` `3` `4` | Alpine / Canyon / Bando / FreeFly |
 | `5` `6` `7` `8` | Coast / Autumn / Snow / City |
 | `9` | LosAngeles |
+| `0` | NewYork (then `M` for Jakarta, Singapore, Tokyo, Seattle) |
 | `M` or `Tab` | next map |
 | `N` | previous map |
 | Gamepad D-pad Right or `Y` | next map |
@@ -173,3 +179,30 @@ converts buildings from a Geofabrik / BBBike extract instead (both sources are m
 
 Attribution (see `Tools/data/CREDITS_realcity.md`): map data (c) OpenStreetMap contributors, ODbL 1.0;
 elevation USGS 3DEP (public domain); textures and plants Poly Haven (CC0).
+
+## OSM city maps (NewYork, Jakarta, Singapore, Tokyo, Seattle)
+
+Same Unreal path as LosAngeles (`"realcity": true` layouts through `fpvmaps/realcity.py`), produced by a separate
+generator written before `realcity.py` landed and tuned for dense cores at 1:1 scale:
+
+- `Tools/mapgen/osmcity_fetch.py`: Overpass download (tiled; relations refetched whole) + DEM sampling (USGS 3DEP
+  1/3" for NewYork / Seattle, Copernicus GLO-30 elsewhere) into `$FPV_CITY_RAW` (default `/workspace/fpv-cities-data`).
+- `Tools/mapgen/osmcity.py`: generic city builder (terrain with coastline sea, rivers / canals / lakes at their real
+  levels, OSM buildings at `height` / `building:levels` or zone estimates, small low buildings merged into blocks,
+  gable roofs, elevated roads / rail on piers with ramps, piers, trees, gate validation against the geometry).
+- `Tools/mapgen/osmcities.py`: per-city landmarks (all generic procedural silhouettes, no logos or signage), gates,
+  spawn, distant mountain backdrops (`<city>_bd_<name>.r16`, built by `fpvmaps/osmextras.py`).
+- `fpvmaps/maps_config.py`: `OSM_CITY_KIT` maps the generator's material ids to `texture@id` kit materials; per-city
+  lighting (NewYork / Singapore blue hour, Jakarta hazy late sun, Tokyo night, Seattle overcast).
+
+Regenerate on the box (`pip install numpy scipy shapely pillow rasterio`):
+
+```bash
+cd /workspace/SentientFPV/unreal/SentientFPV/Tools/mapgen
+python3 osmcity_fetch.py newyork jakarta singapore tokyo seattle
+python3 osmcities_main.py --only NewYork,Jakarta,Singapore,Tokyo,Seattle --preview /workspace/fpv-maps-preview
+```
+
+Attribution (see `Tools/data/CREDITS_realcity.md`): map data (c) OpenStreetMap contributors, ODbL 1.0; elevation
+USGS 3DEP (public domain) and Copernicus GLO-30 (c) DLR e.V. / Airbus, provided under COPERNICUS by the EU and ESA;
+textures Poly Haven (CC0).

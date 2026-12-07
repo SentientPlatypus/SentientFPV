@@ -48,6 +48,8 @@ def _needs(names):
         textures.update(k.split("@", 1)[0] for k in cfg.get("kit", {}))   # "set@variant" = same set, other tint
         if layout.get("palms"):
             textures.update((cfg.get("palm", {}).get("bark", "palm_tree_bark"), cfg.get("palm", {}).get("leaf", "leafy_grass")))
+        if layout.get("backdrops"):
+            textures.add(cfg.get("backdrop", {}).get("texture", "snow_02"))
         if cfg.get("moss_texture"):
             textures.add(cfg["moss_texture"])
         textures.update(a[7] for a in layout.get("arches", []))

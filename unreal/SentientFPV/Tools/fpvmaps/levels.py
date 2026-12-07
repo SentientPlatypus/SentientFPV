@@ -473,6 +473,12 @@ def build_spawn(layout):
 
 # ----------------------------------------------------------------------------- one map
 
+def _backdrops(ctx, name, cfg, layout):
+    if layout.get("backdrops"):
+        from . import osmextras   # distant mountains for the OSM city maps (Tokyo, Seattle)
+        osmextras.build_backdrops(ctx, name, cfg, layout)
+
+
 def build_map(ctx, name, cfg):
     with open(os.path.join(ctx.data_dir, cfg["data"])) as f:
         layout = json.load(f)
@@ -493,6 +499,7 @@ def build_map(ctx, name, cfg):
              ("scatter", lambda: build_scatter(ctx, name, layout)),
              ("structures", lambda: (realcity.build_structures if realcity else build_structures)(ctx, name, cfg, layout)),
              ("arches", lambda: build_arches(ctx, name, cfg, layout)),
+             ("backdrops", lambda: _backdrops(ctx, name, cfg, layout)),
              ("gates", lambda: build_gates(ctx, name, layout)),
              ("spawn", lambda: build_spawn(layout))]
     for step, fn in steps:
