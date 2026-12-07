@@ -80,3 +80,15 @@ fn hovers_around_thirty_percent_throttle() {
     hold(&mut q, [0.35, 0.0, 0.0, 0.0], 1.0);
     assert!(q.state.velocity.z > 0.0, "35% should climb, vz={}", q.state.velocity.z);
 }
+
+#[test]
+fn throttle_punch_does_not_yaw() {
+    let mut q = spun_up();
+    let mut max_wz: f32 = 0.0;
+    for i in 0..1500 {
+        let thr = if (i / 250) % 2 == 0 { 1.0 } else { 0.05 };
+        q.step(0.002, [thr, 0.0, 0.0, 0.0], true);
+        max_wz = max_wz.max(q.state.angular_velocity.z.abs().to_degrees());
+    }
+    assert!(max_wz < 15.0, "throttle punches yawed the quad at {max_wz} deg/s");
+}

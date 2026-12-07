@@ -202,6 +202,17 @@ pub fn radial_deadzone(x: f32, y: f32, dz: f32) -> (f32, f32) {
     ((x * scale).clamp(-1.0, 1.0), (y * scale).clamp(-1.0, 1.0))
 }
 
+/// Axial deadzone on one axis: zero inside `dz`, rescaled to reach 1 at full deflection.
+pub fn axial_deadzone(v: f32, dz: f32) -> f32 {
+    let dz = dz.clamp(0.0, 0.95);
+    let a = v.abs();
+    if a <= dz {
+        0.0
+    } else {
+        (v.signum() * (a - dz) / (1.0 - dz)).clamp(-1.0, 1.0)
+    }
+}
+
 /// Gamepad mapping. Defaults: Mode 2 (left stick Y = throttle, X = yaw; right stick = pitch/roll),
 /// throttle across the full stick range. No expo here: Betaflight rates shape the response.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -214,6 +225,9 @@ pub struct GamepadProfile {
     pub stick_mode: u8,
     pub deadzone: f32,
     pub trigger_deadzone: f32,
+    /// Extra axial deadzone on the axis that shares the throttle stick (yaw in Mode 2, roll in
+    /// Mode 1). Thumbs drift sideways while pushing throttle, which otherwise leaks into yaw.
+    pub throttle_stick_cross_deadzone: f32,
     pub invert_throttle: bool,
     pub invert_roll: bool,
     pub invert_pitch: bool,
@@ -228,6 +242,7 @@ impl Default for GamepadProfile {
             stick_mode: 2,
             deadzone: 0.05,
             trigger_deadzone: 0.02,
+            throttle_stick_cross_deadzone: 0.18,
             invert_throttle: false,
             invert_roll: false,
             invert_pitch: false,
@@ -250,11 +265,19 @@ impl GamepadProfile {
         let (lx, ly) = radial_deadzone(raw.left_x, raw.left_y, self.deadzone);
         let (rx, ry) = radial_deadzone(raw.right_x, raw.right_y, self.deadzone);
 
-        let (yaw, pitch, roll, thr_axis) = if self.stick_mode == 1 {
+        let (mut yaw, pitch, mut roll, thr_axis) = if self.stick_mode == 1 {
             (lx, ly, rx, ry)
         } else {
             (lx, ry, rx, ly)
         };
+        if self.throttle_mode == ThrottleMode::Stick {
+            let dz = self.throttle_stick_cross_deadzone;
+            if self.stick_mode == 1 {
+                roll = axial_deadzone(roll, dz);
+            } else {
+                yaw = axial_deadzone(yaw, dz);
+            }
+        }
 
         let throttle = match self.throttle_mode {
             ThrottleMode::Stick => {
@@ -741,6 +764,19 @@ mod tests {
         assert_eq!(classify_device("Some HID Joystick", false), (DeviceKind::Radio, "Default"));
         // A radio is never taken for a gamepad even if the OS says so.
         assert_eq!(classify_device("FrSky Simulator", true).0, DeviceKind::Radio);
+    }
+
+    #[test]
+    fn test_throttle_stick_does_not_leak_into_yaw() {
+        let p = GamepadProfile::default();
+        // Full throttle with a typical 12% sideways thumb drift: no yaw.
+        let raw = GamepadRaw { left_x: 0.12, left_y: 1.0, ..Default::default() };
+        let s = p.map_sticks(&raw);
+        assert!(s[0] > 0.95);
+        assert_eq!(s[3], 0.0);
+        // Deliberate yaw still reaches full deflection.
+        let raw = GamepadRaw { left_x: 1.0, left_y: 0.0, ..Default::default() };
+        assert!((p.map_sticks(&raw)[3] - 1.0).abs() < 1e-5);
     }
 
     #[test]

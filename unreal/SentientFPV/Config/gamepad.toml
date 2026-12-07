@@ -19,6 +19,10 @@ stick_mode = 2
 deadzone = 0.05
 trigger_deadzone = 0.02
 
+# Extra deadzone on yaw (the axis sharing the throttle stick) so sideways thumb drift while
+# moving throttle doesn't yaw the quad. Lower it if yaw feels numb around centre.
+throttle_stick_cross_deadzone = 0.18
+
 invert_throttle = false
 invert_roll = false
 invert_pitch = false
