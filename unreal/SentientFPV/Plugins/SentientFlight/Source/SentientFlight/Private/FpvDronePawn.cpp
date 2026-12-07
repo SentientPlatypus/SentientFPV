@@ -28,7 +28,7 @@ void AFpvDronePawn::BeginPlay()
 {
 	Super::BeginPlay();
 
-	// Start like a real quad: sitting level on the ground below the spawn point, facing spawn yaw.
+	// Start level, SpawnHeight above the ground below the spawn point, facing spawn yaw.
 	SpawnRotation = FRotator(0.0f, GetActorRotation().Yaw, 0.0f);
 	SpawnLocation = GetActorLocation();
 	if (UWorld* World = GetWorld())
@@ -39,12 +39,13 @@ void AFpvDronePawn::BeginPlay()
 		const FVector End = SpawnLocation - FVector(0.0f, 0.0f, 100000.0f);
 		if (World->LineTraceSingleByChannel(GroundHit, Start, End, ECC_WorldStatic, Params))
 		{
-			SpawnLocation = GroundHit.ImpactPoint + FVector(0.0f, 0.0f, CollisionRadius + 1.0f);
+			GroundZ = GroundHit.ImpactPoint.Z;
 		}
 		else
 		{
-			UE_LOG(LogTemp, Warning, TEXT("FPV: no ground found below spawn; starting in the air"));
+			UE_LOG(LogTemp, Warning, TEXT("FPV: no ground found below spawn; using Z=%.0f as the floor"), GroundZ);
 		}
+		SpawnLocation.Z = GroundZ + SpawnHeight;
 	}
 	SetActorLocationAndRotation(SpawnLocation, SpawnRotation);
 
@@ -186,17 +187,28 @@ void AFpvDronePawn::ApplySimulationToActor(const FpvState& State)
 	// A sweep that starts touching a surface reports a hit even when moving away from it; let those through.
 	const bool bLeavingContact = bHit && Hit.bStartPenetrating && Hit.PenetrationDepth < 1.0f
 		&& FVector::DotProduct(To - From, Hit.Normal) > 0.0f;
-	bInContact = bHit && Hit.bBlockingHit && !bLeavingContact;
+	const bool bSweepContact = bHit && Hit.bBlockingHit && !bLeavingContact;
+
+	// Hard floor: never let the quad go below the ground, even if the sweep misses it.
+	const float MinZ = GroundZ + CollisionRadius;
+	const bool bFloorContact = !bSweepContact && To.Z < MinZ;
+
+	bInContact = bSweepContact || bFloorContact;
 
 	if (bInContact)
 	{
-		const FVector N = (Hit.bStartPenetrating ? Hit.Normal : Hit.ImpactNormal).GetSafeNormal();
+		FVector N = FVector::UpVector;
+		FVector Resolved(To.X, To.Y, MinZ + 0.5f);
+		if (bSweepContact)
+		{
+			N = (Hit.bStartPenetrating ? Hit.Normal : Hit.ImpactNormal).GetSafeNormal();
+			// Stop at the contact, nudged out so the next sweep doesn't start inside.
+			Resolved = Hit.bStartPenetrating
+				? From + N * (FMath::Max(Hit.PenetrationDepth, 0.0f) + 0.5f)
+				: Hit.Location + N * 0.5f;
+			Resolved.Z = FMath::Max(Resolved.Z, MinZ + 0.5f);
+		}
 		const float Vn = FVector::DotProduct(Velocity, N); // < 0: moving into the surface
-
-		// Stop at the contact, nudged out so the next sweep doesn't start inside.
-		const FVector Resolved = Hit.bStartPenetrating
-			? From + N * (FMath::Max(Hit.PenetrationDepth, 0.0f) + 0.5f)
-			: Hit.Location + N * 0.5f;
 
 		if (Vn < 0.0f)
 		{

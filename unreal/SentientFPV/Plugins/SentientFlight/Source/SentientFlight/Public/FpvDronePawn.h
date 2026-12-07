@@ -52,7 +52,7 @@ public:
 	float GetThrottlePercent() const { return ThrottleInput * 100.0f; }
 
 	/** Height of the quad above its spawn ground, in meters. */
-	float GetAltitudeMeters() const { return (GetActorLocation().Z - SpawnLocation.Z) / 100.0f; }
+	float GetAltitudeMeters() const { return (GetActorLocation().Z - CollisionRadius - GroundZ) / 100.0f; }
 
 	/** True while the collision sweep is resting/sliding on a surface. */
 	bool IsInContact() const { return bInContact; }
@@ -92,6 +92,10 @@ protected:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "FPV Physics")
 	float CollisionFriction = 0.85f;
 
+	/** Start height above the ground (cm). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "FPV Physics")
+	float SpawnHeight = 500.0f;
+
 	/** Sphere radius (cm) used to sweep the quad against the world. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "FPV Physics")
 	float CollisionRadius = 12.0f;
@@ -130,6 +134,7 @@ private:
 	
 	FVector CurrentVelocity;
 	bool bInContact = false;
+	float GroundZ = 0.0f;
 	float MotorOutputs[4] = {0.0f, 0.0f, 0.0f, 0.0f};
 	
 };
