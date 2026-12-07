@@ -1,5 +1,5 @@
-use fpv_core::{Quad, QuadConfig, PidConfig, State};
-use fpv_rates::RateConfig;
+use fpv_core::{Profile, Quad, QuadConfig, QuadPreset, QuadSetup, PidConfig, State};
+use fpv_rates::{AxisRates, RateConfig, RateType, ThrottleConfig, ThrottleLimitType};
 use fpv_input::{GamepadProfile, InputManager, InputProfile, InputState};
 use nalgebra::{UnitQuaternion, Vector3};
 use std::ffi::{CStr, CString};
@@ -634,6 +634,366 @@ pub extern "C" fn fpv_input_get_state(
     true
 }
 
+// ---- Rates / quad setup (in-game config menu) -------------------------------------------
+
+/// One axis in Betaflight CLI units: rc_rate = `roll_rc_rate` (1..255), srate = `roll_srate`
+/// (0..255), expo = `roll_expo` (0..100), rate_limit = `roll_rate_limit` (200..1998).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FpvAxisRates {
+    pub rc_rate: f32,
+    pub srate: f32,
+    pub expo: f32,
+    pub rate_limit: f32,
+}
+
+/// A Betaflight rate profile. rates_type: 0 BETAFLIGHT, 1 RACEFLIGHT, 2 KISS, 3 ACTUAL, 4 QUICK.
+/// thr_mid / thr_expo are 0..1 (Configurator values). throttle_limit_type: 0 OFF, 1 SCALE, 2 CLIP.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FpvRates {
+    pub rates_type: u32,
+    pub roll: FpvAxisRates,
+    pub pitch: FpvAxisRates,
+    pub yaw: FpvAxisRates,
+    pub thr_mid: f32,
+    pub thr_expo: f32,
+    pub throttle_limit_type: u32,
+    pub throttle_limit_percent: f32,
+    pub quick_rates_rc_expo: bool,
+}
+
+/// Airframe: preset 0 = 5" freestyle 6S, 1 = 5" freestyle + GoPro, 2 = 5" race, 3 = 3" cinewhoop.
+/// auw_g = all-up weight incl. battery; motor_thrust_g = max static thrust of one motor.
+/// camera_tilt_deg / fov_deg are used by the host only.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FpvQuadSetup {
+    pub preset: u32,
+    pub auw_g: f32,
+    pub motor_thrust_g: f32,
+    pub camera_tilt_deg: f32,
+    pub fov_deg: f32,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FpvProfile {
+    pub quad: FpvQuadSetup,
+    pub rates: FpvRates,
+}
+
+/// Derived numbers shown in the QUAD tab.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FpvQuadStats {
+    pub thrust_to_weight: f32,
+    /// Motor command that hovers (0..1), ignoring inflow / prop wash.
+    pub hover_motor: f32,
+    pub mass_kg: f32,
+    pub max_thrust_n: f32,
+}
+
+impl From<AxisRates> for FpvAxisRates {
+    fn from(a: AxisRates) -> Self {
+        Self { rc_rate: a.rc_rate, srate: a.rate, expo: a.expo, rate_limit: a.rate_limit }
+    }
+}
+
+impl From<FpvAxisRates> for AxisRates {
+    fn from(a: FpvAxisRates) -> Self {
+        Self { rc_rate: a.rc_rate, rate: a.srate, expo: a.expo, rate_limit: a.rate_limit }
+    }
+}
+
+impl From<&RateConfig> for FpvRates {
+    fn from(r: &RateConfig) -> Self {
+        Self {
+            rates_type: r.rate_type.index(),
+            roll: r.roll.into(),
+            pitch: r.pitch.into(),
+            yaw: r.yaw.into(),
+            thr_mid: r.throttle.mid,
+            thr_expo: r.throttle.expo,
+            throttle_limit_type: r.throttle.limit_type as u32,
+            throttle_limit_percent: r.throttle.limit_percent,
+            quick_rates_rc_expo: r.quick_rates_rc_expo,
+        }
+    }
+}
+
+impl FpvRates {
+    fn to_config(&self, deadband: f32) -> RateConfig {
+        RateConfig {
+            rate_type: RateType::from_index(self.rates_type).unwrap_or(RateType::Betaflight),
+            roll: self.roll.into(),
+            pitch: self.pitch.into(),
+            yaw: self.yaw.into(),
+            throttle: ThrottleConfig {
+                mid: self.thr_mid.clamp(0.0, 1.0),
+                expo: self.thr_expo.clamp(0.0, 1.0),
+                deadband,
+                limit_type: ThrottleLimitType::from_index(self.throttle_limit_type),
+                limit_percent: self.throttle_limit_percent.clamp(25.0, 100.0),
+            },
+            quick_rates_rc_expo: self.quick_rates_rc_expo,
+        }
+    }
+}
+
+impl From<QuadSetup> for FpvQuadSetup {
+    fn from(q: QuadSetup) -> Self {
+        Self {
+            preset: q.preset.index(),
+            auw_g: q.auw_g,
+            motor_thrust_g: q.motor_thrust_g,
+            camera_tilt_deg: q.camera_tilt_deg,
+            fov_deg: q.fov_deg,
+        }
+    }
+}
+
+impl From<FpvQuadSetup> for QuadSetup {
+    fn from(q: FpvQuadSetup) -> Self {
+        Self {
+            preset: QuadPreset::from_index(q.preset).unwrap_or_default(),
+            auw_g: q.auw_g,
+            motor_thrust_g: q.motor_thrust_g,
+            camera_tilt_deg: q.camera_tilt_deg,
+            fov_deg: q.fov_deg,
+        }
+    }
+}
+
+impl From<&Profile> for FpvProfile {
+    fn from(p: &Profile) -> Self {
+        Self { quad: p.quad.into(), rates: (&p.rates).into() }
+    }
+}
+
+impl FpvProfile {
+    fn to_profile(&self) -> Profile {
+        Profile { quad: self.quad.into(), rates: self.rates.to_config(0.0) }
+    }
+}
+
+unsafe fn c_str<'a>(p: *const c_char) -> Option<&'a str> {
+    if p.is_null() {
+        return None;
+    }
+    CStr::from_ptr(p).to_str().ok()
+}
+
+fn to_c_string(s: String) -> *mut c_char {
+    match CString::new(s) {
+        Ok(c) => c.into_raw(),
+        Err(_) => ptr::null_mut(),
+    }
+}
+
+/// Default rate profile (Betaflight type, RC Rate 1.00, Super Rate 0.70, Expo 0).
+#[no_mangle]
+pub extern "C" fn fpv_rates_default(out_rates: *mut FpvRates) -> bool {
+    if out_rates.is_null() {
+        return false;
+    }
+    unsafe { *out_rates = (&RateConfig::default()).into() };
+    true
+}
+
+/// Configurator defaults for one rates type (all ~670 deg/s at full stick).
+#[no_mangle]
+pub extern "C" fn fpv_rates_type_default_axis(rates_type: u32, out_axis: *mut FpvAxisRates) -> bool {
+    let Some(t) = RateType::from_index(rates_type) else { return false };
+    if out_axis.is_null() {
+        return false;
+    }
+    unsafe { *out_axis = t.default_axis().into() };
+    true
+}
+
+/// Setpoint in deg/s for axis 0 = roll, 1 = pitch, 2 = yaw at stick -1..1.
+#[no_mangle]
+pub extern "C" fn fpv_rates_eval(rates: *const FpvRates, axis: u32, stick: f32) -> f32 {
+    if rates.is_null() {
+        return 0.0;
+    }
+    let cfg = unsafe { &*rates }.to_config(0.0);
+    cfg.apply_axis_index(axis.min(2) as usize, stick)
+}
+
+/// Configurator "Max Vel [deg/s]" for an axis.
+#[no_mangle]
+pub extern "C" fn fpv_rates_max(rates: *const FpvRates, axis: u32) -> f32 {
+    fpv_rates_eval(rates, axis, 1.0)
+}
+
+/// Throttle stick 0..1 -> throttle 0..1 (thr_mid / thr_expo curve + throttle limit).
+#[no_mangle]
+pub extern "C" fn fpv_rates_eval_throttle(rates: *const FpvRates, stick: f32) -> f32 {
+    if rates.is_null() {
+        return stick;
+    }
+    unsafe { &*rates }.to_config(0.0).apply_throttle(stick)
+}
+
+/// Apply the rate settings in a Betaflight CLI `diff` / `dump` (or pasted `set` lines) to
+/// `inout_rates`. Returns the number of settings applied (0 = nothing recognised).
+#[no_mangle]
+pub extern "C" fn fpv_rates_import_betaflight_cli(text: *const c_char, inout_rates: *mut FpvRates) -> u32 {
+    if inout_rates.is_null() {
+        return 0;
+    }
+    let Some(text) = (unsafe { c_str(text) }) else { return 0 };
+    let mut cfg = unsafe { &*inout_rates }.to_config(0.0);
+    let n = cfg.apply_betaflight_cli(text);
+    unsafe { *inout_rates = (&cfg).into() };
+    n as u32
+}
+
+/// The rates as Betaflight CLI `set` lines. Caller must `fpv_free_string`.
+#[no_mangle]
+pub extern "C" fn fpv_rates_to_betaflight_cli(rates: *const FpvRates) -> *mut c_char {
+    if rates.is_null() {
+        return ptr::null_mut();
+    }
+    to_c_string(unsafe { &*rates }.to_config(0.0).to_betaflight_cli())
+}
+
+/// Replace the quad's rate profile (takes effect on the next step; motors/PID state kept).
+#[no_mangle]
+pub extern "C" fn fpv_quad_set_rates(handle: *mut FpvQuadHandle, rates: *const FpvRates) -> bool {
+    if handle.is_null() || rates.is_null() {
+        return false;
+    }
+    let quad = unsafe { &mut *(handle as *mut Quad) };
+    let deadband = quad.rate_config.throttle.deadband;
+    quad.set_rate_config(unsafe { &*rates }.to_config(deadband));
+    true
+}
+
+#[no_mangle]
+pub extern "C" fn fpv_quad_get_rates(handle: *const FpvQuadHandle, out_rates: *mut FpvRates) -> bool {
+    if handle.is_null() || out_rates.is_null() {
+        return false;
+    }
+    let quad = unsafe { &*(handle as *const Quad) };
+    unsafe { *out_rates = (&quad.rate_config).into() };
+    true
+}
+
+/// Number of airframe presets.
+#[no_mangle]
+pub extern "C" fn fpv_quad_preset_count() -> u32 {
+    QuadPreset::ALL.len() as u32
+}
+
+/// Static, NUL-terminated preset name ("5\" Freestyle 6S", ...). Do not free.
+#[no_mangle]
+pub extern "C" fn fpv_quad_preset_name(preset: u32) -> *const c_char {
+    match QuadPreset::from_index(preset) {
+        Some(p) => p.display_name_c().as_ptr() as *const c_char,
+        None => ptr::null(),
+    }
+}
+
+/// Default weight / thrust / camera for a preset.
+#[no_mangle]
+pub extern "C" fn fpv_quad_setup_default(preset: u32, out_setup: *mut FpvQuadSetup) -> bool {
+    let Some(p) = QuadPreset::from_index(preset) else { return false };
+    if out_setup.is_null() {
+        return false;
+    }
+    unsafe { *out_setup = QuadSetup::for_preset(p).into() };
+    true
+}
+
+#[no_mangle]
+pub extern "C" fn fpv_quad_setup_stats(setup: *const FpvQuadSetup, out_stats: *mut FpvQuadStats) -> bool {
+    if setup.is_null() || out_stats.is_null() {
+        return false;
+    }
+    let s: QuadSetup = unsafe { *setup }.into();
+    let c = s.to_config();
+    unsafe {
+        *out_stats = FpvQuadStats {
+            thrust_to_weight: c.thrust_to_weight,
+            hover_motor: s.hover_motor_command(),
+            mass_kg: c.mass,
+            max_thrust_n: c.mass * 9.81 * c.thrust_to_weight,
+        };
+    }
+    true
+}
+
+/// Swap the airframe (weight, thrust, preset aero/geometry; inertia scales with weight, PID
+/// gains are rescaled to keep the reference rate response). Position/attitude/motors kept.
+#[no_mangle]
+pub extern "C" fn fpv_quad_set_config(handle: *mut FpvQuadHandle, setup: *const FpvQuadSetup) -> bool {
+    if handle.is_null() || setup.is_null() {
+        return false;
+    }
+    let quad = unsafe { &mut *(handle as *mut Quad) };
+    quad.apply_setup(&unsafe { *setup }.into());
+    true
+}
+
+/// Current physics mass (kg) and thrust-to-weight, for checking a set_config round trip.
+#[no_mangle]
+pub extern "C" fn fpv_quad_get_mass_twr(handle: *const FpvQuadHandle, out_mass_kg: *mut f32, out_twr: *mut f32) -> bool {
+    if handle.is_null() || out_mass_kg.is_null() || out_twr.is_null() {
+        return false;
+    }
+    let quad = unsafe { &*(handle as *const Quad) };
+    unsafe {
+        *out_mass_kg = quad.config.mass;
+        *out_twr = quad.config.thrust_to_weight;
+    }
+    true
+}
+
+#[no_mangle]
+pub extern "C" fn fpv_profile_default(out_profile: *mut FpvProfile) -> bool {
+    if out_profile.is_null() {
+        return false;
+    }
+    unsafe { *out_profile = (&Profile::default()).into() };
+    true
+}
+
+/// Parse quad_profile.toml. Missing keys take defaults. On a parse error `out_profile` is
+/// left untouched and false is returned.
+#[no_mangle]
+pub extern "C" fn fpv_profile_from_toml(toml_text: *const c_char, out_profile: *mut FpvProfile) -> bool {
+    if out_profile.is_null() {
+        return false;
+    }
+    let Some(text) = (unsafe { c_str(toml_text) }) else { return false };
+    match Profile::from_toml(text) {
+        Ok(p) => {
+            unsafe { *out_profile = (&p).into() };
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+/// Serialize a profile as TOML. Caller must `fpv_free_string`.
+#[no_mangle]
+pub extern "C" fn fpv_profile_to_toml(profile: *const FpvProfile) -> *mut c_char {
+    if profile.is_null() {
+        return ptr::null_mut();
+    }
+    let p = unsafe { &*profile }.to_profile();
+    match p.to_toml() {
+        Ok(s) => to_c_string(format!(
+            "# SentientFPV quad profile (written by the in-game menu: Esc / P / gamepad D-pad Up).\n\
+             # Rates are Betaflight CLI units; see the RATES tab.\n{s}"
+        )),
+        Err(_) => ptr::null_mut(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -983,5 +1343,106 @@ deadband = 0.02
             fpv_free_string(listed);
         }
         fpv_input_destroy(handle);
+    }
+    #[test]
+    fn test_ffi_rates_round_trip_and_eval() {
+        let preset = CString::new("freestyle_5inch").unwrap();
+        let handle = fpv_quad_create_preset(preset.as_ptr());
+        assert!(!handle.is_null());
+
+        let mut rates: FpvRates = unsafe { std::mem::zeroed() };
+        assert!(fpv_rates_default(&mut rates));
+        assert!((fpv_rates_max(&rates, 0) - 666.667).abs() < 0.1);
+
+        rates.rates_type = 3; // ACTUAL
+        assert!(fpv_rates_type_default_axis(3, &mut rates.roll));
+        rates.pitch = rates.roll;
+        rates.yaw = FpvAxisRates { rc_rate: 10.0, srate: 50.0, expo: 20.0, rate_limit: 1998.0 };
+        rates.thr_mid = 0.4;
+        rates.thr_expo = 0.3;
+        rates.throttle_limit_type = 1;
+        rates.throttle_limit_percent = 90.0;
+        assert!((fpv_rates_max(&rates, 0) - 670.0).abs() < 0.01);
+        assert!((fpv_rates_max(&rates, 2) - 500.0).abs() < 0.01);
+        assert!((fpv_rates_eval_throttle(&rates, 1.0) - 0.9).abs() < 1e-4);
+
+        assert!(fpv_quad_set_rates(handle, &rates));
+        let mut back: FpvRates = unsafe { std::mem::zeroed() };
+        assert!(fpv_quad_get_rates(handle, &mut back));
+        assert_eq!(rates, back);
+
+        // The sim uses them: full right roll converges near 670 deg/s.
+        let mut result: FpvStepResult = unsafe { std::mem::zeroed() };
+        let sticks = [0.4f32, 1.0, 0.0, 0.0];
+        for _ in 0..400 {
+            fpv_quad_step(handle, 0.002, sticks.as_ptr(), true, &mut result);
+        }
+        let roll_dps = result.state.angular_velocity.x.to_degrees();
+        assert!((roll_dps - 670.0).abs() < 40.0, "roll rate {roll_dps}");
+        fpv_quad_destroy(handle);
+    }
+
+    #[test]
+    fn test_ffi_set_config() {
+        let preset = CString::new("freestyle_5inch").unwrap();
+        let handle = fpv_quad_create_preset(preset.as_ptr());
+        let mut setup: FpvQuadSetup = unsafe { std::mem::zeroed() };
+        assert!(fpv_quad_setup_default(0, &mut setup));
+        assert_eq!(setup.auw_g, 560.0);
+        setup.auw_g = 600.0;
+        setup.motor_thrust_g = 1500.0;
+        assert!(fpv_quad_set_config(handle, &setup));
+        let (mut m, mut twr) = (0.0f32, 0.0f32);
+        assert!(fpv_quad_get_mass_twr(handle, &mut m, &mut twr));
+        assert!((m - 0.6).abs() < 1e-6);
+        assert!((twr - 10.0).abs() < 1e-4);
+
+        let mut stats: FpvQuadStats = unsafe { std::mem::zeroed() };
+        assert!(fpv_quad_setup_stats(&setup, &mut stats));
+        assert!((stats.thrust_to_weight - 10.0).abs() < 1e-4);
+        assert!(stats.hover_motor > 0.2 && stats.hover_motor < 0.35);
+
+        assert_eq!(fpv_quad_preset_count(), 4);
+        for i in 0..4 {
+            let name = unsafe { CStr::from_ptr(fpv_quad_preset_name(i)) }.to_str().unwrap();
+            assert!(!name.is_empty());
+        }
+        assert!(fpv_quad_preset_name(4).is_null());
+        assert!(!fpv_quad_setup_default(9, &mut setup));
+        fpv_quad_destroy(handle);
+    }
+
+    #[test]
+    fn test_ffi_profile_toml_and_cli() {
+        let mut p: FpvProfile = unsafe { std::mem::zeroed() };
+        assert!(fpv_profile_default(&mut p));
+        p.quad.auw_g = 615.0;
+        p.quad.camera_tilt_deg = 38.0;
+        p.rates.rates_type = 4;
+        p.rates.roll.rc_rate = 120.0;
+        let text = fpv_profile_to_toml(&p);
+        assert!(!text.is_null());
+        let mut back: FpvProfile = unsafe { std::mem::zeroed() };
+        assert!(fpv_profile_from_toml(text, &mut back));
+        fpv_free_string(text);
+        assert_eq!(p, back);
+
+        let bad = CString::new("quad = 3 = 4").unwrap();
+        let before = back;
+        assert!(!fpv_profile_from_toml(bad.as_ptr(), &mut back));
+        assert_eq!(before, back);
+
+        let cli = CString::new("rateprofile 0\nset rates_type = ACTUAL\nset roll_rc_rate = 12\nset roll_srate = 85\nset thr_mid = 30\n").unwrap();
+        let n = fpv_rates_import_betaflight_cli(cli.as_ptr(), &mut p.rates);
+        assert_eq!(n, 4);
+        assert_eq!(p.rates.rates_type, 3);
+        assert!((p.rates.thr_mid - 0.3).abs() < 1e-6);
+        assert!((fpv_rates_max(&p.rates, 0) - 850.0).abs() < 0.01);
+
+        let out = fpv_rates_to_betaflight_cli(&p.rates);
+        let out_str = unsafe { CStr::from_ptr(out) }.to_str().unwrap().to_string();
+        fpv_free_string(out);
+        assert!(out_str.contains("set rates_type = ACTUAL"));
+        assert!(out_str.contains("set roll_rc_rate = 12"));
     }
 }

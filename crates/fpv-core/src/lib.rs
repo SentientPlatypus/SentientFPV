@@ -99,6 +99,186 @@ impl QuadConfig {
     }
 }
 
+
+impl QuadConfig {
+    /// Light 5" race quad (~430 g on 6S): slimmer frame, higher-pitch props.
+    pub fn race_5inch() -> Self {
+        Self {
+            mass: 0.43,
+            inertia: [0.0016, 0.0016, 0.0031],
+            drag_area: [0.0055, 0.0085, 0.0110],
+            prop_pitch_speed: 56.0,
+            motor_time_constant: 0.018,
+            ..Self::freestyle_5inch()
+        }
+    }
+}
+
+/// Airframe presets selectable in the in-game QUAD menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum QuadPreset {
+    /// 5" freestyle on 6S, no action cam.
+    #[default]
+    Freestyle5inch6s = 0,
+    /// 5" freestyle on 6S carrying a full-size GoPro.
+    Freestyle5inchGopro = 1,
+    /// 5" race build.
+    Race5inch = 2,
+    /// 3" ducted cinewhoop on 4S.
+    Cinewhoop3inch = 3,
+}
+
+impl QuadPreset {
+    pub const ALL: [QuadPreset; 4] = [
+        QuadPreset::Freestyle5inch6s,
+        QuadPreset::Freestyle5inchGopro,
+        QuadPreset::Race5inch,
+        QuadPreset::Cinewhoop3inch,
+    ];
+
+    pub fn from_index(i: u32) -> Option<Self> {
+        Self::ALL.get(i as usize).copied()
+    }
+
+    pub fn index(self) -> u32 {
+        self as u32
+    }
+
+    /// NUL-terminated display name (for the FFI).
+    pub fn display_name_c(self) -> &'static str {
+        match self {
+            QuadPreset::Freestyle5inch6s => "5\" Freestyle 6S\0",
+            QuadPreset::Freestyle5inchGopro => "5\" Freestyle 6S + GoPro\0",
+            QuadPreset::Race5inch => "5\" Race 6S\0",
+            QuadPreset::Cinewhoop3inch => "3\" Cinewhoop 4S\0",
+        }
+    }
+
+    pub fn display_name(self) -> &'static str {
+        let s = self.display_name_c();
+        &s[..s.len() - 1]
+    }
+
+    /// Airframe geometry and aero (at the preset's own reference mass).
+    pub fn base_config(self) -> QuadConfig {
+        match self {
+            QuadPreset::Freestyle5inch6s | QuadPreset::Freestyle5inchGopro => QuadConfig::freestyle_5inch(),
+            QuadPreset::Race5inch => QuadConfig::race_5inch(),
+            QuadPreset::Cinewhoop3inch => QuadConfig::cinewhoop_3inch(),
+        }
+    }
+}
+
+/// What the pilot sets in the QUAD menu. Turned into a [`QuadConfig`] by [`QuadSetup::to_config`].
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct QuadSetup {
+    pub preset: QuadPreset,
+    /// All-up weight in grams, battery included.
+    pub auw_g: f32,
+    /// Max static thrust of ONE motor+prop in grams (from the motor's thrust table at full
+    /// battery). Total thrust is 4x this, so T/W = 4 * motor_thrust_g / auw_g.
+    pub motor_thrust_g: f32,
+    /// FPV camera uptilt in degrees (host side).
+    pub camera_tilt_deg: f32,
+    /// Camera field of view in degrees (host side, horizontal).
+    pub fov_deg: f32,
+}
+
+impl Default for QuadSetup {
+    fn default() -> Self {
+        Self::for_preset(QuadPreset::Freestyle5inch6s)
+    }
+}
+
+pub const AUW_MIN_G: f32 = 50.0;
+pub const AUW_MAX_G: f32 = 3000.0;
+pub const MOTOR_THRUST_MIN_G: f32 = 50.0;
+pub const MOTOR_THRUST_MAX_G: f32 = 5000.0;
+
+impl QuadSetup {
+    pub fn for_preset(preset: QuadPreset) -> Self {
+        // (AUW g, per-motor static thrust g, uptilt deg, FOV deg)
+        let (auw_g, motor_thrust_g, camera_tilt_deg, fov_deg) = match preset {
+            // ~370 g dry (frame, 2306 1750KV motors, stack, O3/Walksnail, 5.1" props) + 6S 1100 (~190 g).
+            QuadPreset::Freestyle5inch6s => (560.0, 1650.0, 30.0, 120.0),
+            // Same quad + GoPro Hero and mount (~130 g).
+            QuadPreset::Freestyle5inchGopro => (690.0, 1650.0, 30.0, 120.0),
+            // Race frame, analog cam, 6S 850.
+            QuadPreset::Race5inch => (430.0, 1750.0, 45.0, 120.0),
+            // 3" ducted on 1404-class motors + 4S 650.
+            QuadPreset::Cinewhoop3inch => (330.0, 480.0, 15.0, 120.0),
+        };
+        Self { preset, auw_g, motor_thrust_g, camera_tilt_deg, fov_deg }
+    }
+
+    pub fn mass_kg(&self) -> f32 {
+        self.auw_g.clamp(AUW_MIN_G, AUW_MAX_G) / 1000.0
+    }
+
+    pub fn thrust_to_weight(&self) -> f32 {
+        4.0 * self.motor_thrust_g.clamp(MOTOR_THRUST_MIN_G, MOTOR_THRUST_MAX_G) / (self.mass_kg() * 1000.0)
+    }
+
+    /// Physics config: the preset airframe with this mass and thrust. Inertia scales with mass
+    /// (same frame, mass distributed the same way), drag areas and geometry are unchanged.
+    pub fn to_config(&self) -> QuadConfig {
+        let mut c = self.preset.base_config();
+        let m = self.mass_kg();
+        let k = m / c.mass;
+        for i in c.inertia.iter_mut() {
+            *i *= k;
+        }
+        c.mass = m;
+        c.thrust_to_weight = self.thrust_to_weight();
+        c
+    }
+
+    /// Motor command (0..1, after idle) that hovers, ignoring inflow and prop wash.
+    pub fn hover_motor_command(&self) -> f32 {
+        let c = self.to_config();
+        let x = (1.0 / c.thrust_to_weight).sqrt();
+        ((x - c.throttle_idle) / (1.0 - c.throttle_idle)).clamp(0.0, 1.0)
+    }
+}
+
+/// Roll/pitch/yaw torque authority per unit inertia, per motor-command unit.
+fn control_authority(c: &QuadConfig) -> [f32; 3] {
+    let t_motor = c.mass * GRAVITY * c.thrust_to_weight / 4.0;
+    [
+        c.arm_length * t_motor / c.inertia[0],
+        c.arm_length * t_motor / c.inertia[1],
+        0.016 * t_motor / c.inertia[2],
+    ]
+}
+
+/// Gain multipliers that give `c` the same closed-loop rate response as the reference tune
+/// (PidConfig::default() on `QuadConfig::freestyle_5inch()`): like a quad that has been tuned.
+pub fn pid_scale_for(c: &QuadConfig) -> [f32; 3] {
+    let r = control_authority(&QuadConfig::freestyle_5inch());
+    let a = control_authority(c);
+    [r[0] / a[0], r[1] / a[1], r[2] / a[2]]
+}
+
+/// Everything the in-game menu edits; saved as quad_profile.toml.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct Profile {
+    pub quad: QuadSetup,
+    pub rates: RateConfig,
+}
+
+impl Profile {
+    pub fn from_toml(s: &str) -> Result<Self, toml::de::Error> {
+        toml::from_str(s)
+    }
+
+    pub fn to_toml(&self) -> Result<String, toml::ser::Error> {
+        toml::to_string_pretty(self)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PidConfig {
     pub roll: PidAxis,
@@ -137,6 +317,14 @@ impl Default for PidConfig {
     }
 }
 
+impl PidConfig {
+    /// Multiply P/I/D/FF per axis (roll, pitch, yaw). I-term limits stay in motor units.
+    pub fn scaled(&self, k: [f32; 3]) -> Self {
+        let s = |a: &PidAxis, k: f32| PidAxis { p: a.p * k, i: a.i * k, d: a.d * k, ff: a.ff * k, iterm_limit: a.iterm_limit };
+        Self { roll: s(&self.roll, k[0]), pitch: s(&self.pitch, k[1]), yaw: s(&self.yaw, k[2]) }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PidAxis {
     pub p: f32,
@@ -152,6 +340,8 @@ struct PidState {
     last_measurement: f32,
     last_setpoint: f32,
     d_filtered: f32,
+    /// Next update takes the setpoint as-is (no feedforward kick), e.g. after a rates change.
+    resync_setpoint: bool,
 }
 
 impl PidState {
@@ -161,6 +351,7 @@ impl PidState {
             last_measurement: 0.0,
             last_setpoint: 0.0,
             d_filtered: 0.0,
+            resync_setpoint: false,
         }
     }
     
@@ -173,6 +364,10 @@ impl PidState {
     
     fn update(&mut self, setpoint: f32, measurement: f32, dt: f32, config: &PidAxis) -> f32 {
         let error = setpoint - measurement;
+        if self.resync_setpoint {
+            self.last_setpoint = setpoint;
+            self.resync_setpoint = false;
+        }
 
         let (d_measurement, d_setpoint) = if dt > 0.0 {
             (
@@ -235,6 +430,9 @@ pub struct Quad {
     pid_roll: PidState,
     pid_pitch: PidState,
     pid_yaw: PidState,
+
+    /// Gains as tuned for the reference airframe; `apply_setup` rescales from these.
+    base_pid_config: PidConfig,
     
     pub dt_substep: f32,
 }
@@ -243,6 +441,7 @@ impl Quad {
     pub fn new(config: QuadConfig, pid_config: PidConfig, rate_config: RateConfig) -> Self {
         Self {
             config,
+            base_pid_config: pid_config.clone(),
             pid_config,
             rate_config,
             state: State::default(),
@@ -502,6 +701,23 @@ impl Quad {
         self.state.position = position;
         self.state.velocity = velocity;
         self.state.angular_velocity = angular_velocity;
+    }
+
+    /// Swap in a new airframe (weight, thrust, preset) without touching position, attitude,
+    /// motor spool or PID state. PID gains are rescaled so the rate loop responds like the
+    /// reference tune (see [`pid_scale_for`]).
+    pub fn apply_setup(&mut self, setup: &QuadSetup) {
+        self.config = setup.to_config();
+        self.pid_config = self.base_pid_config.scaled(pid_scale_for(&self.config));
+    }
+
+    /// Replace the rate profile. Resets the feedforward setpoint history so a changed curve
+    /// doesn't produce a one-step FF spike.
+    pub fn set_rate_config(&mut self, rates: RateConfig) {
+        self.rate_config = rates;
+        self.pid_roll.resync_setpoint = true;
+        self.pid_pitch.resync_setpoint = true;
+        self.pid_yaw.resync_setpoint = true;
     }
 
     pub fn get_motor_outputs(&self) -> [f32; 4] {
