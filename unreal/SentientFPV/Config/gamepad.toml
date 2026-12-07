@@ -1,0 +1,25 @@
+# Xbox / XInput gamepad mapping for SentientFPV.
+# Loaded at Play from <Project>/Config/gamepad.toml. A Taranis / EdgeTX radio, if connected,
+# always wins over the gamepad. Betaflight rates (not expo here) shape the response.
+#
+# Buttons (fixed):  A or Start = arm/disarm   B or Back = reset to spawn
+#                   D-pad Right or Y = next map   D-pad Left = previous map
+
+device_name = "Gamepad"
+
+# "stick"    : left stick Y is throttle across its full travel (down 0%, centre 50%, up 100%)
+# "triggers" : right trigger (RT) is throttle 0..100%
+throttle_mode = "stick"
+
+# 2 = left Y throttle, left X yaw, right stick pitch/roll   (Mode 2, default)
+# 1 = left Y pitch,    left X yaw, right Y throttle, right X roll (Mode 1)
+stick_mode = 2
+
+# Radial deadzone on each stick (0.0 - 0.3) and RT trigger deadzone
+deadzone = 0.05
+trigger_deadzone = 0.02
+
+invert_throttle = false
+invert_roll = false
+invert_pitch = false
+invert_yaw = false

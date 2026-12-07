@@ -1,6 +1,6 @@
 use fpv_core::{Quad, QuadConfig, PidConfig, State};
 use fpv_rates::RateConfig;
-use fpv_input::{InputManager, InputProfile, InputState};
+use fpv_input::{GamepadProfile, InputManager, InputProfile, InputState};
 use nalgebra::{UnitQuaternion, Vector3};
 use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
@@ -471,6 +471,56 @@ pub extern "C" fn fpv_input_load_taranis_profile(handle: *mut FpvInputHandle) ->
     manager.load_profile("Taranis").is_ok()
 }
 
+/// Active input device: 0 = none, 1 = radio / joystick, 2 = gamepad (Xbox / XInput).
+#[no_mangle]
+pub extern "C" fn fpv_input_device_kind(handle: *const FpvInputHandle) -> u32 {
+    if handle.is_null() {
+        return 0;
+    }
+
+    let manager = unsafe { &*(handle as *const InputManager) };
+    manager.device_kind().as_u32()
+}
+
+/// Button edges latched since the last call (gamepad only): bit 0 = arm toggle, bit 1 = reset,
+/// bit 2 = next map, bit 3 = previous map. Reading clears them.
+#[no_mangle]
+pub extern "C" fn fpv_input_take_events(handle: *mut FpvInputHandle) -> u32 {
+    if handle.is_null() {
+        return 0;
+    }
+
+    let manager = unsafe { &mut *(handle as *mut InputManager) };
+    manager.take_events()
+}
+
+/// Load a gamepad mapping (see Config/gamepad.toml). Missing keys use defaults.
+#[no_mangle]
+pub extern "C" fn fpv_input_load_gamepad_profile_toml(
+    handle: *mut FpvInputHandle,
+    profile_toml: *const c_char,
+) -> bool {
+    if handle.is_null() || profile_toml.is_null() {
+        return false;
+    }
+
+    let profile_str = unsafe {
+        match CStr::from_ptr(profile_toml).to_str() {
+            Ok(s) => s,
+            Err(_) => return false,
+        }
+    };
+
+    let profile = match GamepadProfile::from_toml(profile_str) {
+        Ok(p) => p,
+        Err(_) => return false,
+    };
+
+    let manager = unsafe { &mut *(handle as *mut InputManager) };
+    manager.set_gamepad_profile(profile);
+    true
+}
+
 #[no_mangle]
 pub extern "C" fn fpv_input_update(
     handle: *mut FpvInputHandle,
@@ -750,6 +800,25 @@ deadband = 0.02
         assert!(state.pitch >= -1.0 && state.pitch <= 1.0, "Pitch should be normalized");
         assert!(state.yaw >= -1.0 && state.yaw <= 1.0, "Yaw should be normalized");
         
+        fpv_input_destroy(handle);
+    }
+
+    #[test]
+    fn test_ffi_gamepad_profile_and_events() {
+        let handle = fpv_input_create();
+        assert!(!handle.is_null());
+
+        let good = CString::new("throttle_mode = \"triggers\"\nstick_mode = 1\n").unwrap();
+        assert!(fpv_input_load_gamepad_profile_toml(handle, good.as_ptr()));
+        let bad = CString::new("throttle_mode = \"banana\"").unwrap();
+        assert!(!fpv_input_load_gamepad_profile_toml(handle, bad.as_ptr()));
+
+        // No device attached in CI: kind is valid and events are empty.
+        assert!(fpv_input_device_kind(handle) <= 2);
+        assert_eq!(fpv_input_take_events(handle), 0);
+        assert_eq!(fpv_input_device_kind(std::ptr::null()), 0);
+        assert_eq!(fpv_input_take_events(std::ptr::null_mut()), 0);
+
         fpv_input_destroy(handle);
     }
 }

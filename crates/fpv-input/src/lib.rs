@@ -1,4 +1,4 @@
-use gilrs::{Gilrs, Gamepad, Button, Axis};
+use gilrs::{Axis, Button, EventType, Gamepad, GamepadId, Gilrs};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -122,6 +122,170 @@ impl InputProfile {
     }
 }
 
+/// Kind of device currently driving the sticks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeviceKind {
+    None,
+    /// RC transmitter / generic joystick (Taranis, EdgeTX, OpenTX, ...).
+    Radio,
+    /// Standard gamepad (Xbox / XInput, PlayStation, ...).
+    Gamepad,
+}
+
+impl DeviceKind {
+    pub fn as_u32(self) -> u32 {
+        match self {
+            DeviceKind::None => 0,
+            DeviceKind::Radio => 1,
+            DeviceKind::Gamepad => 2,
+        }
+    }
+}
+
+/// Button edges latched since the last `take_events` call.
+pub const EVENT_ARM: u32 = 1;
+pub const EVENT_RESET: u32 = 2;
+pub const EVENT_MAP_NEXT: u32 = 4;
+pub const EVENT_MAP_PREV: u32 = 8;
+
+const RADIO_KEYWORDS: [&str; 5] = ["taranis", "frsky", "edgetx", "opentx", "radiomaster"];
+const GAMEPAD_KEYWORDS: [&str; 11] = [
+    "xbox", "xinput", "gamepad", "dualshock", "dualsense", "playstation", "wireless controller",
+    "pro controller", "8bitdo", "stadia", "joy-con",
+];
+
+/// Decide what a connected device is from its name.
+/// `driver_gamepad` is true when the OS reports it as a standard gamepad (Windows WGI gamepad
+/// class, i.e. the gilrs uuid is nil). Radios are always checked first so a Taranis can never be
+/// mistaken for a gamepad.
+pub fn classify_device(name: &str, driver_gamepad: bool) -> (DeviceKind, &'static str) {
+    let lower = name.to_lowercase();
+    if RADIO_KEYWORDS.iter().any(|k| lower.contains(k)) {
+        return (DeviceKind::Radio, "Taranis");
+    }
+    if driver_gamepad || GAMEPAD_KEYWORDS.iter().any(|k| lower.contains(k)) {
+        return (DeviceKind::Gamepad, "Gamepad");
+    }
+    (DeviceKind::Radio, "Default")
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ThrottleMode {
+    /// Throttle stick across its full travel: down = 0%, centre = 50%, up = 100%.
+    Stick,
+    /// Right trigger = throttle 0..100%.
+    Triggers,
+}
+
+/// Raw (already gilrs-normalised) gamepad state: sticks -1..1 with up/right positive,
+/// triggers 0..1.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct GamepadRaw {
+    pub left_x: f32,
+    pub left_y: f32,
+    pub right_x: f32,
+    pub right_y: f32,
+    pub left_trigger: f32,
+    pub right_trigger: f32,
+}
+
+/// Radial deadzone: zero inside `dz`, rescaled so the output ramps from 0 at the edge of the
+/// deadzone to 1 at full deflection, direction preserved. Output is clamped per axis.
+pub fn radial_deadzone(x: f32, y: f32, dz: f32) -> (f32, f32) {
+    let dz = dz.clamp(0.0, 0.95);
+    let mag = (x * x + y * y).sqrt();
+    if mag <= dz || mag <= f32::EPSILON {
+        return (0.0, 0.0);
+    }
+    let scale = (mag - dz) / (1.0 - dz) / mag;
+    ((x * scale).clamp(-1.0, 1.0), (y * scale).clamp(-1.0, 1.0))
+}
+
+/// Gamepad mapping. Defaults: Mode 2 (left stick Y = throttle, X = yaw; right stick = pitch/roll),
+/// throttle across the full stick range. No expo here: Betaflight rates shape the response.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GamepadProfile {
+    pub device_name: String,
+    pub throttle_mode: ThrottleMode,
+    /// 2 = left Y throttle / left X yaw / right = pitch+roll. 1 = left Y pitch / left X yaw /
+    /// right Y throttle / right X roll.
+    pub stick_mode: u8,
+    pub deadzone: f32,
+    pub trigger_deadzone: f32,
+    pub invert_throttle: bool,
+    pub invert_roll: bool,
+    pub invert_pitch: bool,
+    pub invert_yaw: bool,
+}
+
+impl Default for GamepadProfile {
+    fn default() -> Self {
+        Self {
+            device_name: "Gamepad".to_string(),
+            throttle_mode: ThrottleMode::Stick,
+            stick_mode: 2,
+            deadzone: 0.05,
+            trigger_deadzone: 0.02,
+            invert_throttle: false,
+            invert_roll: false,
+            invert_pitch: false,
+            invert_yaw: false,
+        }
+    }
+}
+
+impl GamepadProfile {
+    pub fn from_toml(toml_str: &str) -> Result<Self, toml::de::Error> {
+        toml::from_str(toml_str)
+    }
+
+    pub fn to_toml(&self) -> Result<String, toml::ser::Error> {
+        toml::to_string_pretty(self)
+    }
+
+    /// Returns `[throttle 0..1, roll, pitch, yaw]` (roll right +, pitch forward +, yaw right +).
+    pub fn map_sticks(&self, raw: &GamepadRaw) -> [f32; 4] {
+        let (lx, ly) = radial_deadzone(raw.left_x, raw.left_y, self.deadzone);
+        let (rx, ry) = radial_deadzone(raw.right_x, raw.right_y, self.deadzone);
+
+        let (yaw, pitch, roll, thr_axis) = if self.stick_mode == 1 {
+            (lx, ly, rx, ry)
+        } else {
+            (lx, ry, rx, ly)
+        };
+
+        let throttle = match self.throttle_mode {
+            ThrottleMode::Stick => {
+                let a = if self.invert_throttle { -thr_axis } else { thr_axis };
+                (a + 1.0) * 0.5
+            }
+            ThrottleMode::Triggers => {
+                let tdz = self.trigger_deadzone.clamp(0.0, 0.95);
+                let t = raw.right_trigger.clamp(0.0, 1.0);
+                if t <= tdz { 0.0 } else { (t - tdz) / (1.0 - tdz) }
+            }
+        };
+
+        let sgn = |inv: bool, v: f32| if inv { -v } else { v };
+        [
+            throttle.clamp(0.0, 1.0),
+            sgn(self.invert_roll, roll).clamp(-1.0, 1.0),
+            sgn(self.invert_pitch, pitch).clamp(-1.0, 1.0),
+            sgn(self.invert_yaw, yaw).clamp(-1.0, 1.0),
+        ]
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct ButtonEdges {
+    arm: bool,
+    reset: bool,
+    map_next: bool,
+    map_prev: bool,
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct InputState {
     pub sticks: [f32; 4],
@@ -146,6 +310,14 @@ pub struct InputManager {
     state: InputState,
     arm_toggle: bool,
     mode_toggle: bool,
+    gamepad_profile: GamepadProfile,
+    /// True once `detect_controller` ran: the active device follows hot-plug.
+    auto_detect: bool,
+    active_id: Option<GamepadId>,
+    active_kind: DeviceKind,
+    prev_buttons: ButtonEdges,
+    pending_events: u32,
+    needs_prime: bool,
 }
 
 impl InputManager {
@@ -163,6 +335,13 @@ impl InputManager {
             state: InputState::default(),
             arm_toggle: false,
             mode_toggle: false,
+            gamepad_profile: GamepadProfile::default(),
+            auto_detect: false,
+            active_id: None,
+            active_kind: DeviceKind::None,
+            prev_buttons: ButtonEdges::default(),
+            pending_events: 0,
+            needs_prime: false,
         })
     }
     
@@ -173,38 +352,153 @@ impl InputManager {
     pub fn load_profile(&mut self, name: &str) -> Result<(), String> {
         if self.profiles.contains_key(name) {
             self.active_profile = Some(name.to_string());
+            // Explicit radio profile: behave as before (first connected device, no hot-plug).
+            self.auto_detect = false;
+            self.active_id = None;
+            self.active_kind = DeviceKind::Radio;
             Ok(())
         } else {
             Err(format!("Profile '{}' not found", name))
         }
     }
     
+    /// Pick the device to fly with and enable hot-plug re-detection.
+    /// Priority: radio (Taranis/EdgeTX/OpenTX/...) > gamepad (Xbox/XInput/...) > any other joystick.
     pub fn detect_controller(&mut self) -> Option<String> {
-        for (_id, gamepad) in self.gilrs.gamepads() {
-            let name = gamepad.name().to_string();
-            
-            if name.to_lowercase().contains("taranis") || name.to_lowercase().contains("frsky") {
-                self.active_profile = Some("Taranis".to_string());
-                return Some("Taranis".to_string());
+        self.auto_detect = true;
+        self.select_device()
+    }
+
+    fn select_device(&mut self) -> Option<String> {
+        let mut radio: Option<GamepadId> = None;
+        let mut pad: Option<GamepadId> = None;
+        let mut generic: Option<GamepadId> = None;
+        for (id, gp) in self.gilrs.gamepads() {
+            if !gp.is_connected() {
+                continue;
+            }
+            match classify_device(gp.name(), gp.uuid() == [0u8; 16]) {
+                (DeviceKind::Radio, "Taranis") => radio = radio.or(Some(id)),
+                (DeviceKind::Gamepad, _) => pad = pad.or(Some(id)),
+                (DeviceKind::Radio, _) => generic = generic.or(Some(id)),
+                _ => {}
             }
         }
-        
-        if self.gilrs.gamepads().count() > 0 {
-            self.active_profile = Some("Default".to_string());
-            return Some("Default".to_string());
+
+        let (id, kind, profile) = if let Some(id) = radio {
+            (id, DeviceKind::Radio, "Taranis")
+        } else if let Some(id) = pad {
+            (id, DeviceKind::Gamepad, "Gamepad")
+        } else if let Some(id) = generic {
+            (id, DeviceKind::Radio, "Default")
+        } else {
+            self.active_id = None;
+            self.active_kind = DeviceKind::None;
+            self.active_profile = None;
+            self.state.sticks = [0.0; 4];
+            return None;
+        };
+
+        if self.active_id != Some(id) || self.active_kind != kind {
+            self.needs_prime = true;
+            self.arm_toggle = false;
+            self.mode_toggle = false;
         }
-        
-        None
+        self.active_id = Some(id);
+        self.active_kind = kind;
+        self.active_profile = Some(profile.to_string());
+        Some(profile.to_string())
     }
-    
-    pub fn update(&mut self) -> InputState {
-        while let Some(_event) = self.gilrs.next_event() {
+
+    pub fn set_gamepad_profile(&mut self, profile: GamepadProfile) {
+        self.gamepad_profile = profile;
+    }
+
+    pub fn gamepad_profile(&self) -> &GamepadProfile {
+        &self.gamepad_profile
+    }
+
+    pub fn device_kind(&self) -> DeviceKind {
+        self.active_kind
+    }
+
+    /// Button edges (EVENT_* bits) since the last call. Only gamepads produce events.
+    pub fn take_events(&mut self) -> u32 {
+        std::mem::take(&mut self.pending_events)
+    }
+
+    fn pick<'a>(gilrs: &'a Gilrs, id: Option<GamepadId>) -> Option<Gamepad<'a>> {
+        match id {
+            Some(id) => {
+                let gp = gilrs.gamepad(id);
+                if gp.is_connected() { Some(gp) } else { None }
+            }
+            None => gilrs.gamepads().next().map(|(_, gp)| gp),
         }
-        
+    }
+
+    pub fn update(&mut self) -> InputState {
+        let mut topology_changed = false;
+        while let Some(event) = self.gilrs.next_event() {
+            if matches!(event.event, EventType::Connected | EventType::Disconnected) {
+                topology_changed = true;
+            }
+        }
+
+        if self.auto_detect {
+            let lost = match self.active_id {
+                Some(id) => !self.gilrs.gamepad(id).is_connected(),
+                None => self.has_controller(),
+            };
+            if topology_changed || lost {
+                self.select_device();
+            }
+        }
+
+        if self.active_kind == DeviceKind::Gamepad {
+            self.update_gamepad();
+        } else {
+            self.update_radio();
+        }
+        self.state
+    }
+
+    fn update_gamepad(&mut self) {
+        let (raw, edges) = match Self::pick(&self.gilrs, self.active_id) {
+            Some(gp) => (read_gamepad_raw(&gp), read_gamepad_buttons(&gp)),
+            None => return,
+        };
+
+        let sticks = self.gamepad_profile.map_sticks(&raw);
+
+        if self.needs_prime {
+            // Don't fire edges for buttons already held when the device was selected.
+            self.prev_buttons = edges;
+            self.needs_prime = false;
+        }
+        let prev = self.prev_buttons;
+        if edges.arm && !prev.arm {
+            self.pending_events |= EVENT_ARM;
+            self.state.armed = !self.state.armed;
+        }
+        if edges.reset && !prev.reset {
+            self.pending_events |= EVENT_RESET;
+        }
+        if edges.map_next && !prev.map_next {
+            self.pending_events |= EVENT_MAP_NEXT;
+        }
+        if edges.map_prev && !prev.map_prev {
+            self.pending_events |= EVENT_MAP_PREV;
+        }
+        self.prev_buttons = edges;
+        self.state.sticks = sticks;
+    }
+
+    fn update_radio(&mut self) {
         let profile_name = self.active_profile.clone();
         if let Some(name) = profile_name {
             if let Some(profile) = self.profiles.get(&name).cloned() {
-                if let Some((_, gamepad)) = self.gilrs.gamepads().next() {
+                if let Some(gamepad) = Self::pick(&self.gilrs, self.active_id) {
                     let throttle_raw = self.read_axis(&gamepad, profile.throttle.axis);
                     let throttle = profile.throttle.apply(throttle_raw);
                     let throttle_normalized = (throttle + 1.0) * 0.5;
@@ -248,11 +542,8 @@ impl InputManager {
                 }
             }
         }
-        
-        self.state
     }
-    
-    
+
     fn read_axis(&self, gamepad: &Gamepad, axis: usize) -> f32 {
         let axis_code = match axis {
             0 => Axis::LeftStickX,
@@ -331,6 +622,29 @@ impl InputManager {
     }
 }
 
+fn read_gamepad_raw(gp: &Gamepad) -> GamepadRaw {
+    let trigger = |b: Button| gp.button_data(b).map(|d| d.value()).unwrap_or(0.0);
+    GamepadRaw {
+        left_x: gp.value(Axis::LeftStickX),
+        left_y: gp.value(Axis::LeftStickY),
+        right_x: gp.value(Axis::RightStickX),
+        right_y: gp.value(Axis::RightStickY),
+        left_trigger: trigger(Button::LeftTrigger2),
+        right_trigger: trigger(Button::RightTrigger2),
+    }
+}
+
+/// A = arm toggle, Start = arm toggle, B = reset, Back/View = reset,
+/// D-pad right / Y = next map, D-pad left = previous map.
+fn read_gamepad_buttons(gp: &Gamepad) -> ButtonEdges {
+    ButtonEdges {
+        arm: gp.is_pressed(Button::South) || gp.is_pressed(Button::Start),
+        reset: gp.is_pressed(Button::East) || gp.is_pressed(Button::Select),
+        map_next: gp.is_pressed(Button::DPadRight) || gp.is_pressed(Button::North),
+        map_prev: gp.is_pressed(Button::DPadLeft),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -393,5 +707,111 @@ mod tests {
         
         assert_eq!(profile.device_name, parsed.device_name);
         assert_eq!(profile.throttle.axis, parsed.throttle.axis);
+    }
+
+    #[test]
+    fn test_classify_device() {
+        assert_eq!(classify_device("FrSky Taranis Joystick", false), (DeviceKind::Radio, "Taranis"));
+        assert_eq!(classify_device("EdgeTX Joystick", false), (DeviceKind::Radio, "Taranis"));
+        assert_eq!(classify_device("RadioMaster TX16S", true), (DeviceKind::Radio, "Taranis"));
+        assert_eq!(classify_device("Xbox Controller", true), (DeviceKind::Gamepad, "Gamepad"));
+        assert_eq!(classify_device("Xbox Wireless Controller", false), (DeviceKind::Gamepad, "Gamepad"));
+        assert_eq!(classify_device("DualSense Wireless Controller", false), (DeviceKind::Gamepad, "Gamepad"));
+        assert_eq!(classify_device("Some HID Joystick", false), (DeviceKind::Radio, "Default"));
+        // A radio is never taken for a gamepad even if the OS says so.
+        assert_eq!(classify_device("FrSky Simulator", true).0, DeviceKind::Radio);
+    }
+
+    #[test]
+    fn test_radial_deadzone() {
+        assert_eq!(radial_deadzone(0.03, 0.03, 0.05), (0.0, 0.0));
+        assert_eq!(radial_deadzone(0.0, 0.0, 0.05), (0.0, 0.0));
+        let (x, y) = radial_deadzone(1.0, 0.0, 0.05);
+        assert!((x - 1.0).abs() < 1e-6 && y == 0.0);
+        // Direction preserved, ramps from zero at the edge of the deadzone.
+        let (x, y) = radial_deadzone(0.30, 0.40, 0.05);
+        assert!((x / y - 0.75).abs() < 1e-5);
+        let mag = (x * x + y * y).sqrt();
+        assert!((mag - (0.5 - 0.05) / 0.95).abs() < 1e-5);
+        // Square-gate corners stay within range.
+        let (x, y) = radial_deadzone(1.0, 1.0, 0.05);
+        assert!(x <= 1.0 && y <= 1.0 && x > 0.99);
+    }
+
+    fn raw(lx: f32, ly: f32, rx: f32, ry: f32, rt: f32) -> GamepadRaw {
+        GamepadRaw { left_x: lx, left_y: ly, right_x: rx, right_y: ry, left_trigger: 0.0, right_trigger: rt }
+    }
+
+    #[test]
+    fn test_gamepad_mode2_stick_throttle() {
+        let p = GamepadProfile::default();
+        let [t, r, pi, y] = p.map_sticks(&raw(0.0, 0.0, 0.0, 0.0, 0.0));
+        assert!((t - 0.5).abs() < 1e-6, "centre stick = 50% throttle");
+        assert_eq!((r, pi, y), (0.0, 0.0, 0.0));
+
+        assert!((p.map_sticks(&raw(0.0, -1.0, 0.0, 0.0, 0.0))[0]).abs() < 1e-6, "down = 0%");
+        assert!((p.map_sticks(&raw(0.0, 1.0, 0.0, 0.0, 0.0))[0] - 1.0).abs() < 1e-6, "up = 100%");
+
+        // Left X = yaw right, right X = roll right, right Y up = pitch forward.
+        let s = p.map_sticks(&raw(1.0, 0.0, 0.0, 0.0, 0.0));
+        assert!((s[3] - 1.0).abs() < 1e-6 && s[1] == 0.0 && s[2] == 0.0);
+        let s = p.map_sticks(&raw(0.0, 0.0, 1.0, 0.0, 0.0));
+        assert!((s[1] - 1.0).abs() < 1e-6 && s[2] == 0.0 && s[3] == 0.0);
+        let s = p.map_sticks(&raw(0.0, 0.0, 0.0, 1.0, 0.0));
+        assert!((s[2] - 1.0).abs() < 1e-6 && s[1] == 0.0 && s[3] == 0.0);
+    }
+
+    #[test]
+    fn test_gamepad_triggers_throttle() {
+        let p = GamepadProfile { throttle_mode: ThrottleMode::Triggers, ..Default::default() };
+        // Left stick Y is ignored for throttle in trigger mode.
+        let s = p.map_sticks(&raw(0.0, 1.0, 0.0, 0.0, 0.0));
+        assert_eq!(s[0], 0.0);
+        assert!((p.map_sticks(&raw(0.0, 0.0, 0.0, 0.0, 1.0))[0] - 1.0).abs() < 1e-6);
+        let half = p.map_sticks(&raw(0.0, 0.0, 0.0, 0.0, 0.51))[0];
+        assert!((half - 0.5).abs() < 1e-5);
+        assert_eq!(p.map_sticks(&raw(0.0, 0.0, 0.0, 0.0, 0.01))[0], 0.0);
+    }
+
+    #[test]
+    fn test_gamepad_mode1_and_invert() {
+        let p = GamepadProfile { stick_mode: 1, ..Default::default() };
+        // Mode 1: left Y = pitch, right Y = throttle.
+        let s = p.map_sticks(&raw(0.0, 1.0, 0.0, -1.0, 0.0));
+        assert!((s[2] - 1.0).abs() < 1e-6 && s[0].abs() < 1e-6);
+
+        let p = GamepadProfile { invert_pitch: true, invert_roll: true, invert_yaw: true, ..Default::default() };
+        let s = p.map_sticks(&raw(1.0, 0.0, 1.0, 1.0, 0.0));
+        assert!((s[1] + 1.0).abs() < 1e-6 && (s[2] + 1.0).abs() < 1e-6 && (s[3] + 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn test_gamepad_deadzone_applies() {
+        let p = GamepadProfile::default();
+        let s = p.map_sticks(&raw(0.03, 0.02, 0.04, 0.03, 0.0));
+        assert_eq!(s, [0.5, 0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn test_gamepad_profile_toml() {
+        let p = GamepadProfile::from_toml("throttle_mode = \"triggers\"\nstick_mode = 1\ndeadzone = 0.1\n").unwrap();
+        assert_eq!(p.throttle_mode, ThrottleMode::Triggers);
+        assert_eq!(p.stick_mode, 1);
+        assert!((p.deadzone - 0.1).abs() < 1e-6);
+        assert!((p.trigger_deadzone - 0.02).abs() < 1e-6, "missing keys fall back to defaults");
+
+        let default = GamepadProfile::from_toml("").unwrap();
+        assert_eq!(default.throttle_mode, ThrottleMode::Stick);
+        let round = GamepadProfile::from_toml(&p.to_toml().unwrap()).unwrap();
+        assert_eq!(round.throttle_mode, ThrottleMode::Triggers);
+    }
+
+    #[test]
+    fn test_shipped_gamepad_toml_matches_defaults() {
+        let shipped = GamepadProfile::from_toml(include_str!("../../../unreal/SentientFPV/Config/gamepad.toml")).unwrap();
+        let d = GamepadProfile::default();
+        assert_eq!(shipped.throttle_mode, d.throttle_mode);
+        assert_eq!(shipped.stick_mode, d.stick_mode);
+        assert!((shipped.deadzone - d.deadzone).abs() < 1e-6);
     }
 }

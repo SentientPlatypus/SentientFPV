@@ -75,6 +75,17 @@ void AFpvDronePawn::Tick(float DeltaTime)
 
 	if (DroneState == EFpvDroneState::Crashed)
 	{
+		bool bPadReset = false;
+		if (InputManager)
+		{
+			InputManager->ConsumeArmRequest(); // arming is ignored while crashed; don't let it fire later
+			bPadReset = InputManager->ConsumeResetRequest();
+		}
+		if (bPadReset)
+		{
+			ResetDrone();
+			return;
+		}
 		if (APlayerController* PC = Cast<APlayerController>(GetController()))
 		{
 			if (PC->WasInputKeyJustPressed(EKeys::R)) { ResetDrone(); return; }
@@ -99,6 +110,14 @@ void AFpvDronePawn::PollInput()
 		if (InputManager->IsArmButtonPressed())
 		{
 			ToggleArm();
+		}
+		if (InputManager->ConsumeArmRequest())
+		{
+			ToggleArm();
+		}
+		if (InputManager->ConsumeResetRequest())
+		{
+			ResetDrone();
 		}
 	}
 
@@ -367,4 +386,9 @@ void AFpvDronePawn::InputPitch(float Value)
 void AFpvDronePawn::InputYaw(float Value)
 {
 	YawInput = FMath::Clamp(Value, -1.0f, 1.0f);
+}
+
+FString AFpvDronePawn::GetInputDeviceName() const
+{
+	return InputManager ? InputManager->GetActiveDeviceName() : FString(TEXT("NO INPUT"));
 }

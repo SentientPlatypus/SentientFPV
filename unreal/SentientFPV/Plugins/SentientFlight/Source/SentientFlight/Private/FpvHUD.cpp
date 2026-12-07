@@ -51,6 +51,13 @@ void AFpvHUD::DrawOSD()
 		CachedDrone->GetAltitudeMeters(), -Att.Pitch, Att.Roll, FRotator::ClampAxis(Att.Yaw),
 		CachedDrone->IsInContact() ? TEXT("   CONTACT") : TEXT(""),
 		CachedDrone->IsCrashed() ? TEXT("   CRASHED (R to reset)") : TEXT(""));
+	// Active input device (top right, under speed).
+	FCanvasTextItem DeviceItem(FVector2D(Canvas->ClipX - 300.0f, 85.0f),
+		FText::FromString(FString::Printf(TEXT("INPUT: %s"), *CachedDrone->GetInputDeviceName())), HUDFont, FLinearColor::White);
+	DeviceItem.Scale = FVector2D(1.2f, 1.2f);
+	DeviceItem.EnableShadow(FLinearColor::Black);
+	Canvas->DrawItem(DeviceItem);
+
 	FCanvasTextItem TelemetryItem(FVector2D(50.0f, Canvas->ClipY - 60.0f), FText::FromString(Telemetry), HUDFont, FLinearColor::White);
 	TelemetryItem.Scale = FVector2D(1.2f, 1.2f);
 	TelemetryItem.EnableShadow(FLinearColor::Black);

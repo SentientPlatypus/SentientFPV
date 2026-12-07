@@ -1,5 +1,7 @@
 #include "FpvInputManager.h"
 #include "GameFramework/PlayerController.h"
+#include "Misc/FileHelper.h"
+#include "Misc/Paths.h"
 extern "C" {
 #include "fpv_ffi.h"
 }
@@ -89,6 +91,16 @@ void UFpvInputManager::BeginPlay()
 	if (InputHandle)
 	{
 		fpv_input_load_taranis_profile(InputHandle);
+
+		// Optional gamepad mapping: <Project>/Config/gamepad.toml (defaults are used if absent).
+		FString GamepadToml;
+		const FString GamepadTomlPath = FPaths::Combine(FPaths::ProjectConfigDir(), TEXT("gamepad.toml"));
+		if (FFileHelper::LoadFileToString(GamepadToml, *GamepadTomlPath))
+		{
+			const bool bLoaded = fpv_input_load_gamepad_profile_toml(InputHandle, TCHAR_TO_UTF8(*GamepadToml));
+			UE_LOG(LogTemp, Log, TEXT("Gamepad profile %s: %s"), bLoaded ? TEXT("loaded") : TEXT("INVALID, using defaults"), *GamepadTomlPath);
+		}
+
 		DetectRadio();
 	}
 }
@@ -113,10 +125,52 @@ void UFpvInputManager::TickComponent(float DeltaTime, ELevelTick TickType, FActo
 	{
 		UpdateRawInput();
 	}
-	if (bEnableKeyboardFallback && (!bRadio || KeyboardThrottle > 0.0f || AnyFlightKeyDown()))
+	else
+	{
+		ActiveDeviceKind = 0;
+	}
+
+	const bool bUseKeyboard = bEnableKeyboardFallback && (!bRadio || KeyboardThrottle > 0.0f || AnyFlightKeyDown());
+	if (bUseKeyboard)
 	{
 		UpdateKeyboardFallback();
 	}
+	bKeyboardActive = bUseKeyboard;
+}
+
+FString UFpvInputManager::GetActiveDeviceName() const
+{
+	if (bKeyboardActive)
+	{
+		return TEXT("KEYBOARD");
+	}
+	switch (ActiveDeviceKind)
+	{
+	case 1: return TEXT("RADIO");
+	case 2: return TEXT("GAMEPAD");
+	default: return TEXT("NO INPUT");
+	}
+}
+
+bool UFpvInputManager::ConsumeArmRequest()
+{
+	const bool bRequested = bPadArmRequest;
+	bPadArmRequest = false;
+	return bRequested;
+}
+
+bool UFpvInputManager::ConsumeResetRequest()
+{
+	const bool bRequested = bPadResetRequest;
+	bPadResetRequest = false;
+	return bRequested;
+}
+
+int32 UFpvInputManager::ConsumeMapCycleRequest()
+{
+	const int32 Request = FMath::Clamp(PadMapCycleRequest, -1, 1);
+	PadMapCycleRequest = 0;
+	return Request;
 }
 
 void UFpvInputManager::SetRadioProfile(const FRadioProfile& Profile)
@@ -177,11 +231,25 @@ void UFpvInputManager::UpdateRawInput()
 		RollValue = RustState.roll;
 		PitchValue = RustState.pitch;
 		YawValue = RustState.yaw;
-		
-		bool bArmNow = RustState.armed;
-		
-		bArmButtonPressed = bArmNow && !bArmButtonWasPressed;
-		bArmButtonWasPressed = bArmNow;
+
+		ActiveDeviceKind = static_cast<int32>(fpv_input_device_kind(InputHandle));
+
+		if (ActiveDeviceKind == 2)
+		{
+			// Gamepad: buttons arrive as latched press events (bit0 arm, bit1 reset, bit2 next map, bit3 prev map).
+			const uint32 Events = fpv_input_take_events(InputHandle);
+			bPadArmRequest |= (Events & 1u) != 0;
+			bPadResetRequest |= (Events & 2u) != 0;
+			PadMapCycleRequest += ((Events & 4u) != 0 ? 1 : 0) - ((Events & 8u) != 0 ? 1 : 0);
+			bArmButtonPressed = false;
+		}
+		else
+		{
+			bool bArmNow = RustState.armed;
+
+			bArmButtonPressed = bArmNow && !bArmButtonWasPressed;
+			bArmButtonWasPressed = bArmNow;
+		}
 	}
 }
 

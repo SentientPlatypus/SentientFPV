@@ -182,6 +182,24 @@ ff = 0.5
 iterm_limit = 150.0
 ```
 
+## Xbox / gamepad controller
+
+Auto-detected (Windows XInput/WGI, plus other standard gamepads). Device priority: radio
+(Taranis/EdgeTX/OpenTX) > gamepad > keyboard; hot-plug works. The HUD shows `INPUT: RADIO | GAMEPAD | KEYBOARD`.
+
+| Input | Action |
+|---|---|
+| Left stick Y | Throttle (full travel: down 0%, centre 50%, up 100%) |
+| Left stick X | Yaw |
+| Right stick | Pitch / roll |
+| A or Start | Arm / disarm |
+| B or Back | Reset to spawn |
+| D-pad Right or Y / D-pad Left | Next / previous map |
+
+Edit `unreal/SentientFPV/Config/gamepad.toml` to use the right trigger as throttle
+(`throttle_mode = "triggers"`), switch to Mode 1 sticks, change the radial deadzone, or invert axes.
+No expo is applied on the gamepad; Betaflight rates shape the response.
+
 ## Calibrating a FrSky Taranis (USB Joystick Mode)
 
 1. **Enable USB joystick mode** on Taranis:

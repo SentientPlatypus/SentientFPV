@@ -94,6 +94,18 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "FPV Input")
 	bool IsResetButtonPressed() const { return bResetButtonPressed; }
 
+	/** "RADIO", "GAMEPAD" or "KEYBOARD" (what is currently driving the sticks). */
+	UFUNCTION(BlueprintCallable, Category = "FPV Input")
+	FString GetActiveDeviceName() const;
+
+	/** Gamepad buttons (A/Start = arm, B/Back = reset). Each returns true once per press. */
+	bool ConsumeArmRequest();
+	bool ConsumeResetRequest();
+
+	/** Gamepad D-pad Right / Y = +1 (next map), D-pad Left = -1 (previous map), else 0. Clears the request. */
+	UFUNCTION(BlueprintCallable, Category = "FPV Input")
+	int32 ConsumeMapCycleRequest();
+
 protected:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "FPV Input")
 	FRadioProfile CurrentProfile;
@@ -117,6 +129,13 @@ private:
 	bool bResetButtonPressed = false;
 	bool bArmButtonWasPressed = false;
 	bool bResetButtonWasPressed = false;
+
+	/** 0 = none, 1 = radio / joystick, 2 = gamepad (from the Rust input layer). */
+	int32 ActiveDeviceKind = 0;
+	bool bKeyboardActive = false;
+	bool bPadArmRequest = false;
+	bool bPadResetRequest = false;
+	int32 PadMapCycleRequest = 0;
 
 	float KeyboardThrottle = 0.0f;
 	const float KeyboardThrottleRate = 1.0f;

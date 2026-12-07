@@ -57,6 +57,9 @@ public:
 	/** True while the collision sweep is resting/sliding on a surface. */
 	bool IsInContact() const { return bInContact; }
 
+	/** "RADIO", "GAMEPAD" or "KEYBOARD". */
+	FString GetInputDeviceName() const;
+
 	UFUNCTION(BlueprintCallable, Category = "FPV Drone")
 	void GetMotorOutputs(float& Motor1, float& Motor2, float& Motor3, float& Motor4) const;
 

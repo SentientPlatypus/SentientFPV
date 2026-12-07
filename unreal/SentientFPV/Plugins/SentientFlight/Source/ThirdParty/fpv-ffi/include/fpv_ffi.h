@@ -111,6 +111,22 @@ bool fpv_input_load_profile_toml(struct FpvInputHandle *handle, const char *prof
 
 bool fpv_input_load_taranis_profile(struct FpvInputHandle *handle);
 
+/**
+ * Active input device: 0 = none, 1 = radio / joystick, 2 = gamepad (Xbox / XInput).
+ */
+uint32_t fpv_input_device_kind(const struct FpvInputHandle *handle);
+
+/**
+ * Button edges latched since the last call (gamepad only): bit 0 = arm toggle, bit 1 = reset,
+ * bit 2 = next map, bit 3 = previous map. Reading clears them.
+ */
+uint32_t fpv_input_take_events(struct FpvInputHandle *handle);
+
+/**
+ * Load a gamepad mapping (see Config/gamepad.toml). Missing keys use defaults.
+ */
+bool fpv_input_load_gamepad_profile_toml(struct FpvInputHandle *handle, const char *profile_toml);
+
 bool fpv_input_update(struct FpvInputHandle *handle, struct FpvInputState *out_state);
 
 bool fpv_input_get_state(const struct FpvInputHandle *handle, struct FpvInputState *out_state);
