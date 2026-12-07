@@ -41,10 +41,10 @@ AFpvDronePawn::AFpvDronePawn()
 		TEXT("/Game/Maps/City"),
 		TEXT("/Game/Maps/LosAngeles"),
 		TEXT("/Game/Maps/NewYork"),
+		TEXT("/Game/Maps/Seattle"),
 		TEXT("/Game/Maps/Jakarta"),
 		TEXT("/Game/Maps/Singapore"),
-		TEXT("/Game/Maps/Tokyo"),
-		TEXT("/Game/Maps/Seattle")
+		TEXT("/Game/Maps/Tokyo")
 	};
 	AutoPossessPlayer = EAutoReceiveInput::Player0;
 

@@ -422,8 +422,8 @@ MAPS.update({
 
 # Build order. In game the number keys follow AFpvDronePawn::MapCycle:
 # 1 Alpine, 2 Canyon, 3 Bando, 4 FreeFly, 5 Coast, 6 Autumn, 7 Snow, 8 City, 9 LosAngeles, 0 NewYork,
-# then Jakarta, Singapore, Tokyo, Seattle with M / N / D-pad.
+# then Seattle, Jakarta, Singapore, Tokyo with M / N / D-pad.
 ORDER = ["Alpine", "Canyon", "Bando", "Coast", "Autumn", "Snow", "City", "LosAngeles",
-         "NewYork", "Jakarta", "Singapore", "Tokyo", "Seattle"]
+         "NewYork", "Seattle", "Jakarta", "Singapore", "Tokyo"]
 
 GATE_COLORS = [(0.0, 0.85, 1.0), (1.0, 0.1, 0.8), (1.0, 0.45, 0.0), (0.2, 1.0, 0.2)]
