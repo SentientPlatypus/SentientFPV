@@ -3,6 +3,7 @@
 #include "FpvHUD.h"
 #include "FreeFlyMapGenerator.h"
 #include "EngineUtils.h"
+#include "GameFramework/PlayerStart.h"
 #include "Engine/World.h"
 
 AFpvGameMode::AFpvGameMode()
@@ -34,11 +35,28 @@ void AFpvGameMode::InitGame(const FString& MapName, const FString& Options, FStr
 
 APawn* AFpvGameMode::SpawnDefaultPawnAtTransform_Implementation(AController* NewPlayer, const FTransform& SpawnTransform)
 {
-	// Empty levels have no PlayerStart, so the default spawn is the world origin. Lift the quad 3 m above the ground.
+	// Without a PlayerStart, Play-in-Editor spawns at the editor camera, which can be far off the map.
+	// Always start at the FreeFly map center (the pawn then places itself SpawnHeight above the ground).
 	FTransform T = SpawnTransform;
-	if (T.GetLocation().Z < 100.f)
+	bool bHasPlayerStart = false;
+	if (UWorld* World = GetWorld())
 	{
-		T.SetLocation(T.GetLocation() + FVector(0.f, 0.f, 300.f));
+		for (TActorIterator<APlayerStart> It(World); It; ++It)
+		{
+			bHasPlayerStart = true;
+			T = It->GetActorTransform();
+			break;
+		}
+		if (!bHasPlayerStart)
+		{
+			FVector Center = FVector::ZeroVector;
+			for (TActorIterator<AFreeFlyMapGenerator> It(World); It; ++It)
+			{
+				Center = It->GetActorLocation();
+				break;
+			}
+			T = FTransform(FRotator::ZeroRotator, Center);
+		}
 	}
 	return Super::SpawnDefaultPawnAtTransform_Implementation(NewPlayer, T);
 }
