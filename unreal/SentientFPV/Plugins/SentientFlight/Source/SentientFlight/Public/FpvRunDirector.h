@@ -251,6 +251,7 @@ private:
 	int32 CarveLeft = 0;
 	float LastMultiplier = 1.0f;
 	float RoleRefreshTimer = 0.0f;
+	int32 FallbackCount = 0;
 
 	static constexpr int32 GatesAhead = 7;
 	static constexpr float StartTime = 22.0f;

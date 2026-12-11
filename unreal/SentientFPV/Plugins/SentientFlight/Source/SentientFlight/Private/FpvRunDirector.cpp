@@ -482,6 +482,8 @@ void AFpvRunDirector::BuildRun()
 		// Dev check: fly the generator 200 gates down the line and report how the placement held up.
 		const double T1 = FPlatformTime::Seconds();
 		int32 Placed = 0;
+		int32 Sharp = 0;
+		FallbackCount = 0;
 		float MinAgl = 1.0e9f, SumAgl = 0.0f, MaxTurn = 0.0f, MaxHomeM = 0.0f;
 		for (int32 i = 0; i < 200; ++i)
 		{
@@ -500,14 +502,16 @@ void AFpvRunDirector::BuildRun()
 				SumAgl += Agl;
 			}
 			const float Dot = static_cast<float>(FVector::DotProduct(Before.Xf.GetUnitAxis(EAxis::X), Now.Xf.GetUnitAxis(EAxis::X)));
-			MaxTurn = FMath::Max(MaxTurn, FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(Dot, -1.0f, 1.0f))));
+			const float TurnDeg = FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(Dot, -1.0f, 1.0f)));
+			MaxTurn = FMath::Max(MaxTurn, TurnDeg);
+			Sharp += TurnDeg > 90.0f ? 1 : 0;
 			MaxHomeM = FMath::Max(MaxHomeM, static_cast<float>(FVector::Dist2D(Now.Xf.GetLocation(), SpawnPoint)) / 100.0f);
 			// recycle the front gate so the pool stays small
 			ReleaseGate(Course[0].Actor.Get());
 			Course.RemoveAt(0);
 		}
-		UE_LOG(LogTemp, Log, TEXT("FPV run selftest: %s %d/200 gates placed in %.0f ms, AGL min %.1f m avg %.1f m, max turn %.0f deg, max %.0f m from spawn"),
-			*MapName, Placed, (FPlatformTime::Seconds() - T1) * 1000.0, MinAgl, Placed > 0 ? SumAgl / Placed : 0.0f, MaxTurn, MaxHomeM);
+		UE_LOG(LogTemp, Log, TEXT("FPV run selftest: %s %d/200 gates placed in %.0f ms, AGL min %.1f m avg %.1f m, max turn %.0f deg (%d over 90), %d last-resort, max %.0f m from spawn"),
+			*MapName, Placed, (FPlatformTime::Seconds() - T1) * 1000.0, MinAgl, Placed > 0 ? SumAgl / Placed : 0.0f, MaxTurn, Sharp, FallbackCount, MaxHomeM);
 	}
 	RefreshGateRoles();
 	UE_LOG(LogTemp, Log, TEXT("FPV run: new run on %s, %d gates placed in %.1f ms (best %d)"),
@@ -1009,7 +1013,7 @@ bool AFpvRunDirector::TryCandidate(const FCourseGate& Prev, EIntent Intent, floa
 	{
 		Flat = FVector::ForwardVector;
 	}
-	const float MaxTurn = 50.0f + 22.0f * D + 25.0f * Relax;
+	const float MaxTurn = FMath::Min(50.0f + 22.0f * D + 25.0f * Relax, 85.0f);
 	const float Sign = Rng.FRand() < 0.5f ? -1.0f : 1.0f;
 
 	float Yaw = 0.0f;
@@ -1079,7 +1083,7 @@ bool AFpvRunDirector::TryCandidate(const FCourseGate& Prev, EIntent Intent, floa
 	R.Roll = FMath::Clamp(Yaw * 0.55f, -30.0f, 30.0f);   // bank into the turn
 	F = R.Vector();
 	const float TurnDeg = FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(static_cast<float>(FVector::DotProduct(Fp, F)), -1.0f, 1.0f)));
-	if (TurnDeg > MaxTurn + 10.0f)
+	if (TurnDeg > MaxTurn + 5.0f)
 	{
 		return false;   // hairpin
 	}
@@ -1188,14 +1192,20 @@ bool AFpvRunDirector::GenerateGate(const FCourseGate& Prev, FCourseGate& Out)
 	}
 	if (!bFound)
 	{
-		// Last resort: climb out over the obstacle in any direction.
+		// Last resort: climb out over the obstacle; gentle turns first, a wide (long) turn-around only if boxed in.
+		++FallbackCount;
 		const FVector Pp = Prev.Xf.GetLocation();
 		const float Half = GateHalfSize();
-		for (int32 i = 0; i < 12 && !bFound; ++i)
+		static const float Offs[] = { 0.0f, 30.0f, -30.0f, 60.0f, -60.0f, 90.0f, -90.0f, 120.0f, -120.0f, 150.0f, -150.0f, 180.0f };
+		const int32 NumOffs = static_cast<int32>(UE_ARRAY_COUNT(Offs));
+		for (int32 i = 0; i < NumOffs * 2 && !bFound; ++i)
 		{
-			const float Yaw = Prev.Xf.Rotator().Yaw + i * 30.0f;
-			const FRotator R(10.0f, Yaw, 0.0f);
-			const FVector C = Pp + R.Vector() * 3500.0f + FVector(0.0f, 0.0f, 1200.0f);
+			const float Off = Offs[i % NumOffs];
+			const bool bLong = i >= NumOffs;
+			const float Leg = (FMath::Abs(Off) > 90.0f ? 6500.0f : 3500.0f) * (bLong ? 1.6f : 1.0f);
+			const float Yaw = Prev.Xf.Rotator().Yaw + Off;
+			const FRotator R(0.0f, Yaw, 0.0f);
+			const FVector C = Pp + R.Vector() * Leg + FVector(0.0f, 0.0f, bLong ? 2500.0f : 1200.0f);
 			float Ground = 0.0f;
 			if (!SurfaceZ(C, Ground) || C.Z - Ground < Half + 150.0f)
 			{
