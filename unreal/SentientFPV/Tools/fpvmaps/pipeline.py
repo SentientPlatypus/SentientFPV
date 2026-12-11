@@ -53,6 +53,10 @@ def _needs(names):
         if cfg.get("moss_texture"):
             textures.add(cfg["moss_texture"])
         textures.update(a[7] for a in layout.get("arches", []))
+        street = os.path.join(DATA_DIR, os.path.splitext(cfg["data"])[0] + "_street.json")
+        if os.path.exists(street):     # street layer kit (streets.py)
+            textures.update(("concrete_wall_008", "rusty_metal_02", "rusty_painted_metal", "painted_concrete",
+                             "asphalt_02", "leafy_grass"))
     return sorted(models), sorted(textures)
 
 

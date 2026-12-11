@@ -263,3 +263,19 @@ cd /workspace/SentientFPV-radio/unreal/SentientFPV/Tools/mapgen
 python3 osmcity_fetch.py --street seattle jakarta singapore tokyo
 for c in seattle jakarta singapore tokyo; do python3 streetdetail.py $c --preview /workspace/fpv-maps-preview; done
 ```
+
+
+### Street layer v3: continuous decks, road fill, real bushes, grounded props
+
+- **Elevated decks / ramps** (`Tools/mapgen/streetextra.py`): every elevated OSM way (bridge/viaduct ways matched to the layout's deck boxes) is one continuous extruded ribbon: Chaikin-smoothed plan, 3 m stations, mitred edges, asphalt top + concrete sides / soffit / parapets. Heights come from the layout's own deck boxes (keeps the lidar / measured deck tops), median-filtered, smoothed, and pinned where ways meet (ramp ends sit 3 cm under their mainline). Ramps too short to reach the street at ≤7 % run out along the at-grade way they join. The old deck / parapet / pillar / ramp-end boxes, pillar cylinders and floating deck-lamp cubes are dropped (`drop_boxes` / `drop_cylinders`); new columns stand on the terrain every ~24 m (none in water), cobra lamps on the parapets.
+- **Road fill**: draped asphalt (terrain + 0.12 m, 4 m vertex spacing) for at-grade drivable ways whose layout slab is missing or under the terrain. Seattle's layout had no residential slabs (3 % coverage), hence the pale side streets.
+- **Grounded props**: signal heads hang from the mast arm (Japanese horizontal heads sit right under it); arm thicker; every pole / hydrant / bench / bin stands on the sidewalk top only where there is a sidewalk, else on the terrain.
+- **Bushes**: OSM `barrier=hedge` (bush every 0.8 m, height/width tags), `natural=scrub|shrubbery|heath`, `landuse=flowerbed`, `natural=shrub` nodes; instanced blobs (`MI_<map>_hedge`, anime foliage kind), cull 500–750 m, no shadows. Fetch: `osmcity_fetch.py --street <city>` (writes `bush_*.json.gz`).
+
+| City | Elevated ways / km | Boxes replaced | Columns | Ramp run-outs | Junction dz p95 | Road fill | Bushes (hedge m) |
+|---|---|---|---|---|---|---|---|
+| NewYork | 408 / 128 | 12,941 | 4,532 | 68 | 0.03 m | 0.05 km² | 77,942 (7,440) |
+| Seattle | 369 / 92 | 8,839 | 2,676 | 103 | 0.04 m | 6.63 km² | 53,101 (5,471) |
+| Jakarta | 412 / 101 | 9,986 | 3,634 | 114 | 0.05 m | 1.24 km² | 17,280 (1,307) |
+| Singapore | 198 / 77 | 8,596 | 2,657 | 55 | 0.03 m | 0.39 km² | 1,728 (379) |
+| Tokyo | 1,380 / 442 | 16,637 | 13,973 | 313 | 0.08 m | 2.26 km² | 131,183 (94,521) |

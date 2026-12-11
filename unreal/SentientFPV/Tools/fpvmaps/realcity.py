@@ -217,7 +217,10 @@ def build_structures(ctx, name, cfg, layout):
             n_box += len(xfs)
         task.enter_progress_frame(1, "cylinders")
         cyl = {}
-        for c in layout.get("cylinders", []):
+        drop_cyl = layout.get("_drop_cylinders") or set()
+        for ci, c in enumerate(layout.get("cylinders", [])):
+            if ci in drop_cyl:
+                continue           # old bridge columns, replaced by the street layer's piers
             cx, cy, cz, r, h, pitch, yaw, mat = c
             cls = "detail" if r < 0.2 else _size_class(2 * r, 2 * r, h, rules)
             cyl.setdefault((mat, cls), []).append(_xf((cx * 100, cy * 100, cz * 100), (pitch, yaw, 0), (2 * r, 2 * r, h)))

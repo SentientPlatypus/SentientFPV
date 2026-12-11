@@ -144,6 +144,17 @@ ROADS = """[out:json][timeout:900][maxsize:1000000000][bbox:{b}];
 way["highway"~"^(motorway|trunk|primary|secondary|tertiary|motorway_link|trunk_link|primary_link|secondary_link|tertiary_link|residential|unclassified|living_street|pedestrian)$"];
 out tags geom qt;"""
 
+BUSH = """[out:json][timeout:600][maxsize:500000000][bbox:{b}];
+(
+ way["barrier"="hedge"];
+ way["natural"~"^(scrub|shrubbery|heath)$"];
+ relation["natural"~"^(scrub|shrubbery|heath)$"];
+ way["landuse"="flowerbed"];
+ way["area:highway"="verge"]["vegetation"~"shrub|hedge"];
+ node["natural"="shrub"];
+);
+out tags geom qt;"""
+
 
 def fetch_street(names):
     for name in names:
@@ -158,6 +169,7 @@ def fetch_street(names):
                 tw = w + (e - w) * j / k; te = w + (e - w) * (j + 1) / k
                 query(STREET.format(b=f"{ts:.6f},{tw:.6f},{tn:.6f},{te:.6f}"), os.path.join(d, f"street_{i}_{j}.json.gz"))
                 query(ROADS.format(b=f"{ts:.6f},{tw:.6f},{tn:.6f},{te:.6f}"), os.path.join(d, f"roads_{i}_{j}.json.gz"))
+                query(BUSH.format(b=f"{ts:.6f},{tw:.6f},{tn:.6f},{te:.6f}"), os.path.join(d, f"bush_{i}_{j}.json.gz"))
 
 
 COP = "/vsicurl/https://copernicus-dem-30m.s3.amazonaws.com/Copernicus_DSM_COG_10_{ns}{la:02d}_00_{ew}{lo:03d}_00_DEM/Copernicus_DSM_COG_10_{ns}{la:02d}_00_{ew}{lo:03d}_00_DEM.tif"

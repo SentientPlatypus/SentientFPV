@@ -30,12 +30,13 @@ from shapely.geometry import LineString, Point, Polygon, shape, box as sbox
 from shapely.strtree import STRtree
 
 import osmcity as oc
+import streetextra as stx
 from osmcity_fetch import CITIES
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.normpath(os.path.join(HERE, "..", "data"))
 RAW = os.environ.get("FPV_CITY_RAW", "/workspace/fpv-cities-data")
-VERSION = 2
+VERSION = 3
 
 CURB_H = 0.20            # curb reveal above the road slab top
 SIDEWALK_TOP = 0.32      # sidewalk top above the terrain (road slab tops sit at ground + 0.12)
@@ -107,6 +108,11 @@ def nyc_abbrev(name):
                  (r"\b(\d+)(st|nd|rd|th)\b", r"\1")):
         s = re.sub(a, b, s)
     return s.strip()
+
+
+def streetgeom_arm_z(x_m):
+    """Centre height (m) of the signal mast arm at x_m along it (matches streetgeom.signal_pole)."""
+    return float(np.interp(x_m * 100.0, [0, 380, 750], [600, 612, 620])) / 100.0
 
 
 def us_abbrev(name):
@@ -263,12 +269,17 @@ def build(city, preview=None):
     # --- streets
     roads = []
     seen = set()
+    road_elems, rail_elems = [], []
     for e in oc.load_elements(raw, "roads_*.json.gz") + oc.load_elements(raw, "feat_*.json.gz"):
         if e["type"] != "way" or e["id"] in seen:
             continue
         seen.add(e["id"])
         t = e.get("tags", {})
         hw = t.get("highway")
+        if hw in oc.ROAD_W and hw != "pedestrian" and t.get("area") != "yes":
+            road_elems.append(e)
+        elif t.get("railway") and t.get("bridge") not in (None, "no"):
+            rail_elems.append(e)
         if e["type"] != "way" or hw not in oc.ROAD_W or t.get("tunnel") not in (None, "no"):
             continue
         if t.get("bridge") not in (None, "no") or (oc.parse_len(t.get("layer")) or 0) > 0:
@@ -300,7 +311,8 @@ def build(city, preview=None):
         if mat.endswith("@road") and sz <= 3.0:
             hx, hy = sx / 2, sy / 2
             road_rects.append(Polygon([(x + c * u - s * v, y + s * u + c * v) for u, v in ((-hx, -hy), (hx, -hy), (hx, hy), (-hx, hy))]))
-            road_top.append(z + sz / 2)
+            tp = math.tan(math.radians(b[8] if len(b) > 8 else 0.0))
+            road_top.append((z + sz / 2, x, y, tp * c, tp * s))
         elif "@fac_" in mat or mat.split("@")[-1] in ("stone_white", "granite") and sz > 4.0:
             if sz < 4.0:
                 continue
@@ -319,7 +331,7 @@ def build(city, preview=None):
         out = np.full(len(xs), np.nan)
         pts = shapely.points(xs, ys)
         pi, ri = road_tree.query(pts, predicate="within")
-        out[pi] = np.asarray(road_top)[ri]
+        out[pi] = np.asarray(road_top)[ri][:, 0]
         return out
 
     # --- sidewalks
@@ -353,6 +365,7 @@ def build(city, preview=None):
             else:
                 sw = 3.0 if r["hw"] in ("primary", "secondary", "trunk") else 2.4
             ls = LineString(r["c"])
+            r["w"] = w
             lines_r.append(ls.buffer(w / 2, cap_style=2))
             if sw > 0:
                 lines_s.append(ls.buffer(w / 2 + sw, cap_style=2, join_style=2))
@@ -371,6 +384,33 @@ def build(city, preview=None):
     sw_bin = f"streets/{city}_sidewalks.bin"
     tiles = sidewalk_tiles(sw_polys, G, half, binpath=os.path.join(DATA, sw_bin))
     stats["sidewalk_tris"] = sum(t["nt"] for t in tiles)
+
+    # --- elevated decks (continuous ribbons replace the per-segment boxes), asphalt fill, bushes
+    deck_top, deck_side, deck_drop, drop_cyl, deck_cover = stx.decks(layout, G, proj, road_elems, rail_elems, half, RANK,
+                                                                     out_pre := {"lamps": []}, stats)
+    drop = sorted(set(drop) | deck_drop)
+    deck_top_tiles = deck_top.write(os.path.join(DATA, f"streets/{city}_decktop.bin"))
+    deck_side_tiles = deck_side.write(os.path.join(DATA, f"streets/{city}_deckside.bin"))
+    widths = []
+    for r in drive:
+        t = r["t"]
+        if "w" not in r:
+            lanes = oc.parse_len(t.get("lanes"))
+            r["w"] = oc.parse_len(t.get("width")) or (min(lanes * 3.3 + 1.0, 26.0) if lanes else oc.ROAD_W[r["hw"]])
+        widths.append(min(max(r["w"], 3.0), 30.0))
+    good = [rr for rr, tp in zip(road_rects, road_top) if tp[0] > float(G(tp[1], tp[2])) + 0.03]
+    fill, FILL = stx.road_fill(drive, widths, G, road_rects, road_top, half, stats,
+                              exclude=shapely.union_all(good).buffer(-0.05) if good else None)
+    fill_tiles = fill.write(os.path.join(DATA, f"streets/{city}_roadfill.bin"))
+    print(f"  decks: {stats.get('elevated_ways')} ways / {stats.get('elevated_km')} km, {len(deck_drop)} boxes replaced; "
+          f"road fill {stats['road_fill_m2'] / 1e6:.2f} km2", flush=True)
+
+    def on_sw(x, y):
+        return shapely.contains_xy(SW, x, y)
+
+    def zfoot(x, y):
+        """Prop base: sidewalk top on the sidewalk, else the terrain (no 0.32 m float where there is no sidewalk)."""
+        return float(G(x, y)) + (SIDEWALK_TOP if bool(on_sw(x, y)) else 0.02)
 
     def curb_search(px, py, nx, ny, t0=1.0, t1=28.0, inset=0.7):
         """For rays p + t n (vectorised): first t where the ray enters the sidewalk, + inset. nan if none."""
@@ -451,7 +491,8 @@ def build(city, preview=None):
         stats[f"osm_{k}"] = len(nodes.get(k, []))
     stats["osm_named_pois"] = len(pois)
 
-    out = {"lamps": [], "lamp_heads": [], "signals": [], "signal_heads": [], "lens_red": [], "lens_green": [],
+    out = {"piers": out_pre.get("piers", []), "pier_caps": out_pre.get("pier_caps", []),
+           "lamps": list(out_pre["lamps"]), "lamp_heads": [], "signals": [], "signal_heads": [], "lens_red": [], "lens_green": [],
            "poles": [], "panels": [], "signs": [], "hydrants": [], "benches": [], "bins": [], "crosswalks": []}
 
     def add_sign(p, f, text, h, font, tc, bc, both=False, pad=0.22, ph=None, maxw=None, depth=0.06, panel=True, zt=0.0):
@@ -511,7 +552,7 @@ def build(city, preview=None):
                 continue
             pp = c + bis * tt
             corner_pts.append(pp)
-            g = float(G(pp[0], pp[1])) + SIDEWALK_TOP
+            g = zfoot(pp[0], pp[1])
             na, nb = drive[ra]["name"], drive[rb]["name"]
             if signal and placed < 4:
                 street = (a, ra) if placed % 2 == 0 else (b, rb)
@@ -523,7 +564,11 @@ def build(city, preview=None):
                 major = RANK.get(drive[street[1]]["hw"], 6) <= min(RANK.get(drive[r]["hw"], 6) for _, r in rays)
                 for off in (4.2, 6.4):
                     hp = pp + arm * off
-                    rec = r2((hp[0], hp[1], g + 5.6)) + [yaw_of(arm)]
+                    az = streetgeom_arm_z(off)
+                    # vertical heads hang from their hanger (top 0.72 m over the centre); Japanese horizontal heads
+                    # sit right under the arm (their half height is the 0.18 m housing depth once turned)
+                    hz = az - (0.20 if style["signal_horizontal"] else 0.68)
+                    rec = r2((hp[0], hp[1], g + hz)) + [yaw_of(arm)]
                     out["signal_heads"].append(rec)
                     out["lens_green" if major else "lens_red"].append(rec)
                 n_sig += 1
@@ -565,7 +610,7 @@ def build(city, preview=None):
                     cross = travel[0] * bis[1] - travel[1] * bis[0]        # > 0: right of travel (y south)
                     if (cross > 0) == (not lhs):
                         pp = c + bis * tt
-                        g = float(G(pp[0], pp[1])) + SIDEWALK_TOP
+                        g = zfoot(pp[0], pp[1])
                         out["poles"].append(r2((pp[0], pp[1], g)) + [0.0, 2.75])
                         if plate == 2:     # Japanese inverted triangle, text in the upper half
                             add_sign((pp[0], pp[1], g + 2.35), d, word, 0.17, 2, (0.98, 0.98, 0.98),
@@ -651,7 +696,7 @@ def build(city, preview=None):
         sel = sorted(grid.values())
         lamps = [lamps[i] for i in sel]
     for p, arm in lamps:
-        g = float(G(p[0], p[1])) + SIDEWALK_TOP
+        g = zfoot(p[0], p[1])
         out["lamps"].append(r2((p[0], p[1], g)) + [yaw_of(arm)])
     stats["lamps_total"] = len(lamps)
 
@@ -742,7 +787,7 @@ def build(city, preview=None):
         if not np.isfinite(tt[0]):
             continue
         p = q[0] + n * tt[0]
-        g = float(G(p[0], p[1])) + SIDEWALK_TOP
+        g = zfoot(p[0], p[1])
         out["poles"].append(r2((p[0], p[1], g)) + [0.0, 3.0])
         ref = (t.get("route_ref") or "").replace(";", "  ")
         add_sign((p[0], p[1], g + 2.55), d[0], ref[:22] if ref else "BUS STOP", 0.16, 0, (0.98, 0.98, 0.98),
@@ -758,14 +803,31 @@ def build(city, preview=None):
             hyd.append((cp[0] + rng.uniform(-1.5, 1.5), cp[1] + rng.uniform(-1.5, 1.5)))
     for x, y in hyd:
         if shapely.contains_xy(SW, x, y) or city != "newyork":
-            out["hydrants"].append(r2((x, y, float(G(x, y)) + SIDEWALK_TOP)) + [round(float(rng.uniform(0, 360)), 1)])
+            out["hydrants"].append(r2((x, y, zfoot(x, y))) + [round(float(rng.uniform(0, 360)), 1)])
     for key, dst in (("bench", "benches"), ("waste_basket", "bins")):
         for x, y, _ in nodes.get(key, []):
             q, d, _ = nearest_seg(np.array([x]), np.array([y]))
-            on_sw = bool(shapely.contains_xy(SW, x, y))
-            z = float(G(x, y)) + (SIDEWALK_TOP if on_sw else 0.0)
+            z = zfoot(x, y)
             out[dst].append(r2((x, y, z)) + [yaw_of(d[0])])
     stats.update(hydrants=len(out["hydrants"]), benches=len(out["benches"]), bins=len(out["bins"]))
+
+    # --- real bushes / hedges from OSM
+    bld_tree_ = bld_tree
+    fill_prep = FILL
+    shapely.prepare(fill_prep)
+
+    def blocked(X, Y):
+        pts = shapely.points(X, Y)
+        bad = np.zeros(len(X), bool)
+        for tr in (bld_tree_, road_tree):
+            pi, _ = tr.query(pts, predicate="within")
+            bad[pi] = True
+        bad |= shapely.contains_xy(fill_prep, X, Y)
+        bad |= shapely.contains_xy(deck_cover, X, Y) & False
+        return bad
+    bush_list, bst = stx.bushes(oc.load_elements(raw, "bush_*.json.gz"), proj, G, half, blocked, on_sw)
+    out["bushes"] = bush_list
+    stats.update(bst)
 
     # --- crosswalks from OSM footway=crossing ways over the road slabs
     cw = 0
@@ -796,10 +858,14 @@ def build(city, preview=None):
     stats["glyphs"] = len(atlas.cells)
     stats["glyph_quads"] = sum(len(s["t"].replace(" ", "")) * (2 if s["two"] else 1) for s in out["signs"])
     doc = {"version": VERSION, "city": city, "drop_boxes": drop, "sidewalk_top_m": SIDEWALK_TOP,
-           "sidewalk_tiles": tiles, "sidewalk_bin": sw_bin, "atlas": dict(atlas.meta(), png=png, cols=cols, size=size),
+           "sidewalk_tiles": tiles, "sidewalk_bin": sw_bin, "drop_cylinders": sorted(drop_cyl),
+           "deck_top_tiles": deck_top_tiles, "deck_top_bin": f"streets/{city}_decktop.bin",
+           "deck_side_tiles": deck_side_tiles, "deck_side_bin": f"streets/{city}_deckside.bin",
+           "road_fill_tiles": fill_tiles, "road_fill_bin": f"streets/{city}_roadfill.bin", "atlas": dict(atlas.meta(), png=png, cols=cols, size=size),
            "night": style["night"], "lamp_style": style["lamp"], "stats": stats, "drive": style["drive"],
            "signal_horizontal": style["signal_horizontal"],
-           "credits": ["Street furniture, business names, crossings: (c) OpenStreetMap contributors, ODbL 1.0"]
+           "credits": ["Street furniture, business names, crossings, bridges / ramps, hedges and shrubs: "
+                       "(c) OpenStreetMap contributors, ODbL 1.0"]
            + (["Sidewalks: NYC Planimetric Database (NYC Open Data, City of New York / OTI)"] if city == "newyork" else [])}
     doc.update(out)
     dst = os.path.join(DATA, f"{city}_street.json")

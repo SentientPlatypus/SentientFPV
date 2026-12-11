@@ -26,7 +26,7 @@ FOLDER = f"{ROOT}/Generated/Street"
 
 # cull distances (m): (start, end)
 CULL = {"glyph": (160, 230), "panel": (420, 600), "blade": (380, 520), "lamp": (900, 1200), "signal": (700, 950),
-        "small": (220, 320), "crosswalk": (1300, 1700), "pole": (500, 700)}
+        "small": (220, 320), "crosswalk": (1300, 1700), "pole": (500, 700), "bush": (500, 750)}
 
 GLYPH_HLSL = r"""
 float cols = max(Cols, 1.0);
@@ -198,13 +198,15 @@ def _tile_key(x, y, size=1000.0):
 
 # ----------------------------------------------------------------------------- sidewalks
 
-def _sidewalk_meshes(ctx, name, data, material):
-    path = os.path.join(ctx.data_dir, data["sidewalk_bin"])
+def _sidewalk_meshes(ctx, name, data, material, tiles_key="sidewalk_tiles", bin_key="sidewalk_bin", kind="Sidewalk"):
+    if not data.get(tiles_key):
+        return []
+    path = os.path.join(ctx.data_dir, data[bin_key])
     with open(path, "rb") as f:
         blob = f.read()
     out = []
     digest = assets.file_digest(path)
-    for t in data["sidewalk_tiles"]:
+    for t in data[tiles_key]:
         raw = zlib.decompress(blob[t["off"]:t["off"] + t["len"]])
         nv, nt = t["nv"], t["nt"]
         V = array.array("i"); V.frombytes(raw[:nv * 12])
@@ -222,7 +224,7 @@ def _sidewalk_meshes(ctx, name, data, material):
             tris = [(T[3 * i], T[3 * i + 1], T[3 * i + 2]) for i in range(nt)]
             return verts, norms, uvs, tris
         kx, ky = t["k"]
-        m = assets.generated_mesh(ctx.work, f"{ROOT}/Maps/{name}/Sidewalks", f"SM_{name}_Sidewalk_{kx}_{ky}", ctx.axis,
+        m = assets.generated_mesh(ctx.work, f"{ROOT}/Maps/{name}/{kind}", f"SM_{name}_{kind}_{kx}_{ky}", ctx.axis,
                                   build, f"{VERSION}sw{digest}_{ctx.axis.src}{ctx.axis.sign}", material, nanite_full=False)
         if m is not None:
             out.append((kx, ky, m))
@@ -285,6 +287,33 @@ def build(ctx, name, cfg, layout, data):
         if a is not None:
             ue.add_tags(a, STREET_TAG)
     n["sidewalk_tiles"] = len(tiles)
+
+    # continuous elevated decks (asphalt top + concrete sides / soffit / parapets), road fill, bridge columns
+    m_decktop = kit("decktop", "asphalt_02", (0.62, 0.62, 0.64), 600.0, dirt=0.1)
+    m_bridge = kit("bridgeconcrete", "concrete_wall_008", (0.70, 0.69, 0.66), 300.0, dirt=0.15)
+    m_fill = kit("asphaltfill", "asphalt_02", (0.62, 0.62, 0.64), 600.0, dirt=0.1)
+    for tk, bk, kind, mat in (("deck_top_tiles", "deck_top_bin", "DeckTop", m_decktop),
+                              ("deck_side_tiles", "deck_side_bin", "DeckSide", m_bridge),
+                              ("road_fill_tiles", "road_fill_bin", "RoadFill", m_fill)):
+        meshes = _sidewalk_meshes(ctx, name, data, mat, tk, bk, kind)
+        for kx, ky, mesh in meshes:
+            a = sm_actor(mesh, (0, 0, 0), (0, 0, 0), (1, 1, 1), f"{kind}_{kx}_{ky}", f"Street/{kind}", mat, True, True)
+            if a is not None:
+                ue.add_tags(a, STREET_TAG)
+        n[kind] = len(meshes)
+    pm = _mesh(ctx, "pier", m_bridge, collision=True)
+    _hism(pm, [_xf(r[0], r[1], r[2], 0.0, 2 * r[4], 2 * r[4], max(r[3] - r[2], 0.5)) for r in data.get("piers", [])],
+          "bridge_piers", m_bridge, (0, 0), shadows=True, collision=True)
+    _hism(prims["Box"], [_xf(r[0], r[1], r[2], r[3], 2.2, r[4], 1.2) for r in data.get("pier_caps", [])],
+          "bridge_pier_caps", m_bridge, (0, 0), shadows=True, collision=True)
+    n["piers"] = len(data.get("piers", []))
+
+    # real OSM hedges / shrubs
+    m_hedge = kit("hedge", "leafy_grass", (0.30, 0.42, 0.22), 120.0, rough=0.9, dirt=0.0)
+    bm = _mesh(ctx, "bush", m_hedge)
+    _hism(bm, [_xf(r[0], r[1], r[2], r[3], r[4], r[5], r[6]) for r in data.get("bushes", [])], "osm_bushes", m_hedge,
+          CULL["bush"], shadows=False)
+    n["bushes"] = len(data.get("bushes", []))
 
     # street lights
     pole = _mesh(ctx, "lamp_pole", m_metal, collision=True)

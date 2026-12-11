@@ -497,7 +497,8 @@ def build_map(ctx, name, cfg):
         from . import streets
         street = streets.load(ctx, cfg)
         if street is not None:
-            layout["_drop_boxes"] = set(street.get("drop_boxes", []))   # old lamp blocks, replaced by real lights
+            layout["_drop_boxes"] = set(street.get("drop_boxes", []))   # old lamps / deck boxes, replaced by the layer
+            layout["_drop_cylinders"] = set(street.get("drop_cylinders", []))
     open_clean_level(path)
     for txi, ty, mesh in tiles:
         sm_actor(mesh, (0, 0, 0), (0, 0, 0), (1, 1, 1), f"Terrain_{txi}_{ty}", "Terrain")

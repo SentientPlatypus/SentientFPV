@@ -160,7 +160,7 @@ def signal_pole():
     m = _M()
     m.tube([(0, 0, 0), (0, 0, 70)], [22, 19], seg=10)
     m.tube([(0, 0, 70), (0, 0, 670)], [15, 11], seg=10)
-    m.tube([(0, 0, 600), (380, 0, 612), (750, 0, 620)], [10, 8, 6], seg=8)
+    m.tube([(0, 0, 600), (380, 0, 612), (750, 0, 620)], [14, 11, 8], seg=8)   # thick enough to read from the air
     return m.out()
 
 
@@ -172,6 +172,27 @@ def signal_head():
         for s in (-1, 1):
             m.box(0, s * 21, z + 8, 30, 12, 4)       # visor
     m.box(0, 0, 62, 8, 8, 20)                        # hanger
+    return m.out()
+
+
+def pier():
+    """Bridge column: unit cylinder, 100 cm diameter, base at z = 0, 100 cm tall (scaled per instance)."""
+    m = _M()
+    m.tube([(0, 0, 0), (0, 0, 100)], [50, 50], seg=12)
+    return m.out()
+
+
+def bush():
+    """Shrub blob: lumpy, flat-bottomed, 100 cm wide, 100 cm tall, base at z = 0 (scaled per instance)."""
+    m = _M()
+    rnd = [0.93, 1.06, 0.97, 1.08, 0.9, 1.04, 1.0, 0.95, 1.07, 0.92, 1.03, 0.98]
+    m.ellipsoid(0, 0, 45, 50, 50, 55, 12, 6)
+    for k, (x, y, r) in enumerate(((22, 10, 30), (-18, 16, 28), (4, -22, 30))):
+        m.ellipsoid(x, y, 62 + 6 * (k % 2), r * rnd[k], r * rnd[k + 3], r * 0.8, 8, 5)
+    v = []
+    for (x, y, z) in m.v:
+        v.append((x, y, max(z, 0.0)))
+    m.v = v
     return m.out()
 
 
@@ -283,7 +304,7 @@ CROSSWALK_LEN_CM = 12 * 120.0
 
 MESHES = {
     "lamp_pole": lamp_pole, "lamp_head": lamp_head, "signal_pole": signal_pole, "signal_head": signal_head,
-    "lens": lens, "sign_pole": sign_pole, "glyph": glyph_quad, "octagon": octagon_plate, "triangle": triangle_plate, "hydrant": hydrant,
+    "lens": lens, "sign_pole": sign_pole, "glyph": glyph_quad, "octagon": octagon_plate, "triangle": triangle_plate, "pier": pier, "bush": bush, "hydrant": hydrant,
     "bench": bench, "bin": bin_, "crosswalk": crosswalk,
 }
 
