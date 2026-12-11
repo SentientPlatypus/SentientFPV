@@ -924,6 +924,20 @@ class City:
         return out
 
     # -- street beds
+    def drop_minor_service(self):
+        """Drop driveways, parking aisles, drive-throughs and private service roads from the street list."""
+        before = len(self.f["roads"])
+        self.f["roads"] = [(c, t) for c, t in self.f["roads"]
+                           if not (t.get("highway") == "service"
+                                   and (t.get("service") in ("parking_aisle", "driveway", "drive-through",
+                                                             "emergency_access") or t.get("access") == "private"))]
+        cls = {}
+        for _, t in self.f["roads"]:
+            cls[t["highway"]] = cls.get(t["highway"], 0) + 1
+        print(f"  {self.name}: {len(self.f['roads'])} street ways ({before - len(self.f['roads'])} driveways / parking "
+              "aisles dropped): " + ", ".join(f"{k} {v}" for k, v in sorted(cls.items(), key=lambda kv: -kv[1])[:9]),
+              flush=True)
+
     def flatten_roads(self, sigma_m=12.0, pad_m=1.5, classes=None):
         """Smooth the terrain under the at-grade streets (min of the terrain and a gaussian of it, so bumps go and
         nothing rises). The street slabs are straight boxes between sample points 0.12 m above the ground; on a

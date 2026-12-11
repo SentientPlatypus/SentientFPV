@@ -390,7 +390,9 @@ MAPS.update({
         {"bottom_km": 2.5, "height_km": 2.0},
         {"exposure_bias": 0.4, "bloom": 0.9, "saturation": 1.08, "contrast": 1.04, "white_temp": 6000,
          "vignette": 0.35, "tint": (1.03, 0.99, 0.92), "motion_blur": 0.15},
-        dict(_GLOW_BASE, flame=((1.0, 0.75, 0.2), 20.0), pool=((0.2, 0.8, 1.0), 6.0))),
+        dict(_GLOW_BASE, flame=((1.0, 0.75, 0.2), 20.0), pool=((0.2, 0.8, 1.0), 6.0)),
+        kit_scale={"road": (0.42, 0.42, 0.45)},   # darker asphalt so the full street grid reads against the ground
+        rough={"road": 0.45, "deck": 0.6}),       # wet asphalt, like NewYork
     # blue hour / early night by the bay
     "Singapore": _osm_city(
         "singapore.json", _osm_terrain(b_tint=(0.7, 0.95, 0.55)), {"color": (0.02, 0.06, 0.07)},
@@ -402,7 +404,9 @@ MAPS.update({
         {"exposure_bias": 1.0, "bloom": 1.1, "saturation": 1.1, "contrast": 1.08, "white_temp": 6200,
          "vignette": 0.4, "tint": (0.97, 0.98, 1.05), "motion_blur": 0.15},
         dict(_GLOW_BASE, pool=((0.2, 0.8, 1.0), 12.0), capsule=((0.8, 0.9, 1.0), 25.0),
-             tree_glow=((0.9, 0.2, 0.9), 25.0))),
+             tree_glow=((0.9, 0.2, 0.9), 25.0)),
+        kit_scale={"road": (0.42, 0.42, 0.45)},   # darker asphalt so the full street grid reads against the ground
+        rough={"road": 0.45, "deck": 0.6}),       # wet asphalt, like NewYork
     # night: neon, lamps and aviation lights; Fuji on the horizon to the WSW
     "Tokyo": _osm_city(
         "tokyo.json", _osm_terrain(a_tint=(0.7, 0.7, 0.74)), {"color": (0.02, 0.04, 0.06)},
@@ -416,6 +420,8 @@ MAPS.update({
         dict(_GLOW_BASE, neon_pink=((1.0, 0.1, 0.55), 35.0), neon_cyan=((0.1, 0.9, 1.0), 35.0),
              neon_yellow=((1.0, 0.85, 0.1), 30.0), neon_green=((0.2, 1.0, 0.3), 30.0),
              neon_red=((1.0, 0.1, 0.05), 35.0), neon_blue=((0.15, 0.3, 1.0), 35.0)),
+        kit_scale={"road": (0.42, 0.42, 0.45)},   # darker asphalt so the full street grid reads against the ground
+        rough={"road": 0.45, "deck": 0.6},        # wet asphalt, like NewYork
         backdrop={"texture": "snow_02", "tile": 9000.0, "tint": (0.8, 0.84, 0.95)}),
     # moody Pacific Northwest overcast with a low sun breaking through from the SW (late-afternoon sun breaks over
     # the Olympics), wet streets (low roughness on asphalt / decks / piers), Rainier and the Olympics on the horizon

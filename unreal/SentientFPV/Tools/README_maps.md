@@ -201,8 +201,10 @@ WA_KingCo_1_2021 EPT, needs `pip install "laspy[lazrs]"`, writes `lidar_*.npy` t
 landmarks from real dimensions, and optional real CC-BY models from `Tools/landmark_models/` (see its README).
 
 NewYork has its own module, `Tools/mapgen/newyork.py` (called by `osmcities.build_newyork`): the fetch adds the
-residential / unclassified / service streets for newyork (`FEAT_HW` in `osmcity_fetch.py`; the default list stops at
-tertiary), the 1 m 3DEP DEM, and the NYC Open Data footprints / planimetrics (`fetch_nyc_open`); setbacks from
+residential / unclassified / living_street / service streets for newyork, jakarta, singapore and tokyo
+(`FEAT_HW` in `osmcity_fetch.py`; the default list stops at tertiary, which drops most side streets). Those four
+cities drop driveways / parking aisles (`drop_minor_service`) and smooth the terrain under at-grade streets
+(`flatten_roads`), and use darker wet asphalt (`kit_scale` / `rough` in `maps_config.py`), the 1 m 3DEP DEM, and the NYC Open Data footprints / planimetrics (`fetch_nyc_open`); setbacks from
 `lidar_heights.py newyork` (~2.6 GB of the public NY_NewYorkCity EPT).
 
 Regenerate on the box (`pip install numpy scipy shapely pillow rasterio`):

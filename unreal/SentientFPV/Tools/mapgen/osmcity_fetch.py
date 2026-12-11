@@ -81,7 +81,7 @@ out tags geom qt;"""
 
 # extra street classes per city (the default list stops at tertiary, which drops most of a street grid: in Manhattan
 # and Brooklyn most cross streets are highway=residential / unclassified, and alleys are service)
-FEAT_HW = {"newyork": "|residential|unclassified|living_street|service"}
+FEAT_HW = {c: "|residential|unclassified|living_street|service" for c in ("newyork", "jakarta", "singapore", "tokyo")}
 
 
 def fetch_osm(names):
