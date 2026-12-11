@@ -1,3 +1,4 @@
+use gilrs::ev::AxisOrBtn;
 use gilrs::{Axis, Button, EventType, Gamepad, GamepadId, Gilrs};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -874,10 +875,22 @@ fn read_raw_channels(gp: &Gamepad) -> RawChannels {
     use radio::{decode_native, NativeElement};
     let mut raw = RawChannels::default();
     let state = gp.state();
+    // gilrs negates axes it maps to a stick Y (or D-pad Y) on Windows / Linux / macOS. Undo that so
+    // every channel reads straight from the radio's HID report: CH1 = HID axis 1, 1000..2000 us.
+    let undo_y = |code: gilrs::ev::Code, value: f32| -> f32 {
+        let reversed = cfg!(any(windows, target_os = "linux", target_os = "macos"));
+        match gp.axis_or_btn_name(code) {
+            Some(AxisOrBtn::Axis(Axis::LeftStickY | Axis::RightStickY | Axis::DPadY)) if reversed => -value,
+            _ => value,
+        }
+    };
+    // Every native code gilrs tracks is read, mapped or not: plain axes, hat switches, and axes that
+    // gilrs' default mapping turned into trigger buttons (CH4/CH5/CH7/CH8 of an 8-axis radio on WGI).
     for (code, data) in state.axes() {
         match decode_native(code.into_u32()) {
-            Some(NativeElement::Axis(i)) => raw.set_axis(i, data.value()),
-            Some(NativeElement::Switch(i)) => raw.set_axis(i + 8, data.value()),
+            Some(NativeElement::Axis(i)) => raw.set_axis(i, undo_y(code, data.value())),
+            // A hat shows as two axes; park them at the top so they never shadow a real channel.
+            Some(NativeElement::Switch(i)) => raw.set_axis(14 + i.min(1), undo_y(code, data.value())),
             Some(NativeElement::Button(i)) => raw.set_button(i, data.value() > 0.5),
             None => {}
         }
