@@ -15,6 +15,8 @@
 #include "Sound/SoundWaveProcedural.h"
 #include "UObject/ConstructorHelpers.h"
 #include "CollisionQueryParams.h"
+#include "Misc/CommandLine.h"
+#include "Misc/Parse.h"
 
 namespace
 {
@@ -474,6 +476,38 @@ void AFpvRunDirector::BuildRun()
 		{
 			break;
 		}
+	}
+	if (FParse::Param(FCommandLine::Get(), TEXT("FpvRunSelfTest")))
+	{
+		// Dev check: fly the generator 200 gates down the line and report how the placement held up.
+		const double T1 = FPlatformTime::Seconds();
+		int32 Placed = 0;
+		float MinAgl = 1.0e9f, SumAgl = 0.0f, MaxTurn = 0.0f, MaxHomeM = 0.0f;
+		for (int32 i = 0; i < 200; ++i)
+		{
+			const FCourseGate Before = Course.Last();
+			if (!AppendGate())
+			{
+				break;
+			}
+			++Placed;
+			const FCourseGate& Now = Course.Last();
+			float Ground = 0.0f;
+			if (SurfaceZ(Now.Xf.GetLocation(), Ground))
+			{
+				const float Agl = (static_cast<float>(Now.Xf.GetLocation().Z) - Ground) / 100.0f;
+				MinAgl = FMath::Min(MinAgl, Agl);
+				SumAgl += Agl;
+			}
+			const float Dot = static_cast<float>(FVector::DotProduct(Before.Xf.GetUnitAxis(EAxis::X), Now.Xf.GetUnitAxis(EAxis::X)));
+			MaxTurn = FMath::Max(MaxTurn, FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(Dot, -1.0f, 1.0f))));
+			MaxHomeM = FMath::Max(MaxHomeM, static_cast<float>(FVector::Dist2D(Now.Xf.GetLocation(), SpawnPoint)) / 100.0f);
+			// recycle the front gate so the pool stays small
+			ReleaseGate(Course[0].Actor.Get());
+			Course.RemoveAt(0);
+		}
+		UE_LOG(LogTemp, Log, TEXT("FPV run selftest: %s %d/200 gates placed in %.0f ms, AGL min %.1f m avg %.1f m, max turn %.0f deg, max %.0f m from spawn"),
+			*MapName, Placed, (FPlatformTime::Seconds() - T1) * 1000.0, MinAgl, Placed > 0 ? SumAgl / Placed : 0.0f, MaxTurn, MaxHomeM);
 	}
 	RefreshGateRoles();
 	UE_LOG(LogTemp, Log, TEXT("FPV run: new run on %s, %d gates placed in %.1f ms (best %d)"),
