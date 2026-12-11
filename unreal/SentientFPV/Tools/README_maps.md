@@ -13,7 +13,7 @@ Seven hand-designed FreeFly maps plus real-city maps from open data, built insid
 | 7 | **Snow** (`/Game/Maps/Snow`) | Alpine ridge at sunset, 3.2 km, 900 m of vertical | Spawn on the ridge, six couloirs down the north face, sparse pines, an abandoned chairlift (11 towers, one collapsed, swinging chairs), a frozen lake, 17 gates |
 | 8 | **City** (`/Game/Maps/City`) | Downtown at night, 1.3 km, lit windows, neon, aviation lights | 11 x 11 blocks with alleys, rooftops, water tanks and antennas; twin towers with skybridges and a tunnel through one; an open 4-deck parking structure; a skeleton building with an atrium dive; a tower crane; 12 gates |
 | 9 | **LosAngeles** (`/Game/Maps/LosAngeles`) | Real Los Angeles from USGS elevation + OpenStreetMap, late-afternoon smoggy sun, 14 km (28 km of LA at 1:2, heights x0.6) | Santa Monica / Venice beach and pier (wheel + coaster), Downtown towers at their OSM heights with crowns / helipads, elevated freeways and interchanges with lights, the concrete LA River and Ballona Creek channels, Griffith-style observatory on its ridge, a hillside letter sign reading SENTIENT, palm boulevards, power-line towers, parking structures, billboards; ~24 gates (tower gaps, a tower dive, freeway underpasses, the river channel, under the pier, the sign slot, the observatory) |
-| 0 | **NewYork** (`/Game/Maps/NewYork`) | Real Lower / Midtown Manhattan + Brooklyn waterfront from USGS 3DEP + OpenStreetMap, blue hour, 10 km at 1:1 | Battery spawn facing a generic harbour statue on its island, the two big East River suspension bridges (fly under the spans and through the towers), Wall St / Broadway canyons, an elevated park on old rail viaduct, rooftop water tanks, piers, aviation-lit towers; ~22 gates |
+| 0 | **NewYork** (`/Game/Maps/NewYork`) | Real Lower / Midtown Manhattan + Brooklyn waterfront, 10 km at 1:1, blue hour with wet asphalt: USGS 3DEP 1 m lidar DEM, the full OSM street grid (16k ways) at curb-to-curb widths from the NYC planimetric roadbed, 93k buildings at NYC Open Data roof heights with lidar setbacks (670 stepped towers) | Battery spawn facing the harbour statue; One World Trade Center (tapered shaft, 541 m spire), Empire State mast, Chrysler crown and needle, Washington Square Arch up Fifth Avenue, Times Square light panels (no text), Brooklyn / Manhattan / Williamsburg suspension bridges, Wall St / Broadway canyons, the High Line, rooftop water tanks, piers; 29 gates; optional CC-BY models for One WTC / Empire State / Chrysler (Tools/landmark_models) |
 | - | **Jakarta** (`/Game/Maps/Jakarta`) | Real central Jakarta from Copernicus GLO-30 + OpenStreetMap, hazy late-afternoon sun, 9 km | A 115 m obelisk with a gold flame on the big square (dive gate), the Thamrin / Sudirman tower corridor and SCBD, the roundabout fountain, toll-road flyovers on pillars, dense clay / tin kampung roofscape, canals, palms; ~20 gates |
 | - | **Singapore** (`/Game/Maps/Singapore`) | Real Marina Bay / CBD from Copernicus GLO-30 + OpenStreetMap, blue hour, 8 km | Three-tower hotel with a sky deck and pool, glowing steel "supertree" grove, a giant observation wheel, glass domes, the reservoir bay, river bridges, CBD towers; ~19 gates |
 | - | **Tokyo** (`/Game/Maps/Tokyo`) | Real central Tokyo (Shinjuku to the river towers) from Copernicus GLO-30 + OpenStreetMap, night, 12 km | A red / white 333 m lattice tower, a 634 m broadcast tower, stacked elevated expressways, the scramble crossing, Shinjuku / Shibuya towers, generic neon signs (no real brands), the palace moat, the bay; Fuji-shaped backdrop on the horizon; ~20 gates |
@@ -200,12 +200,17 @@ Seattle has its own module, `Tools/mapgen/seattle.py` (called by `osmcities.buil
 WA_KingCo_1_2021 EPT, needs `pip install "laspy[lazrs]"`, writes `lidar_*.npy` to `$FPV_CITY_RAW/seattle`), all
 landmarks from real dimensions, and optional real CC-BY models from `Tools/landmark_models/` (see its README).
 
+NewYork has its own module, `Tools/mapgen/newyork.py` (called by `osmcities.build_newyork`): the fetch adds the
+residential / unclassified / service streets for newyork (`FEAT_HW` in `osmcity_fetch.py`; the default list stops at
+tertiary), the 1 m 3DEP DEM, and the NYC Open Data footprints / planimetrics (`fetch_nyc_open`); setbacks from
+`lidar_heights.py newyork` (~2.6 GB of the public NY_NewYorkCity EPT).
+
 Regenerate on the box (`pip install numpy scipy shapely pillow rasterio`):
 
 ```bash
 cd /workspace/SentientFPV/unreal/SentientFPV/Tools/mapgen
 python3 osmcity_fetch.py newyork jakarta singapore tokyo seattle
-python3 lidar_heights.py seattle
+python3 lidar_heights.py seattle newyork
 python3 osmcities_main.py --only NewYork,Jakarta,Singapore,Tokyo,Seattle --preview /workspace/fpv-maps-preview
 ```
 

@@ -452,7 +452,7 @@ def gate_row(x, y, z, yaw, w=4.0, h=4.0, color=0, pitch=0.0):
 
 ROAD_W = {"motorway": 11.0, "trunk": 14.0, "primary": 14.0, "secondary": 11.0, "tertiary": 9.0,
           "motorway_link": 7.0, "trunk_link": 7.0, "primary_link": 7.0, "secondary_link": 6.5, "tertiary_link": 6.0,
-          "pedestrian": 6.0}
+          "pedestrian": 6.0, "residential": 8.5, "unclassified": 7.5, "living_street": 6.0, "service": 5.0}
 RAIL_W = {"rail": 4.6, "subway": 4.6, "light_rail": 4.4, "monorail": 2.6, "narrow_gauge": 3.6, "tram": 0.0}
 WATERWAY_W = {"river": 30.0, "canal": 14.0, "stream": 4.0, "drain": 4.0, "dock": 20.0}
 PARK_CAT = {
@@ -922,6 +922,33 @@ class City:
         self.stats.update({"buildings": len(out), "building_boxes": nbox, "roofs": nroof, "merged_blocks": len(merged)})
         print(f"  {self.name}: {len(out)} buildings -> {nbox} blocks + {nroof} roofs", flush=True)
         return out
+
+    # -- street beds
+    def flatten_roads(self, sigma_m=12.0, pad_m=1.5, classes=None):
+        """Smooth the terrain under the at-grade streets (min of the terrain and a gaussian of it, so bumps go and
+        nothing rises). The street slabs are straight boxes between sample points 0.12 m above the ground; on a
+        bumpy lidar DEM the terrain otherwise pokes through them and the streets look missing."""
+        from rasterio import features
+        from rasterio.transform import Affine
+        shapes = []
+        for c, t in self.f["roads"]:
+            if t.get("bridge") not in (None, "no") or t.get("tunnel") not in (None, "no") or len(c) < 2:
+                continue
+            if classes and t.get("highway") not in classes:
+                continue
+            w = parse_len(t.get("width")) or ROAD_W.get(t.get("highway"), 8.0)
+            shapes.append((shapely.LineString(c).buffer(w / 2 + pad_m, cap_style=2), 1))
+        if not shapes:
+            return 0
+        sp = self.sp
+        tr = Affine(sp, 0, -self.half - sp / 2, 0, sp, -self.half - sp / 2)     # rows run +y (south)
+        m = features.rasterize(shapes, out_shape=self.Z.shape, transform=tr, dtype=np.uint8).astype(bool)
+        m &= ~self.Wm
+        Zs = ndimage.gaussian_filter(self.Z, sigma_m / sp)
+        self.Z = np.where(m, np.minimum(self.Z, Zs), self.Z)
+        self.stats["flattened_street_cells"] = int(m.sum())
+        print(f"  {self.name}: street beds smoothed on {int(m.sum())} terrain cells", flush=True)
+        return int(m.sum())
 
     # -- roads, viaducts, rail
     def build_transport(self, road_mat="road", deck_mat="deck", barrier_mat="deck", pillar_mat="pillar",

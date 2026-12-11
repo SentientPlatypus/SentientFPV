@@ -383,6 +383,13 @@ def nyc_details(city):
 
 
 def build_newyork():
+    """NewYork lives in newyork.py (full street grid at planimetric widths, NYC footprint heights, lidar setbacks,
+    procedural landmarks from real dimensions); the older version is below."""
+    import newyork
+    return newyork.build()
+
+
+def build_newyork_v1():
     t0 = time.time()
     c = City("NewYork", 40.7300, -73.9950, 5000.0, os.path.join(RAW, "newyork"), seed=4001)
     c.night = True

@@ -1,4 +1,4 @@
-"""Real building heights for the Seattle map from the USGS 3DEP lidar point cloud (WA_KingCo_1_2021, public domain),
+"""Real building heights for the Seattle and NewYork maps from the USGS 3DEP lidar point cloud (WA_KingCo_1_2021, public domain),
 read straight from the public Entwine Point Tile (EPT) copy on AWS (s3://usgs-lidar-public, no account needed).
 
 Only the classified points matter: class 2 (ground), class 17 (bridge deck) and the above-ground surface (class 6
@@ -11,6 +11,7 @@ grid (x east, y south, like osmcity.Proj) into
 in $FPV_CITY_RAW/<city>/. osmcity.City.lidar_heights() then gives every OSM footprint its measured roof height.
 
     python3 lidar_heights.py seattle            # ~2 GB of LAZ, 10-20 min
+    python3 lidar_heights.py newyork            # NY_NewYorkCity (USGS 3DEP), public domain
 Needs laspy[lazrs] and numpy.
 """
 import concurrent.futures as cf
@@ -25,8 +26,10 @@ import urllib.request
 import numpy as np
 
 OUT = os.environ.get("FPV_CITY_RAW", "/workspace/fpv-cities-data")
-EPT = {"seattle": "https://s3-us-west-2.amazonaws.com/usgs-lidar-public/WA_KingCo_1_2021"}
-CITY = {"seattle": (47.6120, -122.3420, 5750.0)}
+EPT = {"seattle": "https://s3-us-west-2.amazonaws.com/usgs-lidar-public/WA_KingCo_1_2021",
+       "newyork": "https://s3-us-west-2.amazonaws.com/usgs-lidar-public/NY_NewYorkCity"}
+CITY = {"seattle": (47.6120, -122.3420, 5750.0), "newyork": (40.7300, -73.9950, 5250.0)}
+DEPTH = {"seattle": 9, "newyork": 12}
 K_LAT = 111320.0
 R = 6378137.0
 
@@ -75,8 +78,9 @@ def nodes(base, bounds, box, max_depth):
     return out
 
 
-def main(name, max_depth=9, res_m=1.5, gres_m=4.0):
+def main(name, max_depth=None, res_m=1.5, gres_m=4.0):
     import laspy
+    max_depth = max_depth or DEPTH.get(name, 9)
     lat0, lon0, half = CITY[name]
     base = EPT[name]
     meta = json.loads(get(base + "/ept.json"))
@@ -94,24 +98,27 @@ def main(name, max_depth=9, res_m=1.5, gres_m=4.0):
     nr = int(math.ceil(2 * half / 2.0))
     rmax = np.full(nr * nr, -1e9, np.float32)          # class 17 bridge decks, 2 m cells
     stats = {"bytes": 0, "pts": 0, "bld": 0, "gnd": 0, "bridge": 0}
+    hist = np.zeros(256, np.int64)
 
     def work(k):
         body = get(f"{base}/ept-data/{k}.laz")
         las = laspy.read(io.BytesIO(body))
         cls = np.asarray(las.classification)
+        h = np.bincount(cls, minlength=256)
         keep = (cls == 1) | (cls == 6) | (cls == 2) | (cls == 17)
         x, y, z = np.asarray(las.x)[keep], np.asarray(las.y)[keep], np.asarray(las.z)[keep].astype(np.float32)
         lon = np.degrees(x / R)
         lat = np.degrees(2 * np.arctan(np.exp(y / R)) - math.pi / 2)
         lx = (lon - lon0) * kx
         ly = -(lat - lat0) * K_LAT
-        return len(body), len(cls), cls[keep], lx, ly, z
+        return len(body), len(cls), cls[keep], lx, ly, z, h
 
     t0 = time.time()
     done = 0
     with cf.ThreadPoolExecutor(24) as ex:
-        for nbytes, npts, c, lx, ly, z in ex.map(work, [k for k, _ in ks]):
+        for nbytes, npts, c, lx, ly, z, h in ex.map(work, [k for k, _ in ks]):
             done += 1
+            hist[:len(h)] += h[:256]
             stats["bytes"] += nbytes
             stats["pts"] += npts
             ok = (np.abs(lx) < half) & (np.abs(ly) < half)
@@ -145,7 +152,7 @@ def main(name, max_depth=9, res_m=1.5, gres_m=4.0):
     np.save(os.path.join(d, "lidar_bridge.npy"), rm)
     with open(os.path.join(d, "lidar_meta.json"), "w") as f:
         json.dump({"source": base, "lat0": lat0, "lon0": lon0, "half": half, "res_m": res_m, "gres_m": gres_m,
-                   "max_depth": max_depth, **stats}, f)
+                   "max_depth": max_depth, "classes": {int(i): int(v) for i, v in enumerate(hist) if v}, **stats}, f)
     print(f"{name}: done in {time.time() - t0:.0f}s, {stats}", flush=True)
 
 

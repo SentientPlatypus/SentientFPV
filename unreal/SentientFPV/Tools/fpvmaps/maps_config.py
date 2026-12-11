@@ -375,7 +375,11 @@ MAPS.update({
         {"bottom_km": 2.0, "height_km": 2.5},
         {"exposure_bias": 0.9, "bloom": 1.0, "saturation": 1.05, "contrast": 1.08, "white_temp": 6200,
          "vignette": 0.4, "tint": (0.97, 0.98, 1.04), "motion_blur": 0.15},
-        dict(_GLOW_BASE, torch=((1.0, 0.7, 0.25), 30.0))),
+        dict(_GLOW_BASE, torch=((1.0, 0.7, 0.25), 30.0), neon_pink=((1.0, 0.1, 0.55), 30.0),
+             neon_cyan=((0.1, 0.9, 1.0), 30.0), neon_yellow=((1.0, 0.85, 0.1), 26.0), neon_green=((0.2, 1.0, 0.3), 26.0),
+             neon_red=((1.0, 0.1, 0.05), 30.0), neon_blue=((0.15, 0.3, 1.0), 30.0)),
+        kit_scale={"road": (0.42, 0.42, 0.45)},   # darker asphalt so streets read against the pale sidewalk terrain
+        rough={"road": 0.45, "deck": 0.6}),   # blue hour after rain: the lamps and Times Square reflect in the asphalt
     # hazy late afternoon, warm sun low in the west over the city
     "Jakarta": _osm_city(
         "jakarta.json", _osm_terrain(a_tint=(0.86, 0.84, 0.8), b_tint=(0.7, 0.95, 0.5)), {"color": (0.06, 0.08, 0.05)},

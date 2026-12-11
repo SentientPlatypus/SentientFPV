@@ -19,8 +19,29 @@ under the same ODbL 1.0 terms. Any public build or distribution of these maps mu
 
 - United States: USGS 3D Elevation Program (3DEP), 1/3 arc-second seamless DEM via the 3DEP ImageServer.
   Public domain (U.S. Government work). https://www.usgs.gov/3d-elevation-program
-- NewYork and the Rainier / Olympics backdrops: USGS 3DEP 1/3 arc-second tiles (public domain).
-- Seattle terrain: USGS 3DEP 1 m lidar-derived DEM (3DEP ImageServer, resampled to 5.4 m), public domain.
+- The Rainier / Olympics backdrops: USGS 3DEP 1/3 arc-second tiles (public domain).
+- Seattle and NewYork terrain: USGS 3DEP 1 m lidar-derived DEM (3DEP ImageServer, resampled to 5.4 m / 4.9 m),
+  public domain.
+- Jakarta, Singapore, Tokyo and the Fuji backdrop, and elsewhere (when a city config uses `"dem": "copernicus"`): Copernicus GLO-30 DEM,
+  (c) DLR e.V. 2010-2014 and (c) Airbus Defence and Space GmbH 2014-2018, provided under COPERNICUS by the
+  European Union and ESA; all rights reserved. Free use with attribution.
+
+## NYC Open Data (NewYork street widths and building heights)
+
+`newyork.*` uses two City of New York datasets from NYC Open Data (Office of Technology and Innovation). NYC Open
+Data states "There are no restrictions on the use of Open Data" (https://www.nyc.gov/opendata/get-started/FAQs);
+credited as courtesy:
+- Building Footprints (`5zhs-2jue`): current roof height per building (`height_roof`), matched to the OSM footprints.
+- NYC Planimetric Database: Roadbed (`i36f-5ih7`): curb-to-curb street widths (measured along each OSM centreline).
+  Sidewalk (`52n9-sdep`) and Median (`ees7-4ufv`) are downloaded too, for later use.
+
+## Lidar (NewYork building setbacks)
+
+Tower setbacks in `newyork.*` come from the USGS 3DEP lidar point cloud **NY_NewYorkCity** (USGS Entwine Point
+Tile, https://s3-us-west-2.amazonaws.com/usgs-lidar-public/NY_NewYorkCity), public domain. It predates part of the
+skyline (e.g. 30 Hudson Yards is missing), so a building whose lidar top disagrees with the NYC footprint height is
+built from the footprint height without setbacks. In this point cloud class 17 is not bridge decks, so no bridge
+decks are taken from it.
 
 ## Lidar (Seattle building and bridge heights)
 
@@ -29,9 +50,6 @@ point cloud **WA_KingCo_1_2021** (King County 2021, USGS Entwine Point Tile on t
 https://s3-us-west-2.amazonaws.com/usgs-lidar-public/WA_KingCo_1_2021). Public domain (U.S. Government work /
 3DEP). Only derived per-building numbers are stored; no point data is in the repo. Script:
 `Tools/mapgen/lidar_heights.py`.
-- Jakarta, Singapore, Tokyo and the Fuji backdrop, and elsewhere (when a city config uses `"dem": "copernicus"`): Copernicus GLO-30 DEM,
-  (c) DLR e.V. 2010-2014 and (c) Airbus Defence and Space GmbH 2014-2018, provided under COPERNICUS by the
-  European Union and ESA; all rights reserved. Free use with attribution.
 
 Sea floor depths are synthetic (a sloping shelf from the coastline), not survey data.
 
@@ -47,6 +65,14 @@ Sketchfab, CC-BY 4.0 (https://sketchfab.com/3d-models/space-needle-c27d90cadcf64
 attribution in the credits if a build ships with it.
 
 ## Not used
+
+NewYork: the NYC DoITT / OTI 3-D Building Model (2014 LoD2 CityGML / multipatch, also NYC Open Data, usable) and
+TUM's CityGML LoD2 conversion of it were not used for geometry: the roof surfaces are from 2014 (no Hudson Yards and
+other post-2014 towers) and per-surface roofs would blow the instance budget; the current footprint heights plus the
+lidar setbacks give the same stepped massing as boxes. Sketchfab models by CMBC / Brian Trepanier (Empire State,
+Brooklyn Bridge, Manhattan Bridge) and the "photogrammetry" city meshes (truekit, jack.simmons) are not used because
+they appear to be captures of Google / Apple 3D meshes. mohamedhussien's Empire State / Chrysler / Flatiron models are
+tagged "scanning" with unclear provenance; also skipped.
 
 Seattle: no Google Photorealistic 3D Tiles, Apple or Bing meshes, no game rips (e.g. driving-game Seattle maps on
 Sketchfab), no NC/ND models, and no Trimble 3D Warehouse models (not CC licensed). The City of Seattle 2012 roof

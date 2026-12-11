@@ -53,7 +53,7 @@ def query(q, dest):
 
 FEAT = """[out:json][timeout:900][maxsize:2000000000][bbox:{b}];
 (
- way["highway"~"^(motorway|trunk|primary|secondary|tertiary|motorway_link|trunk_link|primary_link|secondary_link|tertiary_link|pedestrian)$"];
+ way["highway"~"^(motorway|trunk|primary|secondary|tertiary|motorway_link|trunk_link|primary_link|secondary_link|tertiary_link|pedestrian{hw})$"];
  way["railway"~"^(rail|subway|light_rail|monorail|narrow_gauge|tram|abandoned|disused)$"];
  way["natural"~"^(water|coastline|wood|scrub|beach|sand|tree_row)$"];
  relation["natural"~"^(water|wood|beach)$"];
@@ -79,6 +79,11 @@ BLD = """[out:json][timeout:900][maxsize:2000000000][bbox:{b}];
 ( way["building"]; way["building:part"]; relation["building"]; relation["building:part"]; );
 out tags geom qt;"""
 
+# extra street classes per city (the default list stops at tertiary, which drops most of a street grid: in Manhattan
+# and Brooklyn most cross streets are highway=residential / unclassified, and alleys are service)
+FEAT_HW = {"newyork": "|residential|unclassified|living_street|service"}
+
+
 def fetch_osm(names):
     for name in names:
         lat, lon, half, tile = CITIES[name]
@@ -91,7 +96,8 @@ def fetch_osm(names):
             for j in range(kf):
                 ts = s + (n - s) * i / kf; tn = s + (n - s) * (i + 1) / kf
                 tw = w + (e - w) * j / kf; te = w + (e - w) * (j + 1) / kf
-                query(FEAT.format(b=f"{ts:.6f},{tw:.6f},{tn:.6f},{te:.6f}"), os.path.join(d, f"feat_{i}_{j}.json.gz"))
+                query(FEAT.format(b=f"{ts:.6f},{tw:.6f},{tn:.6f},{te:.6f}", hw=FEAT_HW.get(name, "")),
+                      os.path.join(d, f"feat_{i}_{j}.json.gz"))
         k = int(math.ceil(2 * (half + MARGIN) / tile))
         for i in range(k):
             for j in range(k):
@@ -215,13 +221,13 @@ def sample_3dep_is(lat0, lon0, half, n, res_m=2.5, chunk=1000):
 
 
 DEM_CITIES = {
-    "newyork": (40.7300, -73.9950, 5000, usgs_url),
+    "newyork": (40.7300, -73.9950, 5000, "3dep_1m"),
     "jakarta": (-6.2000, 106.8220, 4500, cop_url),
     "singapore": (1.2850, 103.8550, 4000, cop_url),
     "tokyo": (35.6840, 139.7490, 6000, cop_url),
     "seattle": (47.6120, -122.3420, 5500, "3dep_1m"),
 }
-DEM_N = {"seattle": 4097}   # 2.8 m samples of the 1 m lidar DEM (default 1025)
+DEM_N = {"seattle": 4097, "newyork": 4097}   # 2.8 m samples of the 1 m lidar DEM (default 1025)
 BACKDROPS = {  # name: lat, lon, half_m, n
     "rainier": (46.8529, -121.7604, 14000, 513, usgs_url),
     "fuji": (35.3606, 138.7274, 16000, 513, cop_url),
@@ -250,9 +256,54 @@ def fetch_dem(names):
         print(f"  {name}: {np.nanmin(Z):.1f}..{np.nanmax(Z):.1f}", flush=True)
 
 
+# NYC Open Data (no restrictions on use: https://www.nyc.gov/opendata/get-started/FAQs), Socrata GeoJSON export
+NYC_OPEN = {  # file: (dataset id, columns)
+    "nyc_footprints": ("5zhs-2jue", "the_geom,bin,height_roof,ground_elevation,construction_year,feature_code,last_status_type"),
+    "nyc_roadbed": ("i36f-5ih7", "the_geom,feat_code,sub_code"),
+    "nyc_sidewalk": ("52n9-sdep", "the_geom,feat_code"),
+    "nyc_median": ("ees7-4ufv", "the_geom,feat_code"),
+}
+
+
+def fetch_nyc_open(name="newyork", page=40000):
+    lat, lon, half, _ = CITIES[name]
+    s, w, n, e = bbox(lat, lon, half + MARGIN)
+    d = os.path.join(OUT, name)
+    os.makedirs(d, exist_ok=True)
+    for fn, (ds, cols) in NYC_OPEN.items():
+        dest = os.path.join(d, fn + ".json.gz")
+        if os.path.exists(dest):
+            continue
+        feats, off = [], 0
+        while True:
+            q = urllib.parse.urlencode({"$select": cols, "$where": f"within_box(the_geom, {n}, {w}, {s}, {e})",
+                                        "$limit": page, "$offset": off, "$order": ":id"})
+            url = f"https://data.cityofnewyork.us/resource/{ds}.geojson?{q}"
+            for a in range(6):
+                try:
+                    req = urllib.request.Request(url, headers={"User-Agent": "SentientFPV-mapgen/1.0"})
+                    with urllib.request.urlopen(req, timeout=600) as r:
+                        got = json.loads(r.read())["features"]
+                    break
+                except Exception as ex:
+                    print(f"  {fn} offset {off} attempt {a}: {ex}", flush=True)
+                    time.sleep(10 + 10 * a)
+            else:
+                raise RuntimeError(f"{fn}: download failed")
+            feats += got
+            off += page
+            print(f"  {fn}: {len(feats)}", flush=True)
+            if len(got) < page:
+                break
+        with gzip.open(dest, "wt") as fh:
+            json.dump({"type": "FeatureCollection", "features": feats}, fh)
+
+
 if __name__ == "__main__":
     sel = sys.argv[1:] or list(CITIES)
     fetch_osm(sel)
     fetch_relations(sel)
     fetch_dem(sel)
+    if "newyork" in sel:
+        fetch_nyc_open("newyork")
     print("ALL DONE", flush=True)

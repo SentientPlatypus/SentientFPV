@@ -167,12 +167,14 @@ class Lidar:
 HOUSES = ("house", "detached", "garage", "garages", "shed", "residential", "semidetached_house", "terrace")
 
 
-def lidar_buildings(c, lid):
-    """Measured heights for every footprint; stepped parts for big towers (setbacks straight from the lidar surface)."""
+def lidar_buildings(c, lid, ref=None, tol=(6.0, 0.15)):
+    """Measured heights for every footprint; stepped parts for big towers (setbacks straight from the lidar surface).
+    ref(r) -> a trusted current roof height (m) or None: when the lidar disagrees by more than tol (abs m, fraction)
+    the building changed after the flight, so the reference height wins and no setbacks are taken."""
     from rasterio import features
     from rasterio.transform import from_origin
     out = []
-    n_meas = n_steps = n_keep = 0
+    n_meas = n_steps = n_keep = n_ref = 0
     Zs = ndimage.gaussian_filter(c.Z, 2.0)
     for r in c.recs:
         p = r["poly"]
@@ -197,6 +199,13 @@ def lidar_buildings(c, lid):
         hm = float(np.percentile(hv, q))
         if r.get("kind") in HOUSES:
             hm = min(hm, max(12.0, float(np.percentile(hv, 50)) + 2.0))     # tree crowns over small roofs
+        rh = ref(r) if ref is not None else None
+        if rh is not None and abs(float(np.percentile(hv, 98)) - rh) > max(tol[0], tol[1] * rh) \
+                and abs(hm - rh) > max(tol[0], tol[1] * rh):
+            r["h"] = float(rh)
+            n_ref += 1
+            out.append(r)
+            continue
         r["h"] = float(min(hm, 300.0))
         r["lidar"] = True
         n_meas += 1
@@ -242,8 +251,10 @@ def lidar_buildings(c, lid):
     c.stats["lidar_buildings"] = n_meas
     c.stats["lidar_stepped"] = n_steps
     c.stats["lidar_missing"] = n_keep
-    print(f"  Seattle: lidar heights for {n_meas} footprints, {n_steps} stepped towers, {n_keep} not in the 2021 lidar",
-          flush=True)
+    if ref is not None:
+        c.stats["lidar_superseded"] = n_ref
+    print(f"  {c.name}: lidar heights for {n_meas} footprints, {n_steps} stepped towers, {n_keep} not in the lidar, "
+          f"{n_ref} rebuilt since (reference height)", flush=True)
 
 
 def plateaus(hv, bin_m=3.0, min_share=0.07):
