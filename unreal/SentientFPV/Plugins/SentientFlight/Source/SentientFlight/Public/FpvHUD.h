@@ -23,6 +23,14 @@ protected:
 	void DrawVelocity(float SpeedCms);
 	void DrawMotorOutputs(float M1, float M2, float M3, float M4);
 
+	// Run Mode
+	void DrawRun(const class AFpvRunDirector* Run);
+	void DrawRunMarkers(const class AFpvRunDirector* Run, float S);
+	void DrawRunOver(const class AFpvRunDirector* Run, float S);
+	/** Text with a drop shadow; centered on X when bCenter. */
+	void DrawRunText(const FString& Text, float X, float Y, float Scale, const FLinearColor& Color, bool bCenter = true);
+	void DrawRunLine(const FVector2D& A, const FVector2D& B, const FLinearColor& Color, float Thickness);
+
 private:
 	UPROPERTY()
 	AFpvDronePawn* CachedDrone = nullptr;

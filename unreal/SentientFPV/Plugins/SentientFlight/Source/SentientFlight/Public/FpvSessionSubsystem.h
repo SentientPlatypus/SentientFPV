@@ -17,4 +17,7 @@ class SENTIENTFLIGHT_API UFpvSessionSubsystem : public UGameInstanceSubsystem
 public:
 	/** False until a map has been picked from the main menu (or the menu was skipped with -FpvNoMenu). */
 	bool bFlightStarted = false;
+
+	/** Run Mode (endless gate course) instead of Free Fly; kept across map changes. -FpvRun turns it on. */
+	bool bRunMode = false;
 };

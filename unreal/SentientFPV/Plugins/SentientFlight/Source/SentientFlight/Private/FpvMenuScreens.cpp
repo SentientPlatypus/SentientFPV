@@ -3,6 +3,7 @@
 #include "FpvMenuWidgets.h"
 #include "FpvInputManager.h"
 #include "FpvSessionSubsystem.h"
+#include "FpvRunDirector.h"
 #include "Engine/World.h"
 #include "Framework/Application/SlateApplication.h"
 #include "GameFramework/PlayerController.h"
@@ -10,6 +11,7 @@
 #include "Misc/PackageName.h"
 #include "Widgets/SBoxPanel.h"
 #include "Widgets/SOverlay.h"
+#include "Widgets/SNullWidget.h"
 #include "Widgets/Layout/SBorder.h"
 #include "Widgets/Layout/SBox.h"
 #include "Widgets/Layout/SGridPanel.h"
@@ -212,7 +214,8 @@ TSharedRef<SWidget> SFpvMenuRoot::BuildScreen(EFpvMenuScreen Screen)
 	switch (Screen)
 	{
 	case EFpvMenuScreen::Main: return BuildMain();
-	case EFpvMenuScreen::MapPicker: return BuildMapPicker();
+	case EFpvMenuScreen::MapPicker: return BuildMapPicker(false);
+	case EFpvMenuScreen::RunMapPicker: return BuildMapPicker(true);
 	case EFpvMenuScreen::Settings: return BuildSettings();
 	case EFpvMenuScreen::InputTest: return BuildInputTest();
 	case EFpvMenuScreen::Pause:
@@ -364,11 +367,12 @@ TSharedRef<SWidget> SFpvMenuRoot::BuildMain()
 		.OnClicked([this]() { GoTo(EFpvMenuScreen::MapPicker, true); });
 	TSharedRef<SFpvTile> Run = SNew(SFpvTile)
 		.Title(TEXT("RUN"))
-		.Subtitle(TEXT("Endless gate racing through generated worlds. One more run."))
-		.Badge(TEXT("COMING SOON"))
+		.Subtitle(TEXT("Endless procedural gate racing on any map. Beat the clock, chain the streak. One more run."))
+		.Badge(TEXT("PLAY"))
 		.Size(FVector2D(406.0f, 168.0f))
 		.TitleSize(32)
-		.bEnabled(false);
+		.Accent(FLinearColor(1.0f, 0.55f, 0.06f, 1.0f))
+		.OnClicked([this]() { GoTo(EFpvMenuScreen::RunMapPicker, true); });
 	TSharedRef<SFpvTile> War = SNew(SFpvTile)
 		.Title(TEXT("WAR"))
 		.Subtitle(TEXT("Kamikaze FPV strike missions."))
@@ -446,7 +450,7 @@ TSharedRef<SWidget> SFpvMenuRoot::BuildMain()
 // Map picker
 // ---------------------------------------------------------------------------------------------
 
-TSharedRef<SWidget> SFpvMenuRoot::BuildMapPicker()
+TSharedRef<SWidget> SFpvMenuRoot::BuildMapPicker(bool bRun)
 {
 	AFpvDronePawn* P = Pawn.Get();
 	TSharedRef<SUniformGridPanel> Grid = SNew(SUniformGridPanel).SlotPadding(FMargin(0.0f, 0.0f, 10.0f, 10.0f));
@@ -459,6 +463,14 @@ TSharedRef<SWidget> SFpvMenuRoot::BuildMapPicker()
 	{
 		const FString Short = FPackageName::GetShortName(P->GetMapCycle()[i]);
 		const bool bBuilt = P->IsMapBuilt(i);
+		FString Subtitle = bBuilt ? FpvMapBlurb(Short) : FString(TEXT("Not built yet. Run Tools/build_maps.py in the editor."));
+		if (bRun && bBuilt)
+		{
+			int32 BestScore = 0, BestStreak = 0, BestGates = 0;
+			Subtitle = AFpvRunDirector::LoadBest(Short, BestScore, BestStreak, BestGates)
+				? FString::Printf(TEXT("BEST %s   |   %d gates   |   streak %d"), *FText::AsNumber(BestScore).ToString(), BestGates, BestStreak)
+				: FString(TEXT("No run yet. Set the first score."));
+		}
 		FString Badge;
 		if (!bBuilt)
 		{
@@ -482,17 +494,18 @@ TSharedRef<SWidget> SFpvMenuRoot::BuildMapPicker()
 		}
 		TSharedRef<SFpvTile> Tile = SNew(SFpvTile)
 			.Title(FpvMapTitle(Short))
-			.Subtitle(bBuilt ? FpvMapBlurb(Short) : FString(TEXT("Not built yet. Run Tools/build_maps.py in the editor.")))
+			.Subtitle(Subtitle)
 			.Badge(Badge)
 			.Size(FVector2D(292.0f, 112.0f))
 			.TitleSize(17)
 			.bEnabled(bBuilt)
 			.IsHighlighted([i, Current]() { return i == Current; })
-			.OnClicked([this, i]()
+			.Accent(bRun ? FLinearColor(1.0f, 0.55f, 0.06f, 1.0f) : FpvMenuStyle::Accent)
+			.OnClicked([this, i, bRun]()
 			{
 				if (AFpvDronePawn* Pw = Pawn.Get())
 				{
-					Pw->StartFlightOnMap(i);
+					Pw->StartFlightOnMap(i, bRun);
 				}
 			});
 		Grid->AddSlot(i % 4, i / 4) [ Tile ];
@@ -514,11 +527,12 @@ TSharedRef<SWidget> SFpvMenuRoot::BuildMapPicker()
 			SNew(SHorizontalBox)
 			+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
 			[
-				FpvLabel(TEXT("FREE FLY  /  CHOOSE A MAP"), 22, FpvMenuStyle::Text, true)
+				FpvLabel(bRun ? TEXT("RUN  /  CHOOSE A MAP") : TEXT("FREE FLY  /  CHOOSE A MAP"), 22, FpvMenuStyle::Text, true)
 			]
 			+ SHorizontalBox::Slot().FillWidth(1.0f).HAlign(HAlign_Right).VAlign(VAlign_Center)
 			[
-				FpvLabel(TEXT("Enter / A / click: fly    Esc / B: back    in flight: 1-9, 0, M / N or D-pad left / right"), 11)
+				FpvLabel(bRun ? TEXT("Enter / A / click: run    Esc / B: back    in a run: reset (CH6 / B / R) = instant new run")
+					: TEXT("Enter / A / click: fly    Esc / B: back    in flight: 1-9, 0, M / N or D-pad left / right"), 11)
 			]
 		]
 		+ SVerticalBox::Slot().AutoHeight() [ Grid ]
@@ -545,6 +559,9 @@ TSharedRef<SWidget> SFpvMenuRoot::BuildPause()
 	};
 
 	TSharedRef<SFpvTile> ResumeTile = Item(TEXT("RESUME"), TEXT("Back to flight"), [this]() { Resume(); }, FLinearColor(0.35f, 0.90f, 0.45f, 1.0f));
+	const AFpvDronePawn* PausePawn = Pawn.Get();
+	const bool bRunMode = PausePawn && PausePawn->IsRunMode();
+	const FLinearColor RunAccent(1.0f, 0.55f, 0.06f, 1.0f);
 	SetFocusSoon(ResumeTile);
 
 	return FpvFrame(
@@ -554,7 +571,7 @@ TSharedRef<SWidget> SFpvMenuRoot::BuildPause()
 			SNew(SVerticalBox)
 			+ SVerticalBox::Slot().AutoHeight().Padding(FMargin(0.0f, 0.0f, 0.0f, 14.0f))
 			[
-				FpvLabel(TEXT("PAUSED"), 34, FpvMenuStyle::Accent, true)
+				FpvLabel(bRunMode ? TEXT("PAUSED  /  RUN") : TEXT("PAUSED"), 34, FpvMenuStyle::Accent, true)
 			]
 			+ SVerticalBox::Slot().AutoHeight().Padding(FMargin(0.0f, 0.0f, 0.0f, 8.0f)) [ ResumeTile ]
 			+ SVerticalBox::Slot().AutoHeight().Padding(FMargin(0.0f, 0.0f, 0.0f, 8.0f))
@@ -567,7 +584,43 @@ TSharedRef<SWidget> SFpvMenuRoot::BuildPause()
 			]
 			+ SVerticalBox::Slot().AutoHeight().Padding(FMargin(0.0f, 0.0f, 0.0f, 8.0f))
 			[
-				Item(TEXT("CHANGE MAP"), TEXT("Pick another map"), [this]() { GoTo(EFpvMenuScreen::MapPicker, true); })
+				bRunMode
+				? Item(TEXT("NEW RUN"), TEXT("Fresh course, timer and score (same as Reset)"),
+					[this]()
+					{
+						if (AFpvDronePawn* Pw = Pawn.Get())
+						{
+							Pw->ResetDrone();
+							Pw->CloseConfigMenu();
+						}
+					}, RunAccent)
+				: Item(TEXT("RUN MODE"), TEXT("Endless gate course on this map, no reload"),
+					[this]()
+					{
+						if (AFpvDronePawn* Pw = Pawn.Get())
+						{
+							Pw->SetRunMode(true);
+						}
+					}, RunAccent)
+			]
+			+ SVerticalBox::Slot().AutoHeight().Padding(FMargin(0.0f, 0.0f, 0.0f, 8.0f))
+			[
+				bRunMode
+				? Item(TEXT("FREE FLY"), TEXT("Leave Run Mode, keep this map"),
+					[this]()
+					{
+						if (AFpvDronePawn* Pw = Pawn.Get())
+						{
+							Pw->SetRunMode(false);
+						}
+					})
+				: Item(TEXT("CHANGE MAP"), TEXT("Pick another map"), [this]() { GoTo(EFpvMenuScreen::MapPicker, true); })
+			]
+			+ SVerticalBox::Slot().AutoHeight().Padding(FMargin(0.0f, 0.0f, 0.0f, 8.0f))
+			[
+				bRunMode
+				? TSharedRef<SWidget>(Item(TEXT("CHANGE MAP"), TEXT("Run another map"), [this]() { GoTo(EFpvMenuScreen::RunMapPicker, true); }))
+				: SNullWidget::NullWidget
 			]
 			+ SVerticalBox::Slot().AutoHeight()
 			[

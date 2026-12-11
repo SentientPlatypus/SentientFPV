@@ -24,8 +24,11 @@ enum class EFpvMenuScreen : uint8
 	MapPicker,
 	Settings,
 	InputTest,
-	Pause
+	Pause,
+	RunMapPicker
 };
+
+DECLARE_MULTICAST_DELEGATE(FFpvOnDroneReset);
 
 UCLASS()
 class SENTIENTFLIGHT_API AFpvDronePawn : public APawn
@@ -45,6 +48,21 @@ public:
 
 	UFUNCTION(BlueprintCallable, Category = "FPV Drone")
 	void ResetDrone();
+
+	/** Fired at the end of every ResetDrone (radio reset switch, pad B, R, menu). Run Mode starts a new run on it. */
+	FFpvOnDroneReset OnDroneReset;
+
+	/** Where ResetDrone puts the quad. */
+	const FVector& GetSpawnLocation() const { return SpawnLocation; }
+	const FRotator& GetSpawnRotation() const { return SpawnRotation; }
+	/** Turn the reset pose (Run Mode faces the start gate). Takes effect on the next ResetDrone. */
+	void SetSpawnYaw(float Yaw) { SpawnRotation = FRotator(0.0f, Yaw, 0.0f); }
+
+	/** Run Mode (endless gate course) is active for this session. */
+	bool IsRunMode() const;
+	/** Switch between Run Mode and Free Fly on the current map (no reload): resets the quad and closes the menu. */
+	void SetRunMode(bool bRun);
+	class AFpvRunDirector* GetRunDirector() const { return RunDirector.Get(); }
 
 	UFUNCTION(BlueprintCallable, Category = "FPV Drone")
 	void ToggleArm();
@@ -129,7 +147,7 @@ public:
 	void ReturnToMainMenu();
 
 	/** Fly MapCycle[Index]: loads it (or resets on it if it is the current map) and leaves the menu. */
-	void StartFlightOnMap(int32 Index);
+	void StartFlightOnMap(int32 Index, bool bRun = false);
 
 	/** Slow camera orbit behind the main menu (the game is paused, the pawn does not tick). */
 	void TickMenuBackdrop(float DeltaSeconds);
@@ -194,6 +212,8 @@ private:
 	void InitializeRustSimulation();
 	void LoadProfile();
 	void PollMenuInput();
+	/** Spawn / remove the Run Mode director to match the session (flight started + run mode). */
+	void SyncRunDirector();
 	void PollInput();
 	void PollMapInput();
 	void StepPhysicsSimulation(float DeltaTime);
@@ -245,5 +265,7 @@ private:
 	FpvProfile Profile = {};
 	/** The open SFpvConfigMenu (null when closed). */
 	TSharedPtr<class SWidget> ConfigMenu;
+
+	TWeakObjectPtr<class AFpvRunDirector> RunDirector;
 	
 };

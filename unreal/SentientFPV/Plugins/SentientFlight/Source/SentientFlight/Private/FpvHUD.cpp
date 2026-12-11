@@ -3,6 +3,9 @@
 #include "Engine/Font.h"
 #include "CanvasItem.h"
 #include "FpvDisplaySubsystem.h"
+#include "FpvRunDirector.h"
+#include "GameFramework/PlayerController.h"
+#include "Internationalization/Text.h"
 
 AFpvHUD::AFpvHUD()
 {
@@ -77,8 +80,12 @@ void AFpvHUD::DrawOSD()
 	DeviceItem.EnableShadow(FLinearColor::Black);
 	Canvas->DrawItem(DeviceItem);
 
-	FCanvasTextItem MapItem(FVector2D(50.0f, Canvas->ClipY - 95.0f), FText::FromString(CachedDrone->GetMapLabel()),
-		HUDFont, FLinearColor(0.6f, 0.9f, 1.0f));
+	const AFpvRunDirector* Run = CachedDrone->GetRunDirector();
+	const FString MapLine = Run
+		? FString::Printf(TEXT("RUN MODE   %s   |   Reset (radio reset switch / B / R): new run   |   P / Esc: pause"), *Run->GetMapName())
+		: CachedDrone->GetMapLabel();
+	FCanvasTextItem MapItem(FVector2D(50.0f, Canvas->ClipY - 95.0f), FText::FromString(MapLine),
+		HUDFont, Run ? FLinearColor(1.0f, 0.7f, 0.35f) : FLinearColor(0.6f, 0.9f, 1.0f));
 	MapItem.Scale = FVector2D(1.1f, 1.1f);
 	MapItem.EnableShadow(FLinearColor::Black);
 	Canvas->DrawItem(MapItem);
@@ -95,6 +102,220 @@ void AFpvHUD::DrawOSD()
 	TelemetryItem.Scale = FVector2D(1.2f, 1.2f);
 	TelemetryItem.EnableShadow(FLinearColor::Black);
 	Canvas->DrawItem(TelemetryItem);
+
+	if (Run)
+	{
+		DrawRun(Run);
+	}
+}
+
+// ---- Run Mode -------------------------------------------------------------------------------------
+
+void AFpvHUD::DrawRunText(const FString& Text, float X, float Y, float Scale, const FLinearColor& Color, bool bCenter)
+{
+	float W = 0.0f, H = 0.0f;
+	GetTextSize(Text, W, H, HUDFont, Scale);
+	FCanvasTextItem Item(FVector2D(bCenter ? X - W * 0.5f : X, Y), FText::FromString(Text), HUDFont, Color);
+	Item.Scale = FVector2D(Scale, Scale);
+	Item.BlendMode = SE_BLEND_Translucent;
+	Item.EnableShadow(FLinearColor(0.0f, 0.0f, 0.0f, Color.A * 0.9f));
+	Canvas->DrawItem(Item);
+}
+
+void AFpvHUD::DrawRunLine(const FVector2D& A, const FVector2D& B, const FLinearColor& Color, float Thickness)
+{
+	FCanvasLineItem Line(A, B);
+	Line.SetColor(Color);
+	Line.LineThickness = Thickness;
+	Canvas->DrawItem(Line);
+}
+
+void AFpvHUD::DrawRun(const AFpvRunDirector* Run)
+{
+	const float S = FMath::Max(0.6f, Canvas->ClipY / 1080.0f);
+	const float Cx = Canvas->ClipX * 0.5f;
+	const float Now = GetWorld() ? static_cast<float>(GetWorld()->GetRealTimeSeconds()) : 0.0f;
+	const EFpvRunState State = Run->GetState();
+
+	if (State == EFpvRunState::Over)
+	{
+		DrawRunOver(Run, S);
+		return;
+	}
+	if (Run->IsBuilding())
+	{
+		DrawRunText(TEXT("BUILDING COURSE..."), Cx, Canvas->ClipY * 0.30f, 1.4f * S, FLinearColor(0.8f, 0.8f, 0.8f, 1.0f));
+		return;
+	}
+
+	DrawRunMarkers(Run, S);
+
+	// Countdown: big, pulses red under 5 s.
+	const float T = Run->GetTimeLeft();
+	FLinearColor TimeColor = FLinearColor::White;
+	float TimeScale = 3.0f * S;
+	if (State == EFpvRunState::Running && T < 5.0f)
+	{
+		const float Pulse = 0.5f + 0.5f * FMath::Sin(Now * 12.0f);
+		TimeColor = FMath::Lerp(FLinearColor(1.0f, 0.18f, 0.12f, 1.0f), FLinearColor(1.0f, 0.75f, 0.7f, 1.0f), Pulse * 0.45f);
+		TimeScale *= 1.0f + 0.10f * Pulse;
+	}
+	else if (State == EFpvRunState::Ready)
+	{
+		TimeColor = FLinearColor(0.75f, 0.78f, 0.82f, 1.0f);
+	}
+	const float Top = 44.0f * S;
+	DrawRunText(FString::Printf(TEXT("%.1f"), T), Cx, Top, TimeScale, TimeColor);
+
+	const float Mult = Run->GetMultiplier();
+	DrawRunText(FString::Printf(TEXT("%s   x%.1f"), *FText::AsNumber(Run->GetScore()).ToString(), Mult), Cx, Top + 74.0f * S, 1.6f * S,
+		Mult > 1.0f ? FLinearColor(1.0f, 0.82f, 0.25f, 1.0f) : FLinearColor(0.95f, 0.95f, 0.95f, 1.0f));
+	DrawRunText(FString::Printf(TEXT("GATE %d      STREAK %d      BEST %s"), Run->GetGates(), Run->GetStreak(),
+		*FText::AsNumber(Run->GetPersonalBest()).ToString()), Cx, Top + 110.0f * S, 1.0f * S, FLinearColor(0.75f, 0.8f, 0.85f, 1.0f));
+
+	if (State == EFpvRunState::Ready)
+	{
+		const bool bArmed = CachedDrone && CachedDrone->IsArmed();
+		DrawRunText(bArmed ? TEXT("FLY THROUGH THE GREEN START GATE") : TEXT("ARM TO START   (radio arm switch / pad A / Enter)"),
+			Cx, Canvas->ClipY * 0.30f, 1.5f * S, FLinearColor(0.35f, 1.0f, 0.5f, 1.0f));
+		DrawRunText(TEXT("The clock starts at the start gate.   Every gate adds time.   Reset = new course."),
+			Cx, Canvas->ClipY * 0.30f + 36.0f * S, 1.0f * S, FLinearColor(0.8f, 0.82f, 0.85f, 1.0f));
+	}
+
+	// Floating gate feedback.
+	for (const AFpvRunDirector::FPopup& P : Run->GetPopups())
+	{
+		const float A = FMath::Clamp(P.Age / FMath::Max(P.Life, 0.01f), 0.0f, 1.0f);
+		FLinearColor C = P.Color;
+		C.A = 1.0f - A * A;
+		const float Pop = 1.0f + 0.25f * (1.0f - FMath::Min(1.0f, P.Age * 8.0f));
+		const float Y = Canvas->ClipY * 0.60f + P.Row * 34.0f * S - A * 46.0f * S;
+		DrawRunText(P.Text, Cx, Y, P.Scale * S * Pop, C);
+	}
+}
+
+void AFpvHUD::DrawRunMarkers(const AFpvRunDirector* Run, float S)
+{
+	APlayerController* PC = GetOwningPlayerController();
+	if (!PC)
+	{
+		return;
+	}
+	FVector CamLoc;
+	FRotator CamRot;
+	PC->GetPlayerViewPoint(CamLoc, CamRot);
+	const FVector2D Center(Canvas->ClipX * 0.5f, Canvas->ClipY * 0.5f);
+	const float Margin = 70.0f * S;
+
+	// Gate after the target: small dim diamond (turn preview).
+	FVector Preview;
+	if (Run->GetPreviewGate(Preview))
+	{
+		FVector2D Scr;
+		const FVector Local = CamRot.UnrotateVector(Preview - CamLoc);
+		if (Local.X > 0.0 && PC->ProjectWorldLocationToScreen(Preview, Scr, false))
+		{
+			const FLinearColor C(0.25f, 0.75f, 1.0f, 0.75f);
+			const float R = 8.0f * S;
+			DrawRunLine(Scr + FVector2D(0.0f, -R), Scr + FVector2D(R, 0.0f), C, 2.0f * S);
+			DrawRunLine(Scr + FVector2D(R, 0.0f), Scr + FVector2D(0.0f, R), C, 2.0f * S);
+			DrawRunLine(Scr + FVector2D(0.0f, R), Scr + FVector2D(-R, 0.0f), C, 2.0f * S);
+			DrawRunLine(Scr + FVector2D(-R, 0.0f), Scr + FVector2D(0.0f, -R), C, 2.0f * S);
+		}
+	}
+
+	FVector Target;
+	float Half = 0.0f;
+	if (!Run->GetTargetGate(Target, Half))
+	{
+		return;
+	}
+	const FLinearColor Col = Run->IsTargetStartGate() ? FLinearColor(0.3f, 1.0f, 0.45f, 1.0f) : FLinearColor(1.0f, 0.62f, 0.1f, 1.0f);
+	const float DistM = static_cast<float>(FVector::Dist(Target, CamLoc)) / 100.0f;
+	const FVector Local = CamRot.UnrotateVector(Target - CamLoc);
+	FVector2D Scr;
+	const bool bProjected = Local.X > 0.0 && PC->ProjectWorldLocationToScreen(Target, Scr, false);
+	const bool bInside = bProjected && Scr.X > Margin && Scr.X < Canvas->ClipX - Margin && Scr.Y > Margin && Scr.Y < Canvas->ClipY - Margin;
+	if (bInside)
+	{
+		const float R = 15.0f * S;
+		const float W = 3.0f * S;
+		DrawRunLine(Scr + FVector2D(0.0f, -R), Scr + FVector2D(R, 0.0f), Col, W);
+		DrawRunLine(Scr + FVector2D(R, 0.0f), Scr + FVector2D(0.0f, R), Col, W);
+		DrawRunLine(Scr + FVector2D(0.0f, R), Scr + FVector2D(-R, 0.0f), Col, W);
+		DrawRunLine(Scr + FVector2D(-R, 0.0f), Scr + FVector2D(0.0f, -R), Col, W);
+		DrawRunText(FString::Printf(TEXT("%.0f m"), DistM), Scr.X, Scr.Y + R + 4.0f * S, 1.0f * S, Col);
+		return;
+	}
+
+	// Off screen / behind: arrow on the screen edge pointing the way.
+	FVector2D Dir(Local.Y, -Local.Z);
+	if (Dir.SizeSquared() < 1.0e-4)
+	{
+		Dir = FVector2D(0.0, 1.0);
+	}
+	Dir.Normalize();
+	const float Rx = Canvas->ClipX * 0.5f - Margin;
+	const float Ry = Canvas->ClipY * 0.5f - Margin;
+	const float Kx = FMath::Abs(Dir.X) > 1.0e-3 ? Rx / static_cast<float>(FMath::Abs(Dir.X)) : 1.0e9f;
+	const float Ky = FMath::Abs(Dir.Y) > 1.0e-3 ? Ry / static_cast<float>(FMath::Abs(Dir.Y)) : 1.0e9f;
+	const FVector2D Pos = Center + Dir * FMath::Min(Kx, Ky);
+	const FVector2D Perp(-Dir.Y, Dir.X);
+	const float L = 30.0f * S;
+	const FVector2D Tip = Pos + Dir * (L * 0.5f);
+	const FVector2D Back = Tip - Dir * L;
+	DrawRunLine(Tip, Back + Perp * (L * 0.7f), Col, 5.0f * S);
+	DrawRunLine(Tip, Back - Perp * (L * 0.7f), Col, 5.0f * S);
+	const FVector2D Tip2 = Tip - Dir * (L * 0.55f);
+	const FVector2D Back2 = Tip2 - Dir * L;
+	DrawRunLine(Tip2, Back2 + Perp * (L * 0.7f), Col * FLinearColor(1.0f, 1.0f, 1.0f, 0.6f), 4.0f * S);
+	DrawRunLine(Tip2, Back2 - Perp * (L * 0.7f), Col * FLinearColor(1.0f, 1.0f, 1.0f, 0.6f), 4.0f * S);
+	const FVector2D TextAt = Pos - Dir * (L * 2.0f);
+	DrawRunText(FString::Printf(TEXT("%.0f m"), DistM), static_cast<float>(TextAt.X), static_cast<float>(TextAt.Y) - 10.0f * S, 1.0f * S, Col);
+}
+
+void AFpvHUD::DrawRunOver(const AFpvRunDirector* Run, float S)
+{
+	const float Now = GetWorld() ? static_cast<float>(GetWorld()->GetRealTimeSeconds()) : 0.0f;
+	const float W = 700.0f * S;
+	const float H = 410.0f * S;
+	const float Cx = Canvas->ClipX * 0.5f;
+	const float X0 = Cx - W * 0.5f;
+	const float Y0 = Canvas->ClipY * 0.5f - H * 0.5f;
+	const FLinearColor Accent(1.0f, 0.55f, 0.06f, 1.0f);
+
+	FCanvasTileItem Bg(FVector2D(X0, Y0), FVector2D(W, H), FLinearColor(0.035f, 0.040f, 0.050f, 0.88f));
+	Bg.BlendMode = SE_BLEND_Translucent;
+	Canvas->DrawItem(Bg);
+	FCanvasTileItem Bar(FVector2D(X0, Y0), FVector2D(W, 5.0f * S), Accent);
+	Canvas->DrawItem(Bar);
+
+	DrawRunText(TEXT("RUN OVER"), Cx, Y0 + 22.0f * S, 2.4f * S, Accent);
+	DrawRunText(Run->WasCrash() ? TEXT("CRASHED") : TEXT("TIME UP"), Cx, Y0 + 80.0f * S, 1.1f * S,
+		Run->WasCrash() ? FLinearColor(1.0f, 0.35f, 0.3f, 1.0f) : FLinearColor(0.8f, 0.82f, 0.85f, 1.0f));
+	DrawRunText(FText::AsNumber(Run->GetScore()).ToString(), Cx, Y0 + 110.0f * S, 3.0f * S, FLinearColor(1.0f, 0.85f, 0.3f, 1.0f));
+
+	if (Run->IsNewBest())
+	{
+		const float Pulse = 0.5f + 0.5f * FMath::Sin(Now * 7.0f);
+		const FString Prev = Run->GetPreviousBest() > 0
+			? FString::Printf(TEXT("NEW BEST!   (was %s)"), *FText::AsNumber(Run->GetPreviousBest()).ToString())
+			: FString(TEXT("NEW BEST!"));
+		DrawRunText(Prev, Cx, Y0 + 190.0f * S, (1.5f + 0.1f * Pulse) * S, FLinearColor(1.0f, 0.35f + 0.3f * Pulse, 0.85f, 1.0f));
+	}
+	else
+	{
+		DrawRunText(FString::Printf(TEXT("PERSONAL BEST  %s"), *FText::AsNumber(Run->GetPersonalBest()).ToString()),
+			Cx, Y0 + 192.0f * S, 1.2f * S, FLinearColor(0.75f, 0.8f, 0.85f, 1.0f));
+	}
+
+	DrawRunText(FString::Printf(TEXT("GATES %d      BEST STREAK %d      TOP SPEED %.0f km/h      TIME %.1f s"),
+		Run->GetGates(), Run->GetBestStreak(), Run->GetTopSpeedKmh(), Run->GetRunSeconds()),
+		Cx, Y0 + 250.0f * S, 1.05f * S, FLinearColor(0.92f, 0.92f, 0.92f, 1.0f));
+	DrawRunText(FString::Printf(TEXT("MAP %s      MAP BEST STREAK %d"), *Run->GetMapName(), Run->GetPersonalBestStreak()),
+		Cx, Y0 + 285.0f * S, 0.95f * S, FLinearColor(0.6f, 0.62f, 0.65f, 1.0f));
+	DrawRunText(TEXT("RESET (radio reset switch / B / R)  or  ENTER / A:  NEW RUN        P / Esc:  menu"),
+		Cx, Y0 + H - 52.0f * S, 1.0f * S, FLinearColor(0.35f, 1.0f, 0.5f, 1.0f));
 }
 
 void AFpvHUD::DrawCrosshair()

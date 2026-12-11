@@ -18,6 +18,7 @@
 #include "Engine/GameInstance.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
+#include "FpvRunDirector.h"
 
 AFpvDronePawn::AFpvDronePawn()
 {
@@ -129,6 +130,57 @@ void AFpvDronePawn::BeginPlay()
 	{
 		bOpenMainMenuPending = true;
 	}
+	if (FParse::Param(FCommandLine::Get(), TEXT("FpvRun")) && Session)
+	{
+		Session->bRunMode = true;
+	}
+	SyncRunDirector();
+}
+
+bool AFpvDronePawn::IsRunMode() const
+{
+	const UFpvSessionSubsystem* Session = GetGameInstance() ? GetGameInstance()->GetSubsystem<UFpvSessionSubsystem>() : nullptr;
+	return Session && Session->bRunMode;
+}
+
+void AFpvDronePawn::SyncRunDirector()
+{
+	const bool bWant = IsRunMode() && IsFlightSessionStarted();
+	AFpvRunDirector* Director = RunDirector.Get();
+	if (bWant && !Director)
+	{
+		if (UWorld* World = GetWorld())
+		{
+			FActorSpawnParameters Params;
+			Params.Owner = this;
+			Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+			Director = World->SpawnActor<AFpvRunDirector>(AFpvRunDirector::StaticClass(), FTransform::Identity, Params);
+			if (Director)
+			{
+				Director->Bind(this);
+				RunDirector = Director;
+				UE_LOG(LogTemp, Log, TEXT("FPV: Run Mode on"));
+			}
+		}
+	}
+	else if (!bWant && Director)
+	{
+		Director->Destroy();
+		RunDirector.Reset();
+		UE_LOG(LogTemp, Log, TEXT("FPV: Run Mode off"));
+	}
+}
+
+void AFpvDronePawn::SetRunMode(bool bRun)
+{
+	if (UFpvSessionSubsystem* Session = GetGameInstance() ? GetGameInstance()->GetSubsystem<UFpvSessionSubsystem>() : nullptr)
+	{
+		Session->bRunMode = bRun;
+		Session->bFlightStarted = true;
+	}
+	SyncRunDirector();
+	ResetDrone();
+	CloseConfigMenu();
 }
 
 void AFpvDronePawn::EndPlay(const EEndPlayReason::Type EndPlayReason)
@@ -586,8 +638,11 @@ void AFpvDronePawn::ResetDrone()
 	RollInput = 0.0f;
 	PitchInput = 0.0f;
 	YawInput = 0.0f;
+	CurrentVelocity = FVector::ZeroVector;
+	bInContact = false;
 
 	UE_LOG(LogTemp, Log, TEXT("Drone reset to spawn location"));
+	OnDroneReset.Broadcast();
 }
 
 void AFpvDronePawn::ToggleArm()
@@ -806,10 +861,11 @@ void AFpvDronePawn::ReturnToMainMenu()
 	{
 		Session->bFlightStarted = false;
 	}
+	SyncRunDirector();
 	OpenMenu(EFpvMenuScreen::Main);
 }
 
-void AFpvDronePawn::StartFlightOnMap(int32 Index)
+void AFpvDronePawn::StartFlightOnMap(int32 Index, bool bRun)
 {
 	if (bMapTravelPending)
 	{
@@ -818,9 +874,11 @@ void AFpvDronePawn::StartFlightOnMap(int32 Index)
 	if (UFpvSessionSubsystem* Session = GetGameInstance() ? GetGameInstance()->GetSubsystem<UFpvSessionSubsystem>() : nullptr)
 	{
 		Session->bFlightStarted = true;
+		Session->bRunMode = bRun;
 	}
 	if (Index == GetCurrentMapIndex() || !MapCycle.IsValidIndex(Index))
 	{
+		SyncRunDirector();
 		ResetDrone();
 		CloseConfigMenu();
 		return;
