@@ -300,12 +300,17 @@ def build(ctx, name, cfg, layout, data):
     ln = _mesh(ctx, "lens", m_red)
     _hism(sp, [_xf(r[0], r[1], r[2], r[3]) for r in data["signals"]], "signal_poles", m_metal, CULL["signal"],
           shadows=True, collision=True)
-    _hism(sh, [_xf(r[0], r[1], r[2], r[3]) for r in data["signal_heads"]], "signal_heads", m_housing, CULL["signal"],
-          shadows=False)
-    _hism(ln, [_xf(r[0], r[1], r[2] + 0.34, r[3]) for r in data["lens_red"]], "signal_lens_red", m_red,
-          CULL["signal"], shadows=False)
-    _hism(ln, [_xf(r[0], r[1], r[2] - 0.34, r[3]) for r in data["lens_green"]], "signal_lens_green", m_green,
-          CULL["signal"], shadows=False)
+    horiz = bool(data.get("signal_horizontal"))      # Japan: heads lie along the arm, red outermost
+
+    def lens(r, off):
+        if horiz:
+            c, s_ = math.cos(math.radians(r[3])), math.sin(math.radians(r[3]))
+            return _xf(r[0] + c * off, r[1] + s_ * off, r[2], r[3])
+        return _xf(r[0], r[1], r[2] + off, r[3])
+    _hism(sh, [_xf(r[0], r[1], r[2], r[3], pitch=90.0 if horiz else 0.0) for r in data["signal_heads"]], "signal_heads",
+          m_housing, CULL["signal"], shadows=False)
+    _hism(ln, [lens(r, 0.34) for r in data["lens_red"]], "signal_lens_red", m_red, CULL["signal"], shadows=False)
+    _hism(ln, [lens(r, -0.34) for r in data["lens_green"]], "signal_lens_green", m_green, CULL["signal"], shadows=False)
     n["signals"] = len(data["signals"])
 
     # sign / bus stop poles
@@ -314,11 +319,11 @@ def build(ctx, name, cfg, layout, data):
           CULL["pole"], shadows=True)
 
     # panels (boxes / stop octagons), split per 1 km tile; custom data = linear colour
-    octa = _mesh(ctx, "octagon", None)
+    plates = {1: _mesh(ctx, "octagon", None), 2: _mesh(ctx, "triangle", None)}
     groups = {}
     for r in data["panels"]:
         x, y, z, yaw, d, w, h = r[:7]
-        is_oct = len(r) > 10 and r[10] == 1
+        is_oct = int(r[10]) if len(r) > 10 else 0       # 0 box, 1 stop octagon, 2 Japanese inverted triangle
         key = (_tile_key(x, y), is_oct)
         if is_oct:
             xf = _xf(x, y, z, yaw, d, h, h)
@@ -328,7 +333,7 @@ def build(ctx, name, cfg, layout, data):
         groups[key][0].append(xf)
         groups[key][1].append(_lin(r[7:10]))
     for ((tx, ty), is_oct), (xfs, cd) in sorted(groups.items()):
-        _hism(octa if is_oct else prims["Box"], xfs, f"sign_panels_{tx}_{ty}{'_stop' if is_oct else ''}", panel_m,
+        _hism(plates[is_oct] if is_oct else prims["Box"], xfs, f"sign_panels_{tx}_{ty}{'_stop%d' % is_oct if is_oct else ''}", panel_m,
               CULL["panel"], shadows=False, custom=cd)
     n["panels"] = len(data["panels"])
 

@@ -35,7 +35,7 @@ from osmcity_fetch import CITIES
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.normpath(os.path.join(HERE, "..", "data"))
 RAW = os.environ.get("FPV_CITY_RAW", "/workspace/fpv-cities-data")
-VERSION = 1
+VERSION = 2
 
 CURB_H = 0.20            # curb reveal above the road slab top
 SIDEWALK_TOP = 0.32      # sidewalk top above the terrain (road slab tops sit at ground + 0.12)
@@ -52,11 +52,21 @@ FONTS = [  # 0 sans (signage), 1 serif (restaurants / hotels / bars), 2 CJK
 CELL, SPX, PADX, BASE = 64, 40, 10, 48     # atlas cell px, font px (1 em), pen origin x, baseline y (from top)
 SPREAD = 6.0                                 # SDF spread in cell px
 
+# blade: (background, text) sRGB; abbrev: street-name rule; stop: (plate shape 1 octagon / 2 inverted triangle, text);
+# drive: traffic side (stop sign on the driver's near-side corner); sw_minor: minor streets without sidewalk tags get
+# a raised sidewalk; hydrant_rate: procedural hydrants at that share of corners; signal_horizontal: Japanese heads
 CITY_STYLE = {
-    "newyork": {"blade": ((0.02, 0.36, 0.20), (0.97, 0.97, 0.95)), "abbrev": True, "lamp": "cobra",
-                "storefront_z": 3.4, "night": True},
-    "*": {"blade": ((0.05, 0.25, 0.55), (0.97, 0.97, 0.95)), "abbrev": False, "lamp": "cobra", "storefront_z": 3.2,
-          "night": False},
+    "newyork": {"blade": ((0.02, 0.36, 0.20), (0.97, 0.97, 0.95)), "abbrev": "nyc", "storefront_z": 3.4, "night": True},
+    "seattle": {"blade": ((0.01, 0.38, 0.22), (0.97, 0.97, 0.95)), "abbrev": "us"},
+    "jakarta": {"blade": ((0.02, 0.40, 0.22), (0.97, 0.97, 0.95)), "abbrev": "id", "drive": "left", "sw_minor": False,
+                "hydrant_rate": 0.0},
+    "singapore": {"blade": ((0.03, 0.15, 0.42), (0.97, 0.97, 0.95)), "abbrev": None, "drive": "left",
+                  "hydrant_rate": 0.25, "night": True},
+    "tokyo": {"blade": ((0.02, 0.24, 0.58), (0.97, 0.97, 0.95)), "abbrev": None, "drive": "left", "sw_minor": False,
+              "hydrant_rate": 0.0, "stop": (2, "止まれ"), "signal_horizontal": True, "storefront_z": 3.0, "night": True},
+    "*": {"blade": ((0.05, 0.25, 0.55), (0.97, 0.97, 0.95)), "abbrev": None, "lamp": "cobra", "storefront_z": 3.2,
+          "night": False, "drive": "right", "sw_minor": True, "hydrant_rate": 0.6, "stop": (1, "STOP"),
+          "signal_horizontal": False},
 }
 SHOP_AMENITY = {"restaurant", "fast_food", "cafe", "bar", "pub", "bank", "pharmacy", "ice_cream", "nightclub",
                 "cinema", "theatre", "dentist", "clinic", "doctors", "bureau_de_change", "veterinary", "car_rental",
@@ -99,6 +109,28 @@ def nyc_abbrev(name):
     return s.strip()
 
 
+def us_abbrev(name):
+    """Seattle-style blades: ordinals kept, suffix types and directionals abbreviated (3rd Ave, NE 45th St)."""
+    s = name
+    for a, b in ((r"\bNortheast\b", "NE"), (r"\bNorthwest\b", "NW"), (r"\bSoutheast\b", "SE"), (r"\bSouthwest\b", "SW"),
+                 (r"\bNorth\b", "N"), (r"\bSouth\b", "S"), (r"\bEast\b", "E"), (r"\bWest\b", "W"),
+                 (r"\bStreet\b", "St"), (r"\bAvenue\b", "Ave"), (r"\bPlace\b", "Pl"), (r"\bBoulevard\b", "Blvd"),
+                 (r"\bDrive\b", "Dr"), (r"\bRoad\b", "Rd"), (r"\bLane\b", "Ln"), (r"\bCourt\b", "Ct"),
+                 (r"\bParkway\b", "Pkwy"), (r"\bTerrace\b", "Ter"), (r"\bWay\b", "Way"), (r"\bHighway\b", "Hwy")):
+        s = re.sub(a, b, s)
+    return s.strip()
+
+
+def id_abbrev(name):
+    """Jakarta blades: 'Jalan' -> 'Jl.' (as on the DKI signs), 'Gang' -> 'Gg.'"""
+    s = re.sub(r"^\s*Jalan\b", "Jl.", name)
+    s = re.sub(r"^\s*Gang\b", "Gg.", s)
+    return s.strip()
+
+
+ABBREV = {"nyc": nyc_abbrev, "us": us_abbrev, "id": id_abbrev, None: lambda s: s.strip()}
+
+
 def is_cjk(ch):
     o = ord(ch)
     return 0x2E80 <= o <= 0x9FFF or 0xAC00 <= o <= 0xD7AF or 0xF900 <= o <= 0xFAFF or 0xFF00 <= o <= 0xFFEF or 0x3000 <= o <= 0x30FF
@@ -120,6 +152,17 @@ class Atlas:
             self.fonts.append(f)
         self.cells = {}          # (font, ch) -> cell index
         self.adv = [{} for _ in FONTS]
+        from fontTools.ttLib import TTFont
+        self.cmap = []
+        for path, _, idx in FONTS:
+            tt = TTFont(path, fontNumber=idx, lazy=True)
+            self.cmap.append(set(tt.getBestCmap().keys()))
+            tt.close()
+
+    def renderable(self, text):
+        f = self.font_for(text, 0)
+        cm = self.cmap[f]
+        return all(ch == " " or ord(ch) in cm for ch in text)
 
     def font_for(self, text, pref):
         return 2 if any(is_cjk(c) for c in text) else pref
@@ -132,7 +175,7 @@ class Atlas:
                 self.adv[font][" "] = round(f.getlength(" ") / (SPX * 4), 4)
                 continue
             if (font, ch) not in self.cells:
-                if f.getmask(ch).getbbox() is None and font != 2:
+                if ord(ch) not in self.cmap[font] or f.getmask(ch).getbbox() is None:
                     continue
                 self.cells[(font, ch)] = len(self.cells)
                 self.adv[font][ch] = round(f.getlength(ch) / (SPX * 4), 4)
@@ -146,7 +189,7 @@ class Atlas:
         from PIL import Image, ImageDraw
         from scipy import ndimage
         n = len(self.cells)
-        cols = 32 if n <= 1024 else 64
+        cols = 32 if n <= 1024 else (64 if n <= 4096 else 128)   # 2048 / 4096 / 8192 px
         rows = max(1, int(math.ceil(n / cols)))
         size = cols * CELL
         img = np.zeros((rows * CELL, size), np.uint8)
@@ -211,9 +254,12 @@ def build(city, preview=None):
     G = Ground(layout)
     proj = oc.Proj(lat0, lon0)
     style = dict(CITY_STYLE["*"], **CITY_STYLE.get(city, {}))
+    abbrev = ABBREV[style["abbrev"]]
+    lhs = style["drive"] == "left"
     stats = {}
     inner = sbox(-half + 30, -half + 30, half - 30, half - 30)
 
+    atlas = Atlas()
     # --- streets
     roads = []
     seen = set()
@@ -232,6 +278,8 @@ def build(city, preview=None):
             continue
         c = np.asarray(c, float)
         roads.append({"c": c, "hw": hw, "name": t.get("name", ""), "t": t})
+        if roads[-1]["name"] and not atlas.renderable(roads[-1]["name"]):
+            roads[-1]["name"] = t.get("name:en", "") if atlas.renderable(t.get("name:en", "")) else ""
     drive = [r for r in roads if r["hw"] in DRIVE]
     print(f"  {city}: {len(roads)} at-grade ways, {len(drive)} drivable", flush=True)
 
@@ -299,7 +347,11 @@ def build(city, preview=None):
             lanes = oc.parse_len(t.get("lanes"))
             w = oc.parse_len(t.get("width")) or (min(lanes * 3.3 + 1.0, 26.0) if lanes else oc.ROAD_W[r["hw"]])
             swt = t.get("sidewalk", t.get("sidewalk:both", ""))
-            sw = 0.0 if swt in ("no", "none", "separate") else (3.0 if r["hw"] in ("primary", "secondary", "trunk") else 2.4)
+            major = r["hw"] in ("primary", "secondary", "trunk", "tertiary")
+            if swt in ("no", "none") or (not swt and not major and not style["sw_minor"]):
+                sw = 0.0
+            else:
+                sw = 3.0 if r["hw"] in ("primary", "secondary", "trunk") else 2.4
             ls = LineString(r["c"])
             lines_r.append(ls.buffer(w / 2, cap_style=2))
             if sw > 0:
@@ -399,11 +451,10 @@ def build(city, preview=None):
         stats[f"osm_{k}"] = len(nodes.get(k, []))
     stats["osm_named_pois"] = len(pois)
 
-    atlas = Atlas()
     out = {"lamps": [], "lamp_heads": [], "signals": [], "signal_heads": [], "lens_red": [], "lens_green": [],
            "poles": [], "panels": [], "signs": [], "hydrants": [], "benches": [], "bins": [], "crosswalks": []}
 
-    def add_sign(p, f, text, h, font, tc, bc, both=False, pad=0.22, ph=None, maxw=None, depth=0.06, panel=True):
+    def add_sign(p, f, text, h, font, tc, bc, both=False, pad=0.22, ph=None, maxw=None, depth=0.06, panel=True, zt=0.0):
         """Panel (box) + glyph run. p: panel centre (x, y, z); f: facing (unit 2D); h: em height (m)."""
         font = atlas.font_for(text, font)
         text = atlas.use(text, font)
@@ -424,7 +475,7 @@ def build(city, preview=None):
         ph = ph or h * 1.45
         if panel:
             out["panels"].append(r2(p) + [yaw_of(f), round(depth, 3), round(pw, 3), round(ph, 3)] + [round(c, 3) for c in bc])
-        out["signs"].append({"p": r2(p), "f": [round(float(f[0]), 4), round(float(f[1]), 4)], "h": round(h, 3),
+        out["signs"].append({"p": r2((p[0], p[1], p[2] + zt)), "f": [round(float(f[0]), 4), round(float(f[1]), 4)], "h": round(h, 3),
                              "font": font, "t": text, "c": [round(c, 3) for c in tc], "d": round(depth / 2 + 0.004, 3),
                              "two": bool(both)})
         return pw
@@ -486,24 +537,45 @@ def build(city, preview=None):
             for zi, (d, nm) in enumerate(((a, na), (b, nb))):
                 if not nm or placed > 0:
                     continue
-                txt = nyc_abbrev(nm) if style["abbrev"] else nm
+                txt = abbrev(nm)
                 fdir = np.array([-d[1], d[0]])
                 bp = pp + d * 0.55
                 add_sign((bp[0], bp[1], pole_top + 0.26 * zi), fdir, txt, 0.17, 0, blade_fg, blade_bg, both=True,
                          pad=0.35, ph=0.24, maxw=1.9, depth=0.02)
                 n_blade += 1
-            # stop sign facing the approach with a stop node
-            if stop_tree is not None and placed == 0:
-                for j in stop_tree.query(Point(c).buffer(30.0)):
-                    sp = stop_pts[j]
-                    dd = unit(sp - c)
-                    if np.dot(dd, a) > 0.85 or np.dot(dd, b) > 0.85:
-                        add_sign((pp[0], pp[1], g + 2.3), dd, "STOP", 0.24, 0, (0.98, 0.98, 0.98), (0.75, 0.04, 0.04),
-                                 pad=0.18, ph=0.75, depth=0.03)
-                        out["panels"][-1].append(1)          # octagon flag
+            placed += 1
+        # stop signs: one per approach with a stop / give_way node, on the corner at the driver's near side
+        if stop_tree is not None:
+            plate, word = style["stop"]
+            done = set()
+            for j in stop_tree.query(Point(c).buffer(30.0)):
+                dd = unit(stop_pts[j] - c)
+                best = None
+                for k, (d, _) in enumerate(rays):
+                    if np.dot(dd, d) > 0.85 and k not in done:
+                        best = k
+                if best is None:
+                    continue
+                done.add(best)
+                d = rays[best][0]
+                travel = -d
+                for (bis, a, ra, b, rb), tt in zip(corners, t):
+                    if not np.isfinite(tt) or max(np.dot(a, d), np.dot(b, d)) < 0.999:
+                        continue
+                    cross = travel[0] * bis[1] - travel[1] * bis[0]        # > 0: right of travel (y south)
+                    if (cross > 0) == (not lhs):
+                        pp = c + bis * tt
+                        g = float(G(pp[0], pp[1])) + SIDEWALK_TOP
+                        out["poles"].append(r2((pp[0], pp[1], g)) + [0.0, 2.75])
+                        if plate == 2:     # Japanese inverted triangle, text in the upper half
+                            add_sign((pp[0], pp[1], g + 2.35), d, word, 0.17, 2, (0.98, 0.98, 0.98),
+                                     (0.80, 0.04, 0.05), pad=0.18, ph=0.80, depth=0.03, zt=0.12)
+                        else:
+                            add_sign((pp[0], pp[1], g + 2.3), d, word, 0.24, 0, (0.98, 0.98, 0.98),
+                                     (0.75, 0.04, 0.04), pad=0.18, ph=0.75, depth=0.03)
+                        out["panels"][-1].append(plate)
                         n_stop += 1
                         break
-            placed += 1
     stats.update(signal_poles=n_sig, name_blades=n_blade, stop_signs=n_stop)
 
     # --- street lights: OSM lamps snapped to the curb, plus procedural spacing where OSM has none
@@ -627,6 +699,10 @@ def build(city, preview=None):
         if np.dot(nw, q - hp) < 0:
             continue
         name = t["name"].strip()
+        if not atlas.renderable(name):
+            name = (t.get("name:en") or "").strip()
+            if not name or not atlas.renderable(name):
+                continue
         font, tc, bc, h = shop_style(t, rng)
         # width first (so we can find room on the facade)
         fnt = atlas.font_for(name, font)
@@ -678,7 +754,7 @@ def build(city, preview=None):
     hp_ = np.array(hyd) if hyd else np.zeros((0, 2))
     htree = STRtree(shapely.points(hp_)) if len(hp_) else None
     for i, cp in enumerate(corner_pts):
-        if rng.random() < 0.6 and (htree is None or len(htree.query(Point(cp).buffer(40.0))) == 0):
+        if rng.random() < style["hydrant_rate"] and (htree is None or len(htree.query(Point(cp).buffer(40.0))) == 0):
             hyd.append((cp[0] + rng.uniform(-1.5, 1.5), cp[1] + rng.uniform(-1.5, 1.5)))
     for x, y in hyd:
         if shapely.contains_xy(SW, x, y) or city != "newyork":
@@ -721,7 +797,8 @@ def build(city, preview=None):
     stats["glyph_quads"] = sum(len(s["t"].replace(" ", "")) * (2 if s["two"] else 1) for s in out["signs"])
     doc = {"version": VERSION, "city": city, "drop_boxes": drop, "sidewalk_top_m": SIDEWALK_TOP,
            "sidewalk_tiles": tiles, "sidewalk_bin": sw_bin, "atlas": dict(atlas.meta(), png=png, cols=cols, size=size),
-           "night": style["night"], "lamp_style": style["lamp"], "stats": stats,
+           "night": style["night"], "lamp_style": style["lamp"], "stats": stats, "drive": style["drive"],
+           "signal_horizontal": style["signal_horizontal"],
            "credits": ["Street furniture, business names, crossings: (c) OpenStreetMap contributors, ODbL 1.0"]
            + (["Sidewalks: NYC Planimetric Database (NYC Open Data, City of New York / OTI)"] if city == "newyork" else [])}
     doc.update(out)

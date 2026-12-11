@@ -241,3 +241,25 @@ Outputs `Tools/data/<city>_street.json`, `Tools/data/streets/<city>_sidewalks.bi
 - **Text**: one SDF glyph atlas per city (2048², 64 px cells) + one instanced quad per character (HISM per 1 km tile; per-instance custom data = glyph cell + colour; masked at the 0.5 iso-line). ~364k characters in NYC cost a few draws per tile and one texture; per-label baked textures would need ~30 4k pages. SDF stays sharp up close.
 - **Cull distances**: glyphs 160–230 m, sign panels 420–600 m, small props 220–320 m, poles 500–700 m, signals 700–950 m, lamps 900–1200 m, crosswalks 1.3–1.7 km; sidewalks never cull (Nanite).
 - **Anime**: sidewalks get Kind 8 (pale slabs with filtered 5 ft score lines); the fake anime zebras are disabled when the street layer (actor tag `FpvStreetDetail`) is present.
+
+### Other cities (Seattle, Jakarta, Singapore, Tokyo)
+
+Same layer, per-city rules in `CITY_STYLE` (Tools/mapgen/streetdetail.py):
+
+| City | Sidewalks | Name blades | Stop plate | Traffic | Notes |
+|---|---|---|---|---|---|
+| NewYork | NYC Planimetric polygons | green, `W 23 St` / `5 Av` | octagon STOP | right | blue hour glow |
+| Seattle | generated from OSM roads (sidewalk=separate counts as present) | green, `3rd Ave` / `NE 45th St` | octagon STOP | right | |
+| Jakarta | generated; minor streets only when tagged | green, `Jalan` -> `Jl.` | octagon STOP | left | no procedural hydrants |
+| Singapore | generated | white on dark blue, full names | octagon STOP | left | night glow |
+| Tokyo | generated; minor streets only when tagged (no kerb on back streets) | blue, Japanese names | inverted red triangle 止まれ | left | horizontal signal heads, night glow |
+
+Stop signs go on the driver's near-side corner of the approach (left in LHT cities).
+Text: Latin in Barlow / Playfair, CJK in Noto Sans CJK (JP glyph forms). Names a font can't render (Tamil, Thai, ...) fall back to `name:en`, else the label is skipped.
+Atlas grows with the glyph count: 2048² up to 1024 glyphs, 4096² up to 4096 (Tokyo: 2,333 glyphs → 4096², 2.1 MB PNG); `perf.cap_textures` skips `*_Glyphs_*`.
+
+```bash
+cd /workspace/SentientFPV-radio/unreal/SentientFPV/Tools/mapgen
+python3 osmcity_fetch.py --street seattle jakarta singapore tokyo
+for c in seattle jakarta singapore tokyo; do python3 streetdetail.py $c --preview /workspace/fpv-maps-preview; done
+```

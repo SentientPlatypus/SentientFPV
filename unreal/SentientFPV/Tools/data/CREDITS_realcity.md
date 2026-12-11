@@ -93,3 +93,5 @@ the neon signs are plain coloured panels with no text or brands.
 - NYC sidewalk polygons: NYC Planimetric Database - Sidewalk (NYC Open Data, dataset 52n9-sdep), NYC OTI.
 - Fonts in the glyph atlas: Barlow Semi Condensed, Playfair Display, Noto Sans CJK (all SIL OFL 1.1).
 - Procedural where OSM has no node: lamps by road-class spacing, signal poles at signalised corners, hydrants at ~60% of corners.
+- Seattle, Jakarta, Singapore, Tokyo street layers: everything from OpenStreetMap (ODbL 1.0); sidewalks generated from the OSM street graph (no official sidewalk polygons used).
+- CJK glyphs: Noto Sans CJK Bold (JP), (c) Google / Adobe, SIL Open Font License 1.1.

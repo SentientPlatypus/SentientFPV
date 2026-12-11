@@ -197,21 +197,33 @@ def glyph_quad():
 
 def octagon_plate():
     """Stop-sign octagon, 100 cm across flats, 100 cm thick (scaled per instance), front +X."""
-    m = _M()
     R = 50 / math.cos(math.pi / 8)
-    pts = [(R * math.cos(math.pi / 8 + k * math.pi / 4), R * math.sin(math.pi / 8 + k * math.pi / 4)) for k in range(8)]
+    return _plate([(R * math.cos(math.pi / 8 + k * math.pi / 4), R * math.sin(math.pi / 8 + k * math.pi / 4))
+                   for k in range(8)])
+
+
+def triangle_plate():
+    """Japanese stop sign (止まれ): inverted equilateral triangle, 100 cm side, centroid at the origin, front +X."""
+    h = 50 * math.sqrt(3)
+    return _plate([(50, h / 3), (0, -2 * h / 3), (-50, h / 3)])
+
+
+def _plate(pts):
+    """Convex plate in the YZ plane from its outline (y, z), 100 cm thick in X."""
+    m = _M()
+    K = len(pts)
     for x, sgn in ((50, 1), (-50, -1)):
         c = len(m.v)
         m.v.append((x, 0, 0)); m.n.append((sgn, 0, 0)); m.uv.append((0.5, 0.5))
         for (py, pz) in pts:
             m.v.append((x, py, pz)); m.n.append((sgn, 0, 0)); m.uv.append((0.5, 0.5))
-        for k in range(8):
-            tri = (c, c + 1 + k, c + 1 + (k + 1) % 8)
+        for k in range(K):
+            tri = (c, c + 1 + k, c + 1 + (k + 1) % K)
             if _dot(_tri_n(m.v, tri), (sgn, 0, 0)) < 0:
                 tri = (tri[0], tri[2], tri[1])
             m.t.append(tri)
-    for k in range(8):
-        (y0, z0), (y1, z1) = pts[k], pts[(k + 1) % 8]
+    for k in range(K):
+        (y0, z0), (y1, z1) = pts[k], pts[(k + 1) % K]
         nn = _norm((0, (y0 + y1) / 2, (z0 + z1) / 2))
         i = len(m.v)
         m.v += [(-50, y0, z0), (50, y0, z0), (50, y1, z1), (-50, y1, z1)]
@@ -271,7 +283,7 @@ CROSSWALK_LEN_CM = 12 * 120.0
 
 MESHES = {
     "lamp_pole": lamp_pole, "lamp_head": lamp_head, "signal_pole": signal_pole, "signal_head": signal_head,
-    "lens": lens, "sign_pole": sign_pole, "glyph": glyph_quad, "octagon": octagon_plate, "hydrant": hydrant,
+    "lens": lens, "sign_pole": sign_pole, "glyph": glyph_quad, "octagon": octagon_plate, "triangle": triangle_plate, "hydrant": hydrant,
     "bench": bench, "bin": bin_, "crosswalk": crosswalk,
 }
 

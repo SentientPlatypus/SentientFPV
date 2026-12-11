@@ -155,6 +155,8 @@ def cap_textures(root=ROOT, max_size=MAX_TEXTURE):
             continue
         if max(w, h) <= max_size or (0 < cur <= max_size):
             continue
+        if "_Glyphs_" in tex.get_name():      # SDF sign-text atlases (Tokyo: 4096) need full resolution
+            continue
         if ue.try_set(tex, "max_texture_size", max_size, quiet=True) is not False:
             ue.save(tex)
             changed += 1
