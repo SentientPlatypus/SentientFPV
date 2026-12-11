@@ -176,10 +176,10 @@ void AFpvRunGate::ApplyColor(const FLinearColor& Color, float Intensity, float P
 	Set(ChevronMid, Color, Intensity * 1.2f, Pulse * 1.5f);
 }
 
-void AFpvRunGate::SetRole(EFpvGateRole Role, float Brightness)
+void AFpvRunGate::SetRole(EFpvGateRole GateRole, float Brightness)
 {
-	SetActorHiddenInGame(Role == EFpvGateRole::Hidden);
-	switch (Role)
+	SetActorHiddenInGame(GateRole == EFpvGateRole::Hidden);
+	switch (GateRole)
 	{
 	case EFpvGateRole::Start:    ApplyColor(ColStart, 45.0f * Brightness, 4.0f, 0.55f); break;
 	case EFpvGateRole::Active:   ApplyColor(ColActive, 70.0f * Brightness, 6.0f, 0.55f); break;
@@ -188,7 +188,7 @@ void AFpvRunGate::SetRole(EFpvGateRole Role, float Brightness)
 	case EFpvGateRole::Passed:   ApplyColor(ColPassed, 90.0f * Brightness, 0.0f, 0.6f); break;
 	default: break;
 	}
-	if (Role != EFpvGateRole::Active && Role != EFpvGateRole::Start)
+	if (GateRole != EFpvGateRole::Active && GateRole != EFpvGateRole::Start)
 	{
 		SetChevronTarget(nullptr);
 	}
@@ -547,16 +547,16 @@ void AFpvRunDirector::RefreshGateRoles()
 		{
 			continue;
 		}
-		EFpvGateRole Role = EFpvGateRole::Upcoming;
+		EFpvGateRole GateRole = EFpvGateRole::Upcoming;
 		if (i == 0)
 		{
-			Role = Course[i].bStart ? EFpvGateRole::Start : EFpvGateRole::Active;
+			GateRole = Course[i].bStart ? EFpvGateRole::Start : EFpvGateRole::Active;
 		}
 		else if (i == 1)
 		{
-			Role = EFpvGateRole::Next;
+			GateRole = EFpvGateRole::Next;
 		}
-		Gate->SetRole(Role, Brightness);
+		Gate->SetRole(GateRole, Brightness);
 		if (i == 0)
 		{
 			if (Course.Num() > 1)

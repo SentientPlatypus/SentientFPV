@@ -211,7 +211,7 @@ void AFpvHUD::DrawRunMarkers(const AFpvRunDirector* Run, float S)
 	FVector Preview;
 	if (Run->GetPreviewGate(Preview))
 	{
-		FVector2D Scr;
+		FVector2D Scr = FVector2D::ZeroVector;
 		const FVector Local = CamRot.UnrotateVector(Preview - CamLoc);
 		if (Local.X > 0.0 && PC->ProjectWorldLocationToScreen(Preview, Scr, false))
 		{
@@ -233,7 +233,7 @@ void AFpvHUD::DrawRunMarkers(const AFpvRunDirector* Run, float S)
 	const FLinearColor Col = Run->IsTargetStartGate() ? FLinearColor(0.3f, 1.0f, 0.45f, 1.0f) : FLinearColor(1.0f, 0.62f, 0.1f, 1.0f);
 	const float DistM = static_cast<float>(FVector::Dist(Target, CamLoc)) / 100.0f;
 	const FVector Local = CamRot.UnrotateVector(Target - CamLoc);
-	FVector2D Scr;
+	FVector2D Scr = FVector2D::ZeroVector;
 	const bool bProjected = Local.X > 0.0 && PC->ProjectWorldLocationToScreen(Target, Scr, false);
 	const bool bInside = bProjected && Scr.X > Margin && Scr.X < Canvas->ClipX - Margin && Scr.Y > Margin && Scr.Y < Canvas->ClipY - Margin;
 	if (bInside)

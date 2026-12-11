@@ -43,7 +43,7 @@ public:
 
 	/** Place the gate (X = flight direction through it) with an opening of 2 * HalfSize cm. */
 	void Configure(const FTransform& Xf, float InHalfSize);
-	void SetRole(EFpvGateRole Role, float Brightness);
+	void SetRole(EFpvGateRole GateRole, float Brightness);
 	/** Point the chevron at Target (world). Hidden when Target is null or straight ahead. */
 	void SetChevronTarget(const FVector* Target);
 	/** Passed-gate flash, 1 -> 0. */
