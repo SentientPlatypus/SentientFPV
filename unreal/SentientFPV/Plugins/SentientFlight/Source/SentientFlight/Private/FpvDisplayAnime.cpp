@@ -419,8 +419,14 @@ void UFpvDisplaySubsystem::SetAnimeLighting(bool bOn)
 			L.FogDensity = Fog->FogDensity;
 			L.FogColor = Fog->FogInscatteringLuminance;
 			L.bVolumetricFog = Fog->bEnableVolumetricFog;
-			Fog->SetFogDensity(L.FogDensity * 0.25f);
-			Fog->SetFogInscatteringColor(FLinearColor(0.45f, 0.62f, 0.90f));
+			L.FogStart = Fog->StartDistance;
+			L.FogMaxOpacity = Fog->FogMaxOpacity;
+			// v6: the post-process haze (PP_FpvToon) carries the distance fade; the height fog only adds a faint,
+			// sky-coloured veil that starts well away from the camera, so ground detail is not washed out up close.
+			Fog->SetFogDensity(FMath::Min(L.FogDensity * 0.08f, 0.0025f));
+			Fog->SetStartDistance(FMath::Max(L.FogStart, 40000.0f));
+			Fog->SetFogMaxOpacity(FMath::Min(L.FogMaxOpacity, 0.6f));
+			Fog->SetFogInscatteringColor(FLinearColor(0.70f, 0.82f, 0.96f) * (FpvAnimeSkyDisplay * 0.92f));
 			Fog->SetVolumetricFog(false);            // cleaner air and cheaper
 		}
 		if (USkyLightComponent* Sky = L.SkyLight.Get())
@@ -444,6 +450,8 @@ void UFpvDisplaySubsystem::SetAnimeLighting(bool bOn)
 		if (UExponentialHeightFogComponent* Fog = L.Fog.Get())
 		{
 			Fog->SetFogDensity(L.FogDensity);
+			Fog->SetStartDistance(L.FogStart);
+			Fog->SetFogMaxOpacity(L.FogMaxOpacity);
 			Fog->SetFogInscatteringColor(L.FogColor);
 			Fog->SetVolumetricFog(L.bVolumetricFog);
 		}
@@ -803,8 +811,15 @@ void UFpvDisplaySubsystem::UpdateAnimeExposure()
 			}
 		}
 	}
+	if (UExponentialHeightFogComponent* Fog = AnimeLight.bSaved ? AnimeLight.Fog.Get() : nullptr)
+	{
+		Fog->SetFogInscatteringColor(FLinearColor(0.70f, 0.82f, 0.96f) * (SkyBright * 0.92f));
+	}
 	if (ToonMaterial)
 	{
+		// soft terrain: cities keep the same light, cool shadow as the buildings (no heavy blue-lavender wash on the ground)
+		ToonMaterial->SetScalarParameterValue(TEXT("TerrainShadowLevel"), bAnimeCity ? 0.74f : 0.62f);
+		ToonMaterial->SetVectorParameterValue(TEXT("TerrainShadowTint"), bAnimeCity ? FLinearColor(0.88f, 0.93f, 1.07f) : FLinearColor(0.80f, 0.88f, 1.12f));
 		ToonMaterial->SetScalarParameterValue(TEXT("HazeBright"), SkyBright * 0.92f);
 		ToonMaterial->SetScalarParameterValue(TEXT("HazeStart"), bAnimeCity ? 150000.0f : 50000.0f);
 		ToonMaterial->SetScalarParameterValue(TEXT("HazeScale"), bAnimeCity ? 900000.0f : 450000.0f);

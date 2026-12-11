@@ -1,5 +1,10 @@
 # Anime render style
 
+v6: ground and street detail stays readable to ~2 km. Pavement (tile / brick joints, 6 m slabs, 30 m paving bands) and
+road markings (dashes, edge lines, crossings) are box-filtered pattern averages, so they converge instead of fading to
+a flat colour. Anime height fog is reduced to a faint sky-coloured veil starting >= 400 m (the PP haze does the
+distance fade), city terrain no longer gets the blue soft-shadow tint, and the cel band fades out later (1 km - 3.5 km).
+
 v5: city maps are high-key (exposure bias +0.15, light pastels, light cool shadows); natural maps use a soft terrain
 path (CustomStencil 77 on terrain / rocks, set at runtime with r.CustomDepth=3), restyled terrain layers and a blue
 aerial haze; facades keep windows out to ~1.5-2 km (filtered pattern, no shimmer); six procedural tree variants

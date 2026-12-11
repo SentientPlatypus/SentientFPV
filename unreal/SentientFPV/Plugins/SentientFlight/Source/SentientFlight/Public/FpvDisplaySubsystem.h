@@ -178,6 +178,8 @@ private:
 		float SunVolumetric = 1.0f;
 		TWeakObjectPtr<UExponentialHeightFogComponent> Fog;
 		float FogDensity = 0.0f;
+		float FogStart = 0.0f;
+		float FogMaxOpacity = 1.0f;
 		FLinearColor FogColor = FLinearColor::White;
 		bool bVolumetricFog = false;
 		TWeakObjectPtr<USkyLightComponent> SkyLight;

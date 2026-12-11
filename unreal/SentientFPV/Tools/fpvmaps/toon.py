@@ -25,7 +25,7 @@ from . import ue
 from .materials import Graph, MEL
 
 PATH = "/Game/Rendering/PP_FpvToon"
-VERSION = 5
+VERSION = 6
 
 HLSL = r"""
 // FpvToon v4, blendable location "Scene Color After DOF": linear HDR, pre-exposed, before bloom / tonemapping.
@@ -113,7 +113,7 @@ SCALARS = [
     ("Softness", 0.04), ("SkyDepth", 6000000.0), ("NormalWeight", 0.5), ("InkDarken", 0.3),
     ("LineColorMix", 0.75), ("LightScale", 1.0), ("ShadowThresh", 1.35), ("LitThresh", 2.3),
     ("ShadowLevel", 0.68), ("MidLevel", 0.8), ("LitLevel", 1.0), ("CelBright", 1.0),
-    ("CelFadeStart", 60000.0), ("CelFadeEnd", 250000.0), ("LineDarkness", 0.9), ("DistantLine", 0.45),
+    ("CelFadeStart", 100000.0), ("CelFadeEnd", 350000.0), ("LineDarkness", 0.9), ("DistantLine", 0.45),
     ("SoftStencil", 77.0), ("TerrainSoft", 0.4), ("TerrainShadowLevel", 0.62),
     ("HazeStart", 80000.0), ("HazeScale", 700000.0), ("HazeMax", 0.85), ("HazeBright", 3.9),
 ]

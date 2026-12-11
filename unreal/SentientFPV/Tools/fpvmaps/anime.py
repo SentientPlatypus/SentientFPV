@@ -8,6 +8,7 @@ the painted sky dome, and moves the sun to a warm afternoon. Switching back rest
 So no map rebuild is needed, and the anime masters are cheaper than the realistic ones (one texture fetch, no
 normal maps).
 
+v6: ground pavement and road markings use the same filtered patterns, readable to ~2 km.
 v5: light, airy street pastels (between v2 and v4 brightness), realistic window proportions (floors ~3.3-3.7 m,
 bays 3-4 m) drawn with box-filtered periodic pulses, so windows stay visible out to ~1.5-2 km and converge to their
 average colour instead of shimmering. Natural terrain is restyled per layer (grass / rock / snow / sand keep their
@@ -34,16 +35,18 @@ from . import ue
 from .materials import Graph, MEL, MP
 
 ROOT = "/Game/Rendering/Anime"
-VERSION = 5
+VERSION = 6
 WHITE = "/Engine/EngineResources/WhiteSquareTexture"
 
 SURFACE_HLSL = r"""
 #ifndef FPV_FP_DEFINED
 #define FPV_FP_DEFINED 1
-// box-filtered periodic pulse: x in periods, pulse width a (0..1) centred at 0.5, filter width w (periods).
+// box-filtered periodic pulse (x wrapped with frac first, so large world coordinates keep full precision): x in periods, pulse width a (0..1) centred at 0.5, filter width w (periods).
 // Exact pixel-footprint integral, so windows stay crisp up close and converge to their average far away (no moire).
 #define FPV_PI(x, a) (floor(x) * (a) + clamp(frac(x) - (0.5 - 0.5 * (a)), 0.0, (a)))
-#define FPV_FP(x, a, w) ((FPV_PI((x) + 0.5 * (w), (a)) - FPV_PI((x) - 0.5 * (w), (a))) / max((w), 1e-4))
+// coverage of the interval [lo, hi] by the pixel footprint [a - f/2, a + f/2]
+#define FPV_IV(a, lo, hi, f) saturate((min((hi), (a) + 0.5 * (f)) - max((lo), (a) - 0.5 * (f))) / max((f), 1e-3))
+#define FPV_FP(x, a, w) ((FPV_PI(frac(x) + 0.5 * (w), (a)) - FPV_PI(frac(x) - 0.5 * (w), (a))) / max((w), 1e-4))
 #endif
 float3 n = normalize(VN + float3(0.0, 0.0, 1e-4));
 float3 dWx = ddx(WP); float3 dWy = ddy(WP);
@@ -218,7 +221,10 @@ if ((Kind > 0.5 && Kind < 1.5) || (Kind > 4.5 && Kind < 5.5))
 }
 else if (Kind > 1.5 && Kind < 2.5)
 {
-    float3 asphalt = float3(0.52, 0.52, 0.54) * (0.97 + 0.06 * h1);
+    // v6: markings are box-filtered line coverages (FPV_IV / FPV_FP), widened to ~a third of the pixel footprint, so
+    // they stay readable to ~2 km and converge smoothly (no shimmer, no hard fade)
+    float wear = 0.5 + 0.5 * sin(WP.x / 1900.0 + sin(WP.y / 1300.0) * 1.6);
+    float3 asphalt = float3(0.52, 0.52, 0.54) * (0.97 + 0.06 * h1) * (0.95 + 0.08 * wear);
     c = asphalt;
     if (top)
     {
@@ -227,18 +233,22 @@ else if (Kind > 1.5 && Kind < 2.5)
         float across = alongX ? LP.y * sy : LP.x * sx;
         float len = 100.0 * (alongX ? sx : sy);
         float wid = 100.0 * (alongX ? sy : sx);
+        float ff = max(fw, 1.0);
+        float hwMin = 0.3 * ff;
         float m = 0.0;
         if (wid > 550.0 && len > 600.0)
         {
-            float dash = step(frac(along / 900.0), 0.5);
-            m = max(m, (1.0 - smoothstep(-aa, aa, abs(across) - 8.0)) * dash);
-            m = max(m, 1.0 - smoothstep(-aa, aa, abs(abs(across) - (wid * 0.5 - 40.0)) - 6.0));
-            if (wid > 1300.0) m = max(m, (1.0 - smoothstep(-aa, aa, abs(abs(across) - wid * 0.25) - 6.0)) * dash);
+            float dash = FPV_FP(along / 900.0 + 0.25, 0.5, ff / 900.0);
+            m = max(m, FPV_IV(across, -max(8.0, hwMin), max(8.0, hwMin), ff) * dash);
+            float ea = abs(across);
+            float eh = max(6.0, hwMin);
+            m = max(m, FPV_IV(ea, wid * 0.5 - 40.0 - eh, wid * 0.5 - 40.0 + eh, ff));
+            if (wid > 1300.0) m = max(m, FPV_IV(ea, wid * 0.25 - eh, wid * 0.25 + eh, ff) * dash);
             float endD = len * 0.5 - abs(along);
-            float zz = smoothstep(150.0 - aa, 150.0 + aa, endD) * (1.0 - smoothstep(450.0 - aa, 450.0 + aa, endD));
-            m = max(m, zz * step(frac(across / 90.0), 0.5) * step(abs(across), wid * 0.5 - 60.0) * step(1800.0, len));
+            float zz = FPV_IV(endD, 150.0, 450.0, ff) * FPV_IV(across, -(wid * 0.5 - 60.0), wid * 0.5 - 60.0, ff);
+            m = max(m, zz * FPV_FP(across / 90.0 + 0.25, 0.5, ff / 90.0) * step(1800.0, len));
         }
-        m *= 1.0 - smoothstep(20.0, 50.0, fw);
+        m *= 1.0 - 0.3 * smoothstep(400.0, 1800.0, fw);
         c = lerp(asphalt, float3(0.95, 0.95, 0.93), m);
     }
     else
@@ -287,6 +297,11 @@ return float4(c, gloss);
 """
 
 GROUND_HLSL = r"""
+#ifndef FPV_FP_DEFINED
+#define FPV_FP_DEFINED 1
+#define FPV_PI(x, a) (floor(x) * (a) + clamp(frac(x) - (0.5 - 0.5 * (a)), 0.0, (a)))
+#define FPV_FP(x, a, w) ((FPV_PI(frac(x) + 0.5 * (w), (a)) - FPV_PI(frac(x) - 0.5 * (w), (a))) / max((w), 1e-4))
+#endif
 float3 n = normalize(VN + float3(0.0, 0.0, 1e-4));
 float fw = max(length(fwidth(WP)), 0.5);
 float aa = fw * 0.75;
@@ -312,22 +327,35 @@ float steep = 1.0 - n.z;
 float3 col;
 if (UseVC > 0.5)
 {
-    // pavement: bright pale tile, muted red brick in some districts; joints only up close
-    float near = 1.0 - smoothstep(3.0, 9.0, fw);
-    bool brickD = vn > 0.62;
-    float2 sz2 = brickD ? float2(40.0, 20.0) : float2(60.0, 60.0);
-    float2 bq = WP.xy / sz2;
-    if (brickD) bq.x += 0.5 * step(0.5, frac(bq.y * 0.5));
-    float2 bf = frac(bq) * sz2;
-    float joint = 1.0 - smoothstep(-aa, aa, min(min(bf.x, sz2.x - bf.x), min(bf.y, sz2.y - bf.y)) - 1.0);
-    float bh = frac(sin(dot(floor(bq), float2(12.9898, 78.233))) * 43758.5453);
-    float3 base = brickD ? float3(0.80, 0.64, 0.58) : float3(0.86, 0.85, 0.82);
-    float3 tileC = base * (0.96 + 0.06 * bh);
-    float3 pave = lerp(base, lerp(tileC, base * 0.86, joint), near);
+    // v6 pavement: box-filtered tile / brick joints, slab tone variation, expansion joints and a 30 m paving grid. Every
+    // pattern is an exact footprint average (FPV_FP), so detail stays up close and converges to its mean far away.
+    float brickW = smoothstep(0.60, 0.72, vn);
+    float2 t60 = WP.xy / 60.0;
+    float wT = fw / 60.0;
+    float tileM = FPV_FP(t60.x, 0.965, wT) * FPV_FP(t60.y, 0.965, wT);
+    float2 szB = float2(40.0, 20.0);
+    float2 bq = WP.xy / szB;
+    bq.x += 0.5 * step(0.5, frac(bq.y * 0.5));
+    float brickM = FPV_FP(bq.x, 0.95, fw / szB.x) * FPV_FP(bq.y, 0.90, fw / szB.y);
+    float jointM = lerp(tileM, brickM, brickW);
+    float tvar = 1.0 - smoothstep(0.3, 1.0, fw / 60.0);
+    float bh = frac(sin(dot(lerp(floor(t60), floor(bq), brickW), float2(12.9898, 78.233))) * 43758.5453);
+    float3 base = lerp(float3(0.84, 0.83, 0.80), float3(0.76, 0.66, 0.61), brickW);   // muted brick, not red
+    base *= 0.94 + 0.12 * vm;                                                        // district-scale tone, distance stable
+    float3 tileC = base * (1.0 + (bh - 0.5) * 0.08 * tvar);
+    float3 pave = lerp(base * 0.80, tileC, jointM);
+    // slab tone (6 m) and expansion joints, then a 30 m paving band grid (readable from far away)
+    float2 s6 = WP.xy / 600.0;
+    float sh = frac(sin(dot(floor(s6), float2(41.7, 289.3))) * 43758.5453);
+    pave *= 1.0 + (sh - 0.5) * 0.07 * (1.0 - smoothstep(0.25, 1.0, fw / 600.0));
+    pave *= lerp(0.90, 1.0, FPV_FP(s6.x, 0.99, fw / 600.0) * FPV_FP(s6.y, 0.99, fw / 600.0));
+    float2 s30 = WP.xy / 3000.0 + 0.37;
+    pave *= lerp(0.88, 1.0, FPV_FP(s30.x, 0.96, fw / 3000.0) * FPV_FP(s30.y, 0.96, fw / 3000.0));
     float g = saturate(1.0 - VC.r);
     float s = saturate(1.0 - VC.g);
     float d = saturate(1.0 - VC.b);
     float3 grassV = lerp(float3(0.56, 0.72, 0.44), float3(0.64, 0.78, 0.50), smoothstep(0.4, 0.7, vn));
+    grassV *= 0.96 + 0.08 * FPV_FP(WP.x / 380.0 + 0.5 * WP.y / 380.0, 0.5, fw / 380.0);   // soft mowing stripes
     col = lerp(pave, lerp(grassV, float3(0.78, 0.74, 0.58), saturate(d * 2.0)), saturate(g + d));
     col = lerp(col, float3(0.90, 0.86, 0.74), s);
     col = pow(saturate(col), 2.2);   // sRGB palette -> linear
