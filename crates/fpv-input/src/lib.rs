@@ -82,8 +82,9 @@ impl InputProfile {
         Self {
             device_name: "FrSky Taranis".to_string(),
             throttle: AxisMapping {
-                axis: 2,
-                inverted: true,
+                axis: if cfg!(windows) { 3 } else { 2 },
+                // WGI reports throttle up as +1 (evdev reports it as -1).
+                inverted: !cfg!(windows),
                 min: -1.0,
                 center: -1.0,
                 max: 1.0,
@@ -99,19 +100,20 @@ impl InputProfile {
             },
             pitch: AxisMapping {
                 axis: 1,
-                inverted: true,
+                inverted: !cfg!(windows),
                 min: -1.0,
                 center: 0.0,
                 max: 1.0,
                 deadband: 0.02,
             },
             yaw: AxisMapping {
-                axis: 3,
+                axis: if cfg!(windows) { 6 } else { 3 },
                 inverted: false,
                 min: -1.0,
-                center: 0.0,
+                // WGI trigger rests at ~0.44, i.e. -0.12 after rescaling to -1..1.
+                center: if cfg!(windows) { -0.12 } else { 0.0 },
                 max: 1.0,
-                deadband: 0.02,
+                deadband: if cfg!(windows) { 0.03 } else { 0.02 },
             },
             arm_button: 4,
             mode_button: 5,
@@ -402,7 +404,14 @@ impl InputManager {
         let gilrs = Gilrs::new().map_err(|e| format!("Failed to initialize gilrs: {}", e))?;
         
         let mut profiles = HashMap::new();
-        profiles.insert("Default".to_string(), InputProfile::default());
+        // On Windows (WGI) an unrecognised joystick is almost always an RC radio in AETR order,
+        // and the evdev-style default axes don't exist there, so reuse the Taranis WGI mapping.
+        let default_profile = if cfg!(windows) {
+            InputProfile { device_name: "Default".to_string(), ..InputProfile::taranis_usb() }
+        } else {
+            InputProfile::default()
+        };
+        profiles.insert("Default".to_string(), default_profile);
         profiles.insert("Taranis".to_string(), InputProfile::taranis_usb());
         
         Ok(Self {
@@ -463,7 +472,14 @@ impl InputManager {
             if !gp.is_connected() {
                 continue;
             }
-            match classify_device(gp.name(), gp.uuid() == [0u8; 16]) {
+            // WGI may report a generic name, so also recognise the OpenTX/EdgeTX USB joystick by VID:PID.
+            let known_radio = gp.vendor_id() == Some(0x0483) && gp.product_id() == Some(0x5710);
+            let class = if known_radio {
+                (DeviceKind::Radio, "Taranis")
+            } else {
+                classify_device(gp.name(), gp.uuid() == [0u8; 16])
+            };
+            match class {
                 (DeviceKind::Radio, "Taranis") => radio = radio.or(Some(id)),
                 (DeviceKind::Gamepad, _) => pad = pad.or(Some(id)),
                 (DeviceKind::Radio, _) => generic = generic.or(Some(id)),
@@ -745,6 +761,14 @@ impl InputManager {
     }
 
     fn read_axis(&self, gamepad: &Gamepad, axis: usize) -> f32 {
+        // WGI exposes the fourth USB joystick axis as an analog trigger.
+        #[cfg(windows)]
+        if axis == 6 {
+            return gamepad.button_data(Button::LeftTrigger2)
+                .map(|data| data.value() * 2.0 - 1.0)
+                .unwrap_or(0.0);
+        }
+
         let axis_code = match axis {
             0 => Axis::LeftStickX,
             1 => Axis::LeftStickY,
