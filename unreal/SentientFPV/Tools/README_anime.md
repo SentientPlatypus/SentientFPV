@@ -1,5 +1,12 @@
 # Anime render style
 
+v5: city maps are high-key (exposure bias +0.15, light pastels, light cool shadows); natural maps use a soft terrain
+path (CustomStencil 77 on terrain / rocks, set at runtime with r.CustomDepth=3), restyled terrain layers and a blue
+aerial haze; facades keep windows out to ~1.5-2 km (filtered pattern, no shimmer); six procedural tree variants
+picked per instance and per map biome. Settings -> DISPLAY -> **Anime brightness** (0.5-2, saved) scales exposure.
+Haze knobs on PP_FpvToon: HazeColor, HazeMax (HazeStart / HazeScale / HazeBright are set per map type at runtime).
+Terrain knobs: TerrainSoft, TerrainShadowLevel, TerrainShadowTint.
+
 v4 art direction: Initial D / Shinkai street reference - muted dusty pastels, realistic window spacing, pale
 curtain walls, grey asphalt / tile pavement, natural greens, 2-tone cel (lit / slightly cool shadow), thin dark
 warm-grey lines that thin out with distance. Saved settings from v1-v3 are migrated once to 2 bands / 1 px lines

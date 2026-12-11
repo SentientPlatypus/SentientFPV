@@ -16,6 +16,9 @@
 #include "Materials/Material.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Misc/PackageName.h"
+#include "HAL/IConsoleManager.h"
+#include "Math/RandomStream.h"
+#include "Components/PrimitiveComponent.h"
 
 static const FName FpvAnimeTreeTag(TEXT("FpvAnimeTree"));
 
@@ -36,6 +39,29 @@ namespace
 	const float FpvAnimeSunPitch = -40.0f;
 	const float FpvAnimeSunTemperature = 5300.0f;
 	const float FpvAnimeSkyRadius = 2.0e7f; // 200 km dome
+	// Exposure bias of the anime volume per map type (+ log2 of the user's Anime brightness).
+	const float FpvAnimeCityExposure = 0.15f;
+	const float FpvAnimeNaturalExposure = -0.3f;
+	// SkyBrightness x 2^bias: the painted sky's on-screen level (same as v2-v4).
+	const float FpvAnimeSkyDisplay = FpvAnimeSunLux * 0.435f;
+	// CustomStencil value PP_FpvToon reads as "natural terrain / rock: shade softly" (PP_FpvToon SoftStencil).
+	const int32 FpvSoftStencil = 77;
+
+	const TCHAR* FpvTreeVariantNames[] = { TEXT("Round"), TEXT("Columnar"), TEXT("Conifer"), TEXT("Broad"), TEXT("Bush"), TEXT("Cherry") };
+	constexpr int32 FpvTreeVariantCount = 6;
+	constexpr int32 FpvTreeBush = 4;
+
+	bool FpvIsConiferName(const FString& Lower)
+	{
+		for (const TCHAR* K : { TEXT("pine"), TEXT("fir"), TEXT("spruce"), TEXT("conifer"), TEXT("larch"), TEXT("cedar"), TEXT("hemlock") })
+		{
+			if (Lower.Contains(K))
+			{
+				return true;
+			}
+		}
+		return false;
+	}
 
 	bool ContainsAny(const FString& S, std::initializer_list<const TCHAR*> Keys)
 	{
@@ -138,7 +164,12 @@ UMaterialInterface* UFpvDisplaySubsystem::AnimeMaterialFor(UMaterialInterface* O
 		if (UMaterialInstanceDynamic* Mid = MakeMid(AnimeSurface))
 		{
 			const bool bProp = BaseName == TEXT("M_FpvProp");
-			Mid->SetScalarParameterValue(TEXT("Kind"), bProp ? 0.0f : AnimeKindFor(Lower));
+			float Kind = bProp ? 0.0f : AnimeKindFor(Lower);
+			if (!bAnimeCity && Kind < 0.5f)
+			{
+				Kind = 7.0f;   // natural maps: rocks / arches / scanned props -> clean low-frequency rock colour
+			}
+			Mid->SetScalarParameterValue(TEXT("Kind"), Kind);
 			Mid->SetScalarParameterValue(TEXT("UseUV"), bProp ? 1.0f : 0.0f);
 			CopyVector(Original, Mid, TEXT("Tint"));
 			CopyScalar(Original, Mid, TEXT("Tile"));
@@ -155,12 +186,16 @@ UMaterialInterface* UFpvDisplaySubsystem::AnimeMaterialFor(UMaterialInterface* O
 			{
 				CopyVector(Original, Mid, N);
 			}
-			for (const TCHAR* N : { TEXT("A_Tile"), TEXT("B_Tile"), TEXT("D_HeightStart") })
+			for (const TCHAR* N : { TEXT("A_Tile"), TEXT("B_Tile"), TEXT("D_HeightStart"), TEXT("D_HeightBlend"),
+				TEXT("D_HeightNoise"), TEXT("D_SlopeMax"), TEXT("B_Low"), TEXT("B_High"), TEXT("B_Amount"),
+				TEXT("C_SlopeStart"), TEXT("C_SlopeEnd"), TEXT("C_SlopeNoise") })
 			{
 				CopyScalar(Original, Mid, N);
 			}
-			CopyTexture(Original, Mid, TEXT("A_D"));
-			CopyTexture(Original, Mid, TEXT("B_D"));
+			for (const TCHAR* N : { TEXT("A_D"), TEXT("B_D"), TEXT("C_D"), TEXT("D_D") })
+			{
+				CopyTexture(Original, Mid, N);
+			}
 			Result = Mid;
 		}
 	}
@@ -207,6 +242,37 @@ void UFpvDisplaySubsystem::ApplyAnimeWorld(bool bOn)
 			}
 		}
 		AnimeSwaps.Reset();
+
+		// City or natural landscape? Decides exposure, haze, rock restyle and the soft terrain shading.
+		int32 FacadeSlots = 0;
+		for (TActorIterator<AActor> It(World); It && FacadeSlots < 6; ++It)
+		{
+			TInlineComponentArray<UMeshComponent*> Meshes(*It);
+			for (UMeshComponent* Comp : Meshes)
+			{
+				for (int32 Slot = 0; Slot < Comp->GetNumMaterials(); ++Slot)
+				{
+					const UMaterialInterface* M = Comp->GetMaterial(Slot);
+					const UMaterial* B = M ? M->GetMaterial() : nullptr;
+					if (B && B->GetName() == TEXT("M_FpvTerrainVC"))
+					{
+						FacadeSlots += 32;   // real-city ground
+					}
+					else if (B && B->GetName() == TEXT("M_FpvTriplanar") && AnimeKindFor(M->GetPathName().ToLower()) > 0.5f)
+					{
+						++FacadeSlots;
+					}
+				}
+			}
+		}
+		const bool bCity = FacadeSlots >= 6;
+		if (bCity != bAnimeCity)
+		{
+			AnimeMaterials.Reset();   // Kind for rocks depends on the map type
+			bAnimeCity = bCity;
+		}
+		AnimeStencils.Reset();
+
 		const int32 Trees = SetAnimeTrees(true);   // before the material swap so hidden originals are skipped
 		int32 Components = 0;
 		for (TActorIterator<AActor> It(World); It; ++It)
@@ -224,6 +290,7 @@ void UFpvDisplaySubsystem::ApplyAnimeWorld(bool bOn)
 					continue;
 				}
 				bool bTouched = false;
+				bool bSoft = false;
 				const int32 Num = Comp->GetNumMaterials();
 				for (int32 Slot = 0; Slot < Num; ++Slot)
 				{
@@ -233,6 +300,14 @@ void UFpvDisplaySubsystem::ApplyAnimeWorld(bool bOn)
 						continue;
 					}
 					UMaterialInterface* Anime = AnimeMaterialFor(Original);
+					{
+						// natural terrain everywhere (also the distant mountains around the OSM cities); rocks / props on
+						// natural maps only
+						const UMaterial* B = Original->GetMaterial();
+						const FString BN = B ? B->GetName() : FString();
+						bSoft |= BN == TEXT("M_FpvTerrain") || (!bAnimeCity && (BN == TEXT("M_FpvProp") ||
+							(BN == TEXT("M_FpvTriplanar") && AnimeKindFor(Original->GetPathName().ToLower()) < 0.5f)));
+					}
 					if (Anime && Anime != Original)
 					{
 						AnimeSwaps.Add({ Comp, Slot, Original });
@@ -241,12 +316,20 @@ void UFpvDisplaySubsystem::ApplyAnimeWorld(bool bOn)
 					}
 				}
 				Components += bTouched ? 1 : 0;
+				if (bSoft)
+				{
+					AnimeStencils.Add({ Comp, Comp->bRenderCustomDepth != 0, Comp->CustomDepthStencilValue });
+					Comp->SetCustomDepthStencilValue(FpvSoftStencil);
+					Comp->SetRenderCustomDepth(true);
+				}
 			}
 		}
+		SetAnimeSoftStencil(true);
 		SetAnimeLighting(true);
 		SetAnimeSky(true);
-		UE_LOG(LogTemp, Log, TEXT("FPV display: anime world on (%d slots on %d components restyled, %d tree components swapped)"),
-			AnimeSwaps.Num(), Components, Trees);
+		UpdateAnimeExposure();
+		UE_LOG(LogTemp, Log, TEXT("FPV display: anime world on (%s; %d slots on %d components restyled, %d tree components swapped, %d soft-shaded)"),
+			bAnimeCity ? TEXT("city") : TEXT("natural"), AnimeSwaps.Num(), Components, Trees, AnimeStencils.Num());
 	}
 	else
 	{
@@ -260,6 +343,7 @@ void UFpvDisplaySubsystem::ApplyAnimeWorld(bool bOn)
 		}
 		AnimeSwaps.Reset();
 		SetAnimeTrees(false);
+		SetAnimeSoftStencil(false);
 		SetAnimeSky(false);
 		SetAnimeLighting(false);
 		UE_LOG(LogTemp, Log, TEXT("FPV display: anime world off"));
@@ -342,7 +426,7 @@ void UFpvDisplaySubsystem::SetAnimeLighting(bool bOn)
 		if (USkyLightComponent* Sky = L.SkyLight.Get())
 		{
 			L.SkyLightIntensity = Sky->Intensity;
-			Sky->SetIntensity(0.7f);                  // less fill: shadows read as a clear cel band
+			Sky->SetIntensity(bAnimeCity ? 0.95f : 0.85f);   // light, cool shadows (the cel pass keeps them a clear band)
 		}
 		L.bSaved = true;
 	}
@@ -413,8 +497,8 @@ void UFpvDisplaySubsystem::SetAnimeSky(bool bOn)
 				const float Radius = FMath::Max(Mesh->GetBounds().SphereRadius, 1.0f);
 				AnimeSky->SetActorScale3D(FVector(FpvAnimeSkyRadius / Radius));
 				UMaterialInstanceDynamic* SkyMid = UMaterialInstanceDynamic::Create(SkyMat, this);
-				// x2 compensates the -1 EV exposure change, so the sky looks the same as in v2
-				SkyMid->SetScalarParameterValue(TEXT("SkyBrightness"), FpvAnimeSunLux * 0.66f);
+				// refined per map type / brightness in UpdateAnimeExposure()
+				SkyMid->SetScalarParameterValue(TEXT("SkyBrightness"), FpvAnimeSkyDisplay / FMath::Pow(2.0f, AnimeBaseExposure));
 				for (int32 Slot = 0; Slot < C->GetNumMaterials(); ++Slot)
 				{
 					C->SetMaterial(Slot, SkyMid);
@@ -461,7 +545,7 @@ bool UFpvDisplaySubsystem::IsAnimeTreeSource(const UInstancedStaticMeshComponent
 	{
 		return false; // grass, bushes, ferns: keep (they get the anime foliage material)
 	}
-	bool bFoliage = MeshPath.Contains(TEXT("tree"));
+	bool bFoliage = MeshPath.Contains(TEXT("tree")) || FpvIsConiferName(MeshPath);
 	for (int32 Slot = 0; Slot < Comp->GetNumMaterials() && !bFoliage; ++Slot)
 	{
 		const UMaterialInterface* M = Comp->GetMaterial(Slot);
@@ -482,9 +566,12 @@ int32 UFpvDisplaySubsystem::SetAnimeTrees(bool bOn)
 	{
 		for (const FAnimeTreeSwap& Swap : AnimeTreeSwaps)
 		{
-			if (UInstancedStaticMeshComponent* Rep = Swap.Replacement.Get())
+			for (const TWeakObjectPtr<UInstancedStaticMeshComponent>& R : Swap.Replacements)
 			{
-				Rep->SetVisibility(false);
+				if (UInstancedStaticMeshComponent* Rep = R.Get())
+				{
+					Rep->SetVisibility(false);
+				}
 			}
 			if (UInstancedStaticMeshComponent* Orig = Swap.Original.Get())
 			{
@@ -495,23 +582,52 @@ int32 UFpvDisplaySubsystem::SetAnimeTrees(bool bOn)
 		return 0;
 	}
 
-	if (!AnimeTreeMesh)
+	if (AnimeTreeMeshes.Num() != FpvTreeVariantCount)
 	{
-		const TCHAR* Package = TEXT("/Game/Rendering/Anime/SM_FpvAnimeTree");
-		if (FPackageName::DoesPackageExist(Package))
+		AnimeTreeMeshes.SetNum(FpvTreeVariantCount);
+		bool bAny = false;
+		for (int32 V = 0; V < FpvTreeVariantCount; ++V)
 		{
-			AnimeTreeMesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Game/Rendering/Anime/SM_FpvAnimeTree.SM_FpvAnimeTree"));
+			const FString Package = FString(TEXT("/Game/Rendering/Anime/SM_FpvAnimeTree_")) + FpvTreeVariantNames[V];
+			if (FPackageName::DoesPackageExist(Package))
+			{
+				AnimeTreeMeshes[V] = LoadObject<UStaticMesh>(nullptr, *(Package + TEXT(".") + FPackageName::GetShortName(Package)));
+			}
+			bAny |= AnimeTreeMeshes[V] != nullptr;
 		}
-		if (!AnimeTreeMesh)
+		if (!bAny)
 		{
-			UE_LOG(LogTemp, Warning, TEXT("FPV display: %s missing - run Tools/build_anime.py"), Package);
+			UE_LOG(LogTemp, Warning, TEXT("FPV display: /Game/Rendering/Anime/SM_FpvAnimeTree_* missing - run Tools/build_anime.py"));
 			bAnimeMastersMissing = true;
+			AnimeTreeMeshes.Reset();
 			return 0;
 		}
 	}
-	const FBox TreeBox = AnimeTreeMesh->GetBoundingBox();
-	const float TreeH = FMath::Max(TreeBox.GetSize().Z, 1.0f);
-	const float TreeR = FMath::Max(0.5f * FMath::Max(TreeBox.GetSize().X, TreeBox.GetSize().Y), 1.0f);
+
+	// Variant weights for this map's biome (Round, Columnar, Conifer, Broad, Bush, Cherry).
+	const FString MapName = World->GetMapName().ToLower();
+	float Biome[FpvTreeVariantCount] = { 0.30f, 0.20f, 0.08f, 0.20f, 0.10f, 0.12f };   // cities / default
+	if (MapName.Contains(TEXT("alpine")) || MapName.Contains(TEXT("snow")))
+	{
+		const float W[FpvTreeVariantCount] = { 0.08f, 0.15f, 0.77f, 0.0f, 0.0f, 0.0f };
+		FMemory::Memcpy(Biome, W, sizeof(Biome));
+	}
+	else if (MapName.Contains(TEXT("seattle")))
+	{
+		const float W[FpvTreeVariantCount] = { 0.18f, 0.15f, 0.45f, 0.10f, 0.08f, 0.04f };
+		FMemory::Memcpy(Biome, W, sizeof(Biome));
+	}
+	else if (MapName.Contains(TEXT("autumn")) || MapName.Contains(TEXT("freefly")) || MapName.Contains(TEXT("bando")))
+	{
+		const float W[FpvTreeVariantCount] = { 0.34f, 0.16f, 0.14f, 0.26f, 0.10f, 0.0f };
+		FMemory::Memcpy(Biome, W, sizeof(Biome));
+	}
+	else if (MapName.Contains(TEXT("canyon")) || MapName.Contains(TEXT("coast")))
+	{
+		const float W[FpvTreeVariantCount] = { 0.30f, 0.10f, 0.10f, 0.30f, 0.20f, 0.0f };
+		FMemory::Memcpy(Biome, W, sizeof(Biome));
+	}
+	const float ConiferOnly[FpvTreeVariantCount] = { 0.0f, 0.15f, 0.85f, 0.0f, 0.0f, 0.0f };
 
 	TArray<UInstancedStaticMeshComponent*> Sources;
 	for (TActorIterator<AActor> It(World); It; ++It)
@@ -529,58 +645,168 @@ int32 UFpvDisplaySubsystem::SetAnimeTrees(bool bOn)
 	TArray<FAnimeTreeSwap> NewSwaps;
 	for (UInstancedStaticMeshComponent* Orig : Sources)
 	{
-		UInstancedStaticMeshComponent* Rep = nullptr;
-		if (const TObjectPtr<UInstancedStaticMeshComponent>* Cached = AnimeTreeCache.Find(Orig))
+		TArray<TWeakObjectPtr<UInstancedStaticMeshComponent>>* Reps = AnimeTreeReps.Find(Orig);
+		if (!Reps)
 		{
-			Rep = Cached->Get();
-		}
-		if (!Rep)
-		{
+			Reps = &AnimeTreeReps.Add(Orig);
 			AActor* Owner = Orig->GetOwner();
 			const FBox SrcBox = Orig->GetStaticMesh()->GetBoundingBox();
 			const float SrcH = FMath::Max(SrcBox.GetSize().Z, 1.0f);
 			const float SrcR = FMath::Max(0.5f * FMath::Max(SrcBox.GetSize().X, SrcBox.GetSize().Y), 1.0f);
-			// Fit the stylized tree into the original model's bounds (crown a bit fuller than a bare tree).
-			const float Sxy = FMath::Clamp(SrcR / TreeR, 0.25f, 4.0f) * 1.1f;
-			const FTransform Fit(FQuat::Identity, FVector(0.0, 0.0, SrcBox.Min.Z), FVector(Sxy, Sxy, SrcH / TreeH));
-
-			Rep = NewObject<UInstancedStaticMeshComponent>(Owner ? static_cast<UObject*>(Owner) : static_cast<UObject*>(this), NAME_None, RF_Transient);
-			Rep->ComponentTags.Add(FpvAnimeTreeTag);
-			Rep->SetMobility(EComponentMobility::Movable); // runtime-added instances; VSM still caches unmoving pages
-			Rep->SetStaticMesh(AnimeTreeMesh);
-			Rep->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-			Rep->SetCastShadow(Orig->CastShadow);
-			Rep->bAffectDistanceFieldLighting = false;
-			Rep->SetCullDistances(Orig->InstanceStartCullDistance, Orig->InstanceEndCullDistance);
-			Rep->SetWorldTransform(FTransform::Identity);
-			Rep->RegisterComponentWithWorld(World);
-			if (Owner)
+			const bool bConifer = FpvIsConiferName(Orig->GetStaticMesh()->GetPathName().ToLower());
+			const float* Weights = bConifer ? ConiferOnly : Biome;
+			float Total = 0.0f;
+			for (int32 V = 0; V < FpvTreeVariantCount; ++V)
 			{
-				Owner->AddInstanceComponent(Rep);
+				Total += AnimeTreeMeshes[V] ? Weights[V] : 0.0f;
+			}
+			if (Total <= 0.0f)
+			{
+				for (int32 V = 0; V < FpvTreeVariantCount; ++V)
+				{
+					Total += AnimeTreeMeshes[V] ? 1.0f : 0.0f;
+				}
+				Weights = nullptr;   // uniform over the variants that exist
 			}
 
+			TArray<FTransform> PerVariant[FpvTreeVariantCount];
 			const int32 Count = Orig->GetInstanceCount();
-			TArray<FTransform> Xforms;
-			Xforms.Reserve(Count);
 			for (int32 i = 0; i < Count; ++i)
 			{
 				FTransform T;
-				if (Orig->GetInstanceTransform(i, T, true))
+				if (!Orig->GetInstanceTransform(i, T, true))
 				{
-					Xforms.Add(Fit * T);
+					continue;
 				}
+				const FVector L = T.GetLocation();
+				FRandomStream Rng(static_cast<int32>(HashCombine(GetTypeHash(FIntVector(FMath::FloorToInt(L.X / 7.0), FMath::FloorToInt(L.Y / 7.0), 0)), 0x5f3759dfu)));
+				float Pick = Rng.FRand() * Total;
+				int32 Var = 0;
+				for (int32 V = 0; V < FpvTreeVariantCount; ++V)
+				{
+					const float W = AnimeTreeMeshes[V] ? (Weights ? Weights[V] : 1.0f) : 0.0f;
+					if (W > 0.0f)
+					{
+						Var = V;
+						if (Pick < W)
+						{
+							break;
+						}
+						Pick -= W;
+					}
+				}
+				const UStaticMesh* VM = AnimeTreeMeshes[Var];
+				const FBox VB = VM->GetBoundingBox();
+				const float VH = FMath::Max(VB.GetSize().Z, 1.0f);
+				const float VR = FMath::Max(0.5f * FMath::Max(VB.GetSize().X, VB.GetSize().Y), 1.0f);
+				const float Jitter = 0.85f + 0.35f * Rng.FRand();
+				const float Sz = SrcH / VH * (Var == FpvTreeBush ? 0.35f : 1.0f) * Jitter;
+				const float Aspect = FMath::Clamp((SrcR / SrcH) / (VR / VH), 0.75f, 1.35f);
+				const FQuat Yaw(FVector::UpVector, Rng.FRand() * 2.0f * PI);
+				const FTransform Fit(Yaw, FVector(0.0, 0.0, SrcBox.Min.Z), FVector(Sz * Aspect, Sz * Aspect, Sz));
+				PerVariant[Var].Add(Fit * T);
 			}
-			Rep->AddInstances(Xforms, false, true, false);
-			AnimeTreeCache.Add(Orig, Rep);
+
+			for (int32 V = 0; V < FpvTreeVariantCount; ++V)
+			{
+				if (PerVariant[V].Num() == 0)
+				{
+					continue;
+				}
+				UInstancedStaticMeshComponent* Rep = NewObject<UInstancedStaticMeshComponent>(Owner ? static_cast<UObject*>(Owner) : static_cast<UObject*>(this), NAME_None, RF_Transient);
+				Rep->ComponentTags.Add(FpvAnimeTreeTag);
+				Rep->SetMobility(EComponentMobility::Movable); // runtime-added instances; VSM still caches unmoving pages
+				Rep->SetStaticMesh(AnimeTreeMeshes[V]);
+				Rep->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+				Rep->SetCastShadow(Orig->CastShadow);
+				Rep->bAffectDistanceFieldLighting = false;
+				Rep->SetCullDistances(Orig->InstanceStartCullDistance, Orig->InstanceEndCullDistance);
+				Rep->SetWorldTransform(FTransform::Identity);
+				Rep->RegisterComponentWithWorld(World);
+				if (Owner)
+				{
+					Owner->AddInstanceComponent(Rep);
+				}
+				Rep->AddInstances(PerVariant[V], false, true, false);
+				AnimeTreeComponents.Add(Rep);
+				Reps->Add(Rep);
+			}
 		}
 		FAnimeTreeSwap Swap;
 		Swap.Original = Orig;
-		Swap.Replacement = Rep;
+		Swap.Replacements = *Reps;
 		Swap.bOriginalWasVisible = Orig->IsVisible();
 		Orig->SetVisibility(false);
-		Rep->SetVisibility(true);
-		NewSwaps.Add(Swap);
+		for (const TWeakObjectPtr<UInstancedStaticMeshComponent>& R : Swap.Replacements)
+		{
+			if (UInstancedStaticMeshComponent* Rep = R.Get())
+			{
+				Rep->SetVisibility(true);
+			}
+		}
+		NewSwaps.Add(MoveTemp(Swap));
 	}
 	AnimeTreeSwaps = MoveTemp(NewSwaps);
 	return AnimeTreeSwaps.Num();
+}
+
+void UFpvDisplaySubsystem::SetAnimeSoftStencil(bool bOn)
+{
+	IConsoleVariable* CustomDepth = IConsoleManager::Get().FindConsoleVariable(TEXT("r.CustomDepth"));
+	if (bOn)
+	{
+		if (CustomDepth && CustomDepth->GetInt() < 3 && AnimeStencils.Num() > 0)
+		{
+			SavedCustomDepthMode = CustomDepth->GetInt();
+			CustomDepth->Set(3, ECVF_SetByCode);   // custom depth with stencil
+		}
+		return;
+	}
+	for (const FAnimeStencilSave& S : AnimeStencils)
+	{
+		if (UPrimitiveComponent* P = S.Component.Get())
+		{
+			P->SetCustomDepthStencilValue(S.StencilValue);
+			P->SetRenderCustomDepth(S.bRenderCustomDepth);
+		}
+	}
+	AnimeStencils.Reset();
+	if (CustomDepth && SavedCustomDepthMode >= 0)
+	{
+		CustomDepth->Set(SavedCustomDepthMode, ECVF_SetByCode);
+	}
+	SavedCustomDepthMode = -1;
+}
+
+void UFpvDisplaySubsystem::UpdateAnimeExposure()
+{
+	// Cities: bright, airy, high-key pastels. Natural maps: a little lower (snow / sand must not clip).
+	AnimeBaseExposure = bAnimeCity ? FpvAnimeCityExposure : FpvAnimeNaturalExposure;
+	const float Bias = AnimeBaseExposure + FMath::Log2(FMath::Clamp(AnimeBrightness, 0.5f, 2.0f));
+	if (ToonVolume)
+	{
+		ToonVolume->Settings.bOverride_AutoExposureBias = true;
+		ToonVolume->Settings.AutoExposureBias = Bias;
+	}
+	// The painted sky keeps the same look at every base exposure (the brightness knob still moves it with the scene).
+	const float SkyBright = FpvAnimeSkyDisplay / FMath::Pow(2.0f, AnimeBaseExposure);
+	if (AnimeSky)
+	{
+		if (UStaticMeshComponent* C = AnimeSky->GetStaticMeshComponent())
+		{
+			for (int32 Slot = 0; Slot < C->GetNumMaterials(); ++Slot)
+			{
+				if (UMaterialInstanceDynamic* Mid = Cast<UMaterialInstanceDynamic>(C->GetMaterial(Slot)))
+				{
+					Mid->SetScalarParameterValue(TEXT("SkyBrightness"), SkyBright);
+				}
+			}
+		}
+	}
+	if (ToonMaterial)
+	{
+		ToonMaterial->SetScalarParameterValue(TEXT("HazeBright"), SkyBright * 0.92f);
+		ToonMaterial->SetScalarParameterValue(TEXT("HazeStart"), bAnimeCity ? 150000.0f : 50000.0f);
+		ToonMaterial->SetScalarParameterValue(TEXT("HazeScale"), bAnimeCity ? 900000.0f : 450000.0f);
+	}
 }

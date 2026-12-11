@@ -1577,6 +1577,10 @@ TSharedRef<SWidget> SFpvConfigMenu::BuildDisplayTab()
 		[Display]() { const UFpvDisplaySubsystem* D = Display(); return D ? static_cast<float>(D->GetToonBands()) : 2.0f; },
 		[Display](float V) { if (UFpvDisplaySubsystem* D = Display()) { D->SetToonBands(FMath::RoundToInt(V)); } });
 
+	TSharedRef<SFpvValueField> BrightField = FpvField(200.0f, FpvNumSpec(0.5f, 2.0f, 0.05f, 2),
+		[Display]() { const UFpvDisplaySubsystem* D = Display(); return D ? D->GetAnimeBrightness() : 1.0f; },
+		[Display](float V) { if (UFpvDisplaySubsystem* D = Display()) { D->SetAnimeBrightness(V); } });
+
 	auto ToonRow = [](const TCHAR* Label, const TSharedRef<SFpvValueField>& Field, const TCHAR* Hint) -> TSharedRef<SWidget>
 	{
 		return SNew(SHorizontalBox)
@@ -1637,7 +1641,11 @@ TSharedRef<SWidget> SFpvConfigMenu::BuildDisplayTab()
 				]
 				+ SVerticalBox::Slot().AutoHeight().Padding(FMargin(0.0f, 4.0f))
 				[
-					ToonRow(TEXT("Shade bands"), BandsField, TEXT("Flat light levels (2-4)."))
+					ToonRow(TEXT("Shade bands"), BandsField, TEXT("Flat light levels (2-4). Natural terrain always uses one soft lit / shadow transition."))
+				]
+				+ SVerticalBox::Slot().AutoHeight().Padding(FMargin(0.0f, 4.0f))
+				[
+					ToonRow(TEXT("Anime brightness"), BrightField, TEXT("Exposure multiplier for anime mode (1 = default)."))
 				]
 				+ SVerticalBox::Slot().AutoHeight().Padding(FMargin(0.0f, 4.0f, 0.0f, 0.0f))
 				[

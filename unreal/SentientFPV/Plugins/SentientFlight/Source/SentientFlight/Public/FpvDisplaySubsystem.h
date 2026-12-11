@@ -61,6 +61,9 @@ public:
 	/** Flat light bands, 2..4. */
 	int32 GetToonBands() const { return ToonBands; }
 	void SetToonBands(int32 Value);
+	/** Global anime brightness (exposure multiplier, 0.5..2; 1 = default). Saved. */
+	float GetAnimeBrightness() const { return AnimeBrightness; }
+	void SetAnimeBrightness(float Value);
 	/** Anime selected but /Game/Rendering/PP_FpvToon has not been generated (or failed to load). */
 	bool IsToonMaterialMissing() const;
 	/** Anime selected but the /Game/Rendering/Anime world materials have not been generated. */
@@ -88,6 +91,10 @@ private:
 	 *  same instance transforms (built once per component, kept for re-toggling). Returns how many were swapped. */
 	int32 SetAnimeTrees(bool bOn);
 	bool IsAnimeTreeSource(const UInstancedStaticMeshComponent* Comp) const;
+	/** Exposure / sky / haze for the current map type and AnimeBrightness (anime mode only). */
+	void UpdateAnimeExposure();
+	/** CustomStencil tag on natural terrain / rock so PP_FpvToon shades it softly (r.CustomDepth raised to 3). */
+	void SetAnimeSoftStencil(bool bOn);
 
 	int32 QualityLevel = 2;
 	float SmoothedFrameSeconds = 1.0f / 60.0f;
@@ -97,6 +104,10 @@ private:
 	float ToonLineWidth = 1.0f;
 	int32 ToonBands = 2;
 	FLinearColor ToonLineColor = FLinearColor(0.035f, 0.03f, 0.028f);   // dark warm grey, not black
+	float AnimeBrightness = 1.0f;
+	/** Current map restyled as a city (facade kits found) or as a natural landscape. */
+	bool bAnimeCity = true;
+	float AnimeBaseExposure = 0.0f;
 	bool bToonLoadFailed = false;
 
 	UPROPERTY(Transient)
@@ -119,20 +130,33 @@ private:
 	UPROPERTY(Transient)
 	TObjectPtr<AStaticMeshActor> AnimeSky;
 
+	/** SM_FpvAnimeTree_<Round, Columnar, Conifer, Broad, Bush, Cherry> (null entries when missing). */
 	UPROPERTY(Transient)
-	TObjectPtr<UStaticMesh> AnimeTreeMesh;
+	TArray<TObjectPtr<UStaticMesh>> AnimeTreeMeshes;
 
-	/** Original tree ISM -> its stylized replacement (built once, kept for re-toggling; tagged FpvAnimeTree). */
+	/** Every replacement tree component (tagged FpvAnimeTree), referenced here so they are never collected. */
 	UPROPERTY(Transient)
-	TMap<TObjectPtr<UInstancedStaticMeshComponent>, TObjectPtr<UInstancedStaticMeshComponent>> AnimeTreeCache;
+	TArray<TObjectPtr<UInstancedStaticMeshComponent>> AnimeTreeComponents;
+
+	/** Original tree ISM -> its replacements (one per variant used), built once per map and kept for re-toggling. */
+	TMap<TWeakObjectPtr<UInstancedStaticMeshComponent>, TArray<TWeakObjectPtr<UInstancedStaticMeshComponent>>> AnimeTreeReps;
 
 	struct FAnimeTreeSwap
 	{
 		TWeakObjectPtr<UInstancedStaticMeshComponent> Original;
-		TWeakObjectPtr<UInstancedStaticMeshComponent> Replacement;
+		TArray<TWeakObjectPtr<UInstancedStaticMeshComponent>> Replacements;
 		bool bOriginalWasVisible = true;
 	};
 	TArray<FAnimeTreeSwap> AnimeTreeSwaps;
+
+	struct FAnimeStencilSave
+	{
+		TWeakObjectPtr<UPrimitiveComponent> Component;
+		bool bRenderCustomDepth = false;
+		int32 StencilValue = 0;
+	};
+	TArray<FAnimeStencilSave> AnimeStencils;
+	int32 SavedCustomDepthMode = -1;
 
 	struct FAnimeSlotSwap
 	{

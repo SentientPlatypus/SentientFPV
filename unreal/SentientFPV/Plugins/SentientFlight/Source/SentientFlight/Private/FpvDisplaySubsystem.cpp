@@ -59,9 +59,11 @@ void UFpvDisplaySubsystem::OnWorldBeginPlay(UWorld& InWorld)
 	AnimeMasters.Reset();
 	AnimeSwaps.Reset();
 	AnimeSky = nullptr;
-	AnimeTreeMesh = nullptr;
-	AnimeTreeCache.Reset();
+	AnimeTreeMeshes.Reset();
+	AnimeTreeComponents.Reset();
+	AnimeTreeReps.Reset();
 	AnimeTreeSwaps.Reset();
+	AnimeStencils.Reset();
 	AnimeLight = FAnimeLightSave();
 	LoadToonSettings();
 	ApplyToon();
@@ -83,6 +85,9 @@ void UFpvDisplaySubsystem::LoadToonSettings()
 	GConfig->GetFloat(FpvDisplayIniSection, TEXT("ToonOutline"), Outline, GGameUserSettingsIni);
 	GConfig->GetFloat(FpvDisplayIniSection, TEXT("ToonLineWidth"), Width, GGameUserSettingsIni);
 	GConfig->GetInt(FpvDisplayIniSection, TEXT("AnimeLook"), LookVersion, GGameUserSettingsIni);
+	float Brightness = 1.0f;
+	GConfig->GetFloat(FpvDisplayIniSection, TEXT("AnimeBrightness"), Brightness, GGameUserSettingsIni);
+	AnimeBrightness = FMath::Clamp(Brightness, 0.5f, 2.0f);
 	if (LookVersion < FpvAnimeLookVersion)
 	{
 		// v4 art direction: 2 tones (lit / cool shadow) and 1 px lines; older saved values were tuned for v1-v3.
@@ -118,6 +123,7 @@ void UFpvDisplaySubsystem::SaveToonSettings() const
 	GConfig->SetFloat(FpvDisplayIniSection, TEXT("ToonOutline"), ToonOutline, GGameUserSettingsIni);
 	GConfig->SetFloat(FpvDisplayIniSection, TEXT("ToonLineWidth"), ToonLineWidth, GGameUserSettingsIni);
 	GConfig->SetInt(FpvDisplayIniSection, TEXT("AnimeLook"), FpvAnimeLookVersion, GGameUserSettingsIni);
+	GConfig->SetFloat(FpvDisplayIniSection, TEXT("AnimeBrightness"), AnimeBrightness, GGameUserSettingsIni);
 	GConfig->Flush(false, GGameUserSettingsIni);
 }
 
@@ -216,6 +222,13 @@ void UFpvDisplaySubsystem::SetRenderStyle(int32 Style)
 	SaveToonSettings();
 }
 
+void UFpvDisplaySubsystem::SetAnimeBrightness(float Value)
+{
+	AnimeBrightness = FMath::Clamp(Value, 0.5f, 2.0f);
+	UpdateAnimeExposure();
+	SaveToonSettings();
+}
+
 void UFpvDisplaySubsystem::SetToonOutline(float Value)
 {
 	ToonOutline = FMath::Clamp(Value, 0.0f, 1.0f);
@@ -252,7 +265,7 @@ FString UFpvDisplaySubsystem::GetToonStatus() const
 	{
 		return TEXT("ANIME ASSETS MISSING: run Tools/build_anime.py once in the editor (Tools/README_anime.md).");
 	}
-	return FString::Printf(TEXT("Anime: %d bands, outline %.0f%%, line width %.1f px."), ToonBands, ToonOutline * 100.0f, ToonLineWidth);
+	return FString::Printf(TEXT("Anime: %d bands, outline %.0f%%, line width %.1f px, brightness %.2f."), ToonBands, ToonOutline * 100.0f, ToonLineWidth, AnimeBrightness);
 }
 
 void UFpvDisplaySubsystem::ApplyQuality(int32 Level)
