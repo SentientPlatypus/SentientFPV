@@ -634,6 +634,326 @@ pub extern "C" fn fpv_input_get_state(
     true
 }
 
+// ---- Radio AUX modes (arm / reset / map switching), raw channels ---------------------------
+
+/// One AUX mode. kind: 0 = off, 1 = channel (axis, 1-based index), 2 = button (1-based index).
+/// Active while the channel (-1..1 -> 1000..2000 us) or button (1000 / 2000 us) is within [min_us, max_us].
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct FpvAuxSwitch {
+    pub kind: u32,
+    pub index: u32,
+    pub min_us: f32,
+    pub max_us: f32,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct FpvRadioConfig {
+    pub arm_throttle_max_us: f32,
+    pub arm: FpvAuxSwitch,
+    pub reset: FpvAuxSwitch,
+    pub map_next: FpvAuxSwitch,
+    pub map_prev: FpvAuxSwitch,
+}
+
+fn aux_to_ffi(sw: &fpv_input::AuxSwitch) -> FpvAuxSwitch {
+    let (kind, index) = if let Some(c) = sw.channel {
+        (1, c)
+    } else if let Some(b) = sw.button {
+        (2, b)
+    } else {
+        (0, 0)
+    };
+    FpvAuxSwitch { kind, index, min_us: sw.min, max_us: sw.max }
+}
+
+fn aux_from_ffi(sw: &FpvAuxSwitch) -> fpv_input::AuxSwitch {
+    fpv_input::AuxSwitch {
+        channel: if sw.kind == 1 { Some(sw.index) } else { None },
+        button: if sw.kind == 2 { Some(sw.index) } else { None },
+        min: sw.min_us,
+        max: sw.max_us,
+    }
+}
+
+impl From<&fpv_input::RadioConfig> for FpvRadioConfig {
+    fn from(c: &fpv_input::RadioConfig) -> Self {
+        Self {
+            arm_throttle_max_us: c.arm_throttle_max,
+            arm: aux_to_ffi(&c.arm),
+            reset: aux_to_ffi(&c.reset),
+            map_next: aux_to_ffi(&c.map_next),
+            map_prev: aux_to_ffi(&c.map_prev),
+        }
+    }
+}
+
+impl From<&FpvRadioConfig> for fpv_input::RadioConfig {
+    fn from(c: &FpvRadioConfig) -> Self {
+        Self {
+            arm_throttle_max: c.arm_throttle_max_us,
+            arm: aux_from_ffi(&c.arm),
+            reset: aux_from_ffi(&c.reset),
+            map_next: aux_from_ffi(&c.map_next),
+            map_prev: aux_from_ffi(&c.map_prev),
+        }
+    }
+}
+
+/// Max axes / buttons in an FpvRadioSnapshot.
+pub const FPV_RADIO_MAX_AXES: usize = 16;
+pub const FPV_RADIO_MAX_BUTTONS: usize = 32;
+
+/// Live view of the active device. Axes by 0-based index (CH1 = 0) in microseconds (unseen axes read
+/// 1500); buttons as a bit mask (bit 0 = BTN1). arm_block: 0 = none, 1 = throttle too high,
+/// 2 = arm switch must be cycled low first. sticks = the mapped throttle (0..1), roll, pitch, yaw.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct FpvRadioSnapshot {
+    pub device_kind: u32,
+    pub axis_count: u32,
+    pub axis_seen_mask: u32,
+    pub axis_us: [f32; 16],
+    pub button_count: u32,
+    pub buttons_mask: u32,
+    pub buttons_seen_mask: u32,
+    pub throttle_us: f32,
+    pub arm_switch_on: bool,
+    pub arm_block: u32,
+    pub reset_active: bool,
+    pub map_next_active: bool,
+    pub map_prev_active: bool,
+    pub sticks: [f32; 4],
+}
+
+/// Defaults: arm = CH5 1700..2100, reset = CH6 1700..2100, throttle guard 1050 us.
+#[no_mangle]
+pub extern "C" fn fpv_radio_config_default(out: *mut FpvRadioConfig) -> bool {
+    if out.is_null() {
+        return false;
+    }
+    unsafe { *out = (&fpv_input::RadioConfig::default()).into() };
+    true
+}
+
+#[no_mangle]
+pub extern "C" fn fpv_input_get_radio_config(handle: *const FpvInputHandle, out: *mut FpvRadioConfig) -> bool {
+    if handle.is_null() || out.is_null() {
+        return false;
+    }
+    let manager = unsafe { &*(handle as *const InputManager) };
+    unsafe { *out = manager.radio_config().into() };
+    true
+}
+
+#[no_mangle]
+pub extern "C" fn fpv_input_set_radio_config(handle: *mut FpvInputHandle, cfg: *const FpvRadioConfig) -> bool {
+    if handle.is_null() || cfg.is_null() {
+        return false;
+    }
+    let manager = unsafe { &mut *(handle as *mut InputManager) };
+    manager.set_radio_config(unsafe { &*cfg }.into());
+    true
+}
+
+/// Load Config/radio.toml text (see that file). Missing keys use defaults; false if invalid.
+#[no_mangle]
+pub extern "C" fn fpv_input_load_radio_config_toml(handle: *mut FpvInputHandle, toml_text: *const c_char) -> bool {
+    if handle.is_null() || toml_text.is_null() {
+        return false;
+    }
+    let text = match unsafe { CStr::from_ptr(toml_text) }.to_str() {
+        Ok(s) => s,
+        Err(_) => return false,
+    };
+    match fpv_input::RadioConfig::from_toml(text) {
+        Ok(cfg) => {
+            let manager = unsafe { &mut *(handle as *mut InputManager) };
+            manager.set_radio_config(cfg);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+/// Current radio config as TOML (caller frees with fpv_free_string).
+#[no_mangle]
+pub extern "C" fn fpv_input_radio_config_to_toml(handle: *const FpvInputHandle) -> *mut c_char {
+    if handle.is_null() {
+        return ptr::null_mut();
+    }
+    let manager = unsafe { &*(handle as *const InputManager) };
+    match manager.radio_config().to_toml() {
+        Ok(text) => CString::new(text).map(|c| c.into_raw()).unwrap_or(ptr::null_mut()),
+        Err(_) => ptr::null_mut(),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn fpv_input_radio_snapshot(handle: *const FpvInputHandle, out: *mut FpvRadioSnapshot) -> bool {
+    if handle.is_null() || out.is_null() {
+        return false;
+    }
+    let manager = unsafe { &*(handle as *const InputManager) };
+    let s = manager.radio_snapshot();
+    let mut snap = FpvRadioSnapshot {
+        device_kind: s.device_kind.as_u32(),
+        axis_count: s.raw.axis_count(),
+        axis_seen_mask: s.raw.axis_seen,
+        axis_us: [1500.0; 16],
+        button_count: s.raw.button_count(),
+        buttons_mask: s.raw.buttons,
+        buttons_seen_mask: s.raw.button_seen,
+        throttle_us: s.status.throttle_us,
+        arm_switch_on: s.status.arm_switch_on,
+        arm_block: s.status.arm_block as u32,
+        reset_active: s.status.reset_active,
+        map_next_active: s.status.map_next_active,
+        map_prev_active: s.status.map_prev_active,
+        sticks: s.sticks,
+    };
+    for (i, us) in snap.axis_us.iter_mut().enumerate() {
+        *us = s.raw.axis_us(i);
+    }
+    unsafe { *out = snap };
+    true
+}
+
+/// Tell the arm switch logic the game's real armed state (call every frame).
+#[no_mangle]
+pub extern "C" fn fpv_input_notify_armed(handle: *mut FpvInputHandle, armed: bool) {
+    if handle.is_null() {
+        return;
+    }
+    let manager = unsafe { &mut *(handle as *mut InputManager) };
+    manager.notify_armed(armed);
+}
+
+/// Menu open: observe only (no arm / reset / map events, arm state machine frozen).
+#[no_mangle]
+pub extern "C" fn fpv_input_set_ui_mode(handle: *mut FpvInputHandle, ui: bool) {
+    if handle.is_null() {
+        return;
+    }
+    let manager = unsafe { &mut *(handle as *mut InputManager) };
+    manager.set_ui_mode(ui);
+}
+
+/// Name of the device currently driving the sticks, or null. Caller frees with fpv_free_string.
+#[no_mangle]
+pub extern "C" fn fpv_input_active_device_name(handle: *const FpvInputHandle) -> *mut c_char {
+    if handle.is_null() {
+        return ptr::null_mut();
+    }
+    let manager = unsafe { &*(handle as *const InputManager) };
+    let name = manager.active_device_name();
+    if name.is_empty() {
+        return ptr::null_mut();
+    }
+    CString::new(name).map(|c| c.into_raw()).unwrap_or(ptr::null_mut())
+}
+
+/// Radio stick mapping of the active profile (profile axis index, inversion, deadband), in the order
+/// throttle, roll, pitch, yaw. Read-only: shown in SETTINGS > CONTROLS.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct FpvStickMap {
+    pub axis: [u32; 4],
+    pub inverted: [bool; 4],
+    pub deadband: [f32; 4],
+}
+
+#[no_mangle]
+pub extern "C" fn fpv_input_get_stick_map(handle: *const FpvInputHandle, out: *mut FpvStickMap) -> bool {
+    if handle.is_null() || out.is_null() {
+        return false;
+    }
+    let manager = unsafe { &*(handle as *const InputManager) };
+    let profile = manager.radio_profile();
+    let m = [profile.throttle, profile.roll, profile.pitch, profile.yaw];
+    let mut map = FpvStickMap { axis: [0; 4], inverted: [false; 4], deadband: [0.0; 4] };
+    for i in 0..4 {
+        map.axis[i] = m[i].axis as u32;
+        map.inverted[i] = m[i].inverted;
+        map.deadband[i] = m[i].deadband;
+    }
+    unsafe { *out = map };
+    true
+}
+
+/// Gamepad mapping (Config/gamepad.toml) as plain numbers. throttle_mode: 0 = stick, 1 = triggers.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct FpvGamepadConfig {
+    pub throttle_mode: u32,
+    pub stick_mode: u32,
+    pub deadzone: f32,
+    pub trigger_deadzone: f32,
+    pub throttle_stick_cross_deadzone: f32,
+    pub invert_throttle: bool,
+    pub invert_roll: bool,
+    pub invert_pitch: bool,
+    pub invert_yaw: bool,
+}
+
+#[no_mangle]
+pub extern "C" fn fpv_input_get_gamepad_config(handle: *const FpvInputHandle, out: *mut FpvGamepadConfig) -> bool {
+    if handle.is_null() || out.is_null() {
+        return false;
+    }
+    let manager = unsafe { &*(handle as *const InputManager) };
+    let p = manager.gamepad_profile();
+    unsafe {
+        *out = FpvGamepadConfig {
+            throttle_mode: if p.throttle_mode == fpv_input::ThrottleMode::Triggers { 1 } else { 0 },
+            stick_mode: if p.stick_mode == 1 { 1 } else { 2 },
+            deadzone: p.deadzone,
+            trigger_deadzone: p.trigger_deadzone,
+            throttle_stick_cross_deadzone: p.throttle_stick_cross_deadzone,
+            invert_throttle: p.invert_throttle,
+            invert_roll: p.invert_roll,
+            invert_pitch: p.invert_pitch,
+            invert_yaw: p.invert_yaw,
+        };
+    }
+    true
+}
+
+#[no_mangle]
+pub extern "C" fn fpv_input_set_gamepad_config(handle: *mut FpvInputHandle, cfg: *const FpvGamepadConfig) -> bool {
+    if handle.is_null() || cfg.is_null() {
+        return false;
+    }
+    let c = unsafe { &*cfg };
+    let manager = unsafe { &mut *(handle as *mut InputManager) };
+    let mut p = manager.gamepad_profile().clone();
+    p.throttle_mode = if c.throttle_mode == 1 { fpv_input::ThrottleMode::Triggers } else { fpv_input::ThrottleMode::Stick };
+    p.stick_mode = if c.stick_mode == 1 { 1 } else { 2 };
+    p.deadzone = c.deadzone.clamp(0.0, 0.5);
+    p.trigger_deadzone = c.trigger_deadzone.clamp(0.0, 0.5);
+    p.throttle_stick_cross_deadzone = c.throttle_stick_cross_deadzone.clamp(0.0, 0.6);
+    p.invert_throttle = c.invert_throttle;
+    p.invert_roll = c.invert_roll;
+    p.invert_pitch = c.invert_pitch;
+    p.invert_yaw = c.invert_yaw;
+    manager.set_gamepad_profile(p);
+    true
+}
+
+/// Current gamepad mapping as TOML (caller frees with fpv_free_string).
+#[no_mangle]
+pub extern "C" fn fpv_input_gamepad_config_to_toml(handle: *const FpvInputHandle) -> *mut c_char {
+    if handle.is_null() {
+        return ptr::null_mut();
+    }
+    let manager = unsafe { &*(handle as *const InputManager) };
+    match manager.gamepad_profile().to_toml() {
+        Ok(text) => CString::new(text).map(|c| c.into_raw()).unwrap_or(ptr::null_mut()),
+        Err(_) => ptr::null_mut(),
+    }
+}
+
 // ---- Rates / quad setup (in-game config menu) -------------------------------------------
 
 /// One axis in Betaflight CLI units: rc_rate = `roll_rc_rate` (1..255), srate = `roll_srate`
@@ -1454,4 +1774,62 @@ deadband = 0.02
         assert!(out_str.contains("set rates_type = ACTUAL"));
         assert!(out_str.contains("set roll_rc_rate = 12"));
     }
+    #[test]
+    fn radio_config_ffi_round_trip() {
+        let handle = fpv_input_create();
+        assert!(!handle.is_null());
+
+        let mut cfg = unsafe { std::mem::zeroed::<FpvRadioConfig>() };
+        assert!(fpv_input_get_radio_config(handle, &mut cfg));
+        assert_eq!((cfg.arm.kind, cfg.arm.index), (1, 5), "arm defaults to CH5");
+        assert_eq!((cfg.reset.kind, cfg.reset.index), (1, 6), "reset defaults to CH6");
+        assert_eq!(cfg.map_next.kind, 0);
+        assert_eq!((cfg.arm.min_us, cfg.arm.max_us), (1700.0, 2100.0));
+        assert_eq!(cfg.arm_throttle_max_us, 1050.0);
+
+        // Switch arm to a button and change the range via the struct.
+        cfg.arm = FpvAuxSwitch { kind: 2, index: 3, min_us: 1700.0, max_us: 2100.0 };
+        assert!(fpv_input_set_radio_config(handle, &cfg));
+        let mut back = unsafe { std::mem::zeroed::<FpvRadioConfig>() };
+        assert!(fpv_input_get_radio_config(handle, &mut back));
+        assert_eq!((back.arm.kind, back.arm.index), (2, 3));
+
+        // TOML out and back in.
+        let toml = fpv_input_radio_config_to_toml(handle);
+        assert!(!toml.is_null());
+        let text = unsafe { CStr::from_ptr(toml) }.to_str().unwrap().to_string();
+        fpv_free_string(toml);
+        assert!(text.contains("button = 3"), "{}", text);
+        let src = CString::new("arm = { channel = 8 }\n").unwrap();
+        assert!(fpv_input_load_radio_config_toml(handle, src.as_ptr()));
+        assert!(fpv_input_get_radio_config(handle, &mut back));
+        assert_eq!((back.arm.kind, back.arm.index), (1, 8));
+        let bad = CString::new("arm = nonsense").unwrap();
+        assert!(!fpv_input_load_radio_config_toml(handle, bad.as_ptr()));
+
+        let mut snap = unsafe { std::mem::zeroed::<FpvRadioSnapshot>() };
+        assert!(fpv_input_radio_snapshot(handle, &mut snap));
+        assert_eq!(snap.axis_us[4], 1500.0);
+        assert_eq!(snap.arm_block, 0);
+        fpv_input_notify_armed(handle, true);
+        fpv_input_set_ui_mode(handle, true);
+        fpv_input_set_ui_mode(handle, false);
+
+        let mut sticks = unsafe { std::mem::zeroed::<FpvStickMap>() };
+        assert!(fpv_input_get_stick_map(handle, &mut sticks));
+        let mut pad = unsafe { std::mem::zeroed::<FpvGamepadConfig>() };
+        assert!(fpv_input_get_gamepad_config(handle, &mut pad));
+        assert_eq!((pad.throttle_mode, pad.stick_mode), (0, 2));
+        pad.invert_pitch = true;
+        pad.deadzone = 0.1;
+        assert!(fpv_input_set_gamepad_config(handle, &pad));
+        let toml = fpv_input_gamepad_config_to_toml(handle);
+        let text = unsafe { CStr::from_ptr(toml) }.to_str().unwrap().to_string();
+        fpv_free_string(toml);
+        assert!(text.contains("invert_pitch = true"), "{}", text);
+
+        fpv_input_destroy(handle);
+        assert!(!fpv_input_get_radio_config(std::ptr::null(), &mut back));
+    }
+
 }

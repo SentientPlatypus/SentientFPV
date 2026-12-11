@@ -2,6 +2,11 @@ use gilrs::{Axis, Button, EventType, Gamepad, GamepadId, Gilrs};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
+pub mod radio;
+pub use radio::{
+    ArmBlock, ArmCommand, ArmLogic, AuxSource, AuxSwitch, RadioConfig, RawChannels, RisingEdge, MAX_AXES, MAX_BUTTONS,
+};
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct AxisMapping {
     pub axis: usize,
@@ -147,6 +152,10 @@ pub const EVENT_ARM: u32 = 1;
 pub const EVENT_RESET: u32 = 2;
 pub const EVENT_MAP_NEXT: u32 = 4;
 pub const EVENT_MAP_PREV: u32 = 8;
+/// Radio arm switch entered its range and arming is allowed: arm now (level-based, not a toggle).
+pub const EVENT_ARM_ON: u32 = 16;
+/// Radio arm switch left its range: disarm.
+pub const EVENT_ARM_OFF: u32 = 32;
 
 const RADIO_KEYWORDS: [&str; 5] = ["taranis", "frsky", "edgetx", "opentx", "radiomaster"];
 const GAMEPAD_KEYWORDS: [&str; 11] = [
@@ -341,6 +350,51 @@ pub struct InputManager {
     prev_buttons: ButtonEdges,
     pending_events: u32,
     needs_prime: bool,
+    radio_cfg: RadioConfig,
+    arm_logic: ArmLogic,
+    reset_edge: RisingEdge,
+    next_edge: RisingEdge,
+    prev_edge: RisingEdge,
+    raw: RawChannels,
+    /// While a menu is open the radio is only observed: no arm/reset/map events are produced and the
+    /// arm state machine is not advanced.
+    ui_mode: bool,
+    aux: AuxStatus,
+    active_name: String,
+}
+
+/// Result of the last AUX evaluation, for the HUD and the RADIO tab.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AuxStatus {
+    pub arm_switch_on: bool,
+    pub arm_block: ArmBlock,
+    pub throttle_us: f32,
+    pub reset_active: bool,
+    pub map_next_active: bool,
+    pub map_prev_active: bool,
+}
+
+impl Default for AuxStatus {
+    fn default() -> Self {
+        Self {
+            arm_switch_on: false,
+            arm_block: ArmBlock::None,
+            throttle_us: 1000.0,
+            reset_active: false,
+            map_next_active: false,
+            map_prev_active: false,
+        }
+    }
+}
+
+/// Everything the RADIO tab / input test shows about the active device.
+#[derive(Debug, Clone)]
+pub struct RadioSnapshot {
+    pub device_name: String,
+    pub device_kind: DeviceKind,
+    pub raw: RawChannels,
+    pub status: AuxStatus,
+    pub sticks: [f32; 4],
 }
 
 impl InputManager {
@@ -365,6 +419,15 @@ impl InputManager {
             prev_buttons: ButtonEdges::default(),
             pending_events: 0,
             needs_prime: false,
+            radio_cfg: RadioConfig::default(),
+            arm_logic: ArmLogic::default(),
+            reset_edge: RisingEdge::default(),
+            next_edge: RisingEdge::default(),
+            prev_edge: RisingEdge::default(),
+            raw: RawChannels::default(),
+            ui_mode: false,
+            aux: AuxStatus::default(),
+            active_name: String::new(),
         })
     }
     
@@ -419,6 +482,9 @@ impl InputManager {
             self.active_kind = DeviceKind::None;
             self.active_profile = None;
             self.state.sticks = [0.0; 4];
+            self.raw = RawChannels::default();
+            self.aux = AuxStatus::default();
+            self.active_name.clear();
             return None;
         };
 
@@ -426,11 +492,25 @@ impl InputManager {
             self.needs_prime = true;
             self.arm_toggle = false;
             self.mode_toggle = false;
+            self.arm_logic = ArmLogic::default();
+            self.raw = RawChannels::default();
+            self.aux = AuxStatus::default();
+            self.active_name = self.gilrs.gamepad(id).name().to_string();
         }
         self.active_id = Some(id);
         self.active_kind = kind;
         self.active_profile = Some(profile.to_string());
         Some(profile.to_string())
+    }
+
+    /// The radio stick profile in use (the active one, else the Taranis default).
+    pub fn radio_profile(&self) -> &InputProfile {
+        self.active_profile
+            .as_ref()
+            .and_then(|n| self.profiles.get(n))
+            .filter(|_| self.active_kind == DeviceKind::Radio)
+            .or_else(|| self.profiles.get("Taranis"))
+            .expect("built-in Taranis profile")
     }
 
     pub fn set_gamepad_profile(&mut self, profile: GamepadProfile) {
@@ -445,9 +525,100 @@ impl InputManager {
         self.active_kind
     }
 
-    /// Button edges (EVENT_* bits) since the last call. Only gamepads produce events.
+    /// Button edges (EVENT_* bits) since the last call: gamepad buttons, and the radio's AUX modes
+    /// (EVENT_ARM_ON / EVENT_ARM_OFF / EVENT_RESET / EVENT_MAP_*).
     pub fn take_events(&mut self) -> u32 {
         std::mem::take(&mut self.pending_events)
+    }
+
+    pub fn set_radio_config(&mut self, cfg: RadioConfig) {
+        self.radio_cfg = cfg;
+    }
+
+    pub fn radio_config(&self) -> &RadioConfig {
+        &self.radio_cfg
+    }
+
+    /// The game's real armed state (keyboard / pad arm, crash, reset), so the arm switch logic can
+    /// require a cycle after the quad was disarmed behind its back.
+    pub fn notify_armed(&mut self, armed: bool) {
+        self.arm_logic.notify_armed(armed);
+    }
+
+    /// Menu open: observe only (no events, arm state machine frozen).
+    pub fn set_ui_mode(&mut self, ui: bool) {
+        self.ui_mode = ui;
+        if !ui {
+            self.pending_events = 0;
+        }
+    }
+
+    pub fn active_device_name(&self) -> &str {
+        &self.active_name
+    }
+
+    pub fn radio_snapshot(&self) -> RadioSnapshot {
+        RadioSnapshot {
+            device_name: self.active_name.clone(),
+            device_kind: self.active_kind,
+            raw: self.raw,
+            status: self.aux,
+            sticks: self.state.sticks,
+        }
+    }
+
+    /// Evaluate the AUX modes against `raw`. `throttle` is the mapped throttle 0..1.
+    fn update_aux(&mut self, throttle: f32) {
+        let cfg = self.radio_cfg;
+        let throttle_us = 1000.0 + throttle.clamp(0.0, 1.0) * 1000.0;
+        let switch_on = cfg.arm.is_active(&self.raw);
+        let reset_on = cfg.reset.is_active(&self.raw);
+        let next_on = cfg.map_next.is_active(&self.raw);
+        let prev_on = cfg.map_prev.is_active(&self.raw);
+
+        if self.needs_prime {
+            // Don't fire edges for switches already held when the device was selected.
+            self.reset_edge.prime(reset_on);
+            self.next_edge.prime(next_on);
+            self.prev_edge.prime(prev_on);
+            self.needs_prime = false;
+        }
+
+        let block;
+        if self.ui_mode {
+            // Dry run on a copy so the real state machine is untouched while a menu is open.
+            let mut dry = self.arm_logic;
+            dry.update(switch_on, throttle_us, cfg.arm_throttle_max);
+            block = dry.block();
+            self.reset_edge.prime(reset_on);
+            self.next_edge.prime(next_on);
+            self.prev_edge.prime(prev_on);
+        } else {
+            match self.arm_logic.update(switch_on, throttle_us, cfg.arm_throttle_max) {
+                ArmCommand::Arm => self.pending_events |= EVENT_ARM_ON,
+                ArmCommand::Disarm => self.pending_events |= EVENT_ARM_OFF,
+                ArmCommand::None => {}
+            }
+            block = self.arm_logic.block();
+            if self.reset_edge.update(reset_on) {
+                self.pending_events |= EVENT_RESET;
+            }
+            if self.next_edge.update(next_on) {
+                self.pending_events |= EVENT_MAP_NEXT;
+            }
+            if self.prev_edge.update(prev_on) {
+                self.pending_events |= EVENT_MAP_PREV;
+            }
+        }
+
+        self.aux = AuxStatus {
+            arm_switch_on: switch_on,
+            arm_block: block,
+            throttle_us,
+            reset_active: reset_on,
+            map_next_active: next_on,
+            map_prev_active: prev_on,
+        };
     }
 
     fn pick<'a>(gilrs: &'a Gilrs, id: Option<GamepadId>) -> Option<Gamepad<'a>> {
@@ -493,6 +664,10 @@ impl InputManager {
         };
 
         let sticks = self.gamepad_profile.map_sticks(&raw);
+        if let Some(gp) = Self::pick(&self.gilrs, self.active_id) {
+            self.raw = read_raw_channels(&gp);
+        }
+        self.aux = AuxStatus { throttle_us: 1000.0 + sticks[0] * 1000.0, ..AuxStatus::default() };
 
         if self.needs_prime {
             // Don't fire edges for buttons already held when the device was selected.
@@ -557,11 +732,13 @@ impl InputManager {
                         self.state.mode
                     };
                     
+                    self.raw = read_raw_channels(&gamepad);
                     self.state = InputState {
                         sticks: [throttle_normalized, roll, pitch, yaw],
                         armed,
                         mode,
                     };
+                    self.update_aux(throttle_normalized);
                 }
             }
         }
@@ -664,6 +841,32 @@ impl InputManager {
         
         Ok(())
     }
+}
+
+/// Every axis / button the device reported, by native index and independent of any stick mapping
+/// (so AUX switches work whatever gilrs calls them). Elements that never moved since connect are
+/// not known to gilrs and stay "unseen".
+fn read_raw_channels(gp: &Gamepad) -> RawChannels {
+    use radio::{decode_native, NativeElement};
+    let mut raw = RawChannels::default();
+    let state = gp.state();
+    for (code, data) in state.axes() {
+        match decode_native(code.into_u32()) {
+            Some(NativeElement::Axis(i)) => raw.set_axis(i, data.value()),
+            Some(NativeElement::Switch(i)) => raw.set_axis(i + 8, data.value()),
+            Some(NativeElement::Button(i)) => raw.set_button(i, data.value() > 0.5),
+            None => {}
+        }
+    }
+    for (code, data) in state.buttons() {
+        match decode_native(code.into_u32()) {
+            Some(NativeElement::Button(i)) => raw.set_button(i, data.is_pressed()),
+            // An axis that an SDL mapping turned into a button: value is 0..1 across its travel.
+            Some(NativeElement::Axis(i)) => raw.set_axis(i, data.value() * 2.0 - 1.0),
+            _ => {}
+        }
+    }
+    raw
 }
 
 fn read_gamepad_raw(gp: &Gamepad) -> GamepadRaw {
@@ -861,6 +1064,75 @@ mod tests {
         assert_eq!(default.throttle_mode, ThrottleMode::Stick);
         let round = GamepadProfile::from_toml(&p.to_toml().unwrap()).unwrap();
         assert_eq!(round.throttle_mode, ThrottleMode::Triggers);
+    }
+
+    fn manager_with(raw: RawChannels) -> Option<InputManager> {
+        let mut m = InputManager::new().ok()?; // needs no device, but may fail without udev
+        m.raw = raw;
+        Some(m)
+    }
+
+    #[test]
+    fn test_aux_events_through_manager() {
+        let mut raw = RawChannels::default();
+        raw.set_axis(4, -1.0); // CH5 arm low
+        raw.set_axis(5, -1.0); // CH6 reset low
+        let Some(mut m) = manager_with(raw) else { return };
+
+        m.update_aux(0.0);
+        assert_eq!(m.take_events(), 0, "nothing fires at rest");
+        assert_eq!(m.radio_snapshot().status.throttle_us, 1000.0);
+
+        // Arm switch high with throttle at 40% (1400 us): refused, HUD reason is throttle.
+        m.raw.set_axis(4, 1.0);
+        m.update_aux(0.4);
+        assert_eq!(m.take_events() & EVENT_ARM_ON, 0);
+        let st = m.radio_snapshot().status;
+        assert!(st.arm_switch_on);
+        assert_eq!(st.arm_block, ArmBlock::Throttle);
+
+        // Throttle to the bottom: arms, once.
+        m.update_aux(0.0);
+        assert_eq!(m.take_events() & EVENT_ARM_ON, EVENT_ARM_ON);
+        m.update_aux(0.0);
+        assert_eq!(m.take_events(), 0);
+        assert_eq!(m.radio_snapshot().status.arm_block, ArmBlock::None);
+
+        // Reset switch up fires reset once; holding does not repeat.
+        m.raw.set_axis(5, 1.0);
+        m.update_aux(0.0);
+        assert_eq!(m.take_events() & EVENT_RESET, EVENT_RESET);
+        m.update_aux(0.0);
+        assert_eq!(m.take_events() & EVENT_RESET, 0);
+
+        // Arm switch low disarms.
+        m.raw.set_axis(4, -1.0);
+        m.update_aux(0.0);
+        assert_eq!(m.take_events() & EVENT_ARM_OFF, EVENT_ARM_OFF);
+    }
+
+    #[test]
+    fn test_aux_button_config_and_ui_mode() {
+        let mut raw = RawChannels::default();
+        raw.set_button(2, false);
+        let Some(mut m) = manager_with(raw) else { return };
+        m.set_radio_config(RadioConfig { arm: AuxSwitch::on_button(3), reset: AuxSwitch::on_button(4), ..RadioConfig::default() });
+
+        m.update_aux(0.0);
+        m.take_events();
+        m.raw.set_button(2, true);
+        m.update_aux(0.0);
+        assert_eq!(m.take_events() & EVENT_ARM_ON, EVENT_ARM_ON, "BTN3 arms");
+
+        // While a menu is open nothing is emitted and the real arm state is untouched.
+        m.set_ui_mode(true);
+        m.raw.set_button(2, false);
+        m.raw.set_button(3, true);
+        m.update_aux(0.0);
+        assert_eq!(m.take_events(), 0);
+        assert!(!m.radio_snapshot().status.arm_switch_on);
+        assert!(m.radio_snapshot().status.reset_active, "still shown live");
+        m.set_ui_mode(false);
     }
 
     #[test]

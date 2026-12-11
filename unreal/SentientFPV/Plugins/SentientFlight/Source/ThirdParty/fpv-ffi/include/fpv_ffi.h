@@ -11,6 +11,121 @@
 #include <stdbool.h>
 
 /**
+ * Max axes / buttons in an FpvRadioSnapshot.
+ */
+#define FPV_RADIO_MAX_AXES 16
+
+#define FPV_RADIO_MAX_BUTTONS 32
+
+typedef struct FpvQuadHandle {
+  uint8_t _private[0];
+} FpvQuadHandle;
+
+typedef struct FpvVector3 {
+  float x;
+  float y;
+  float z;
+} FpvVector3;
+
+typedef struct FpvQuaternion {
+  float w;
+  float x;
+  float y;
+  float z;
+} FpvQuaternion;
+
+typedef struct FpvState {
+  struct FpvVector3 position;
+  struct FpvVector3 velocity;
+  struct FpvQuaternion orientation;
+  struct FpvVector3 angular_velocity;
+} FpvState;
+
+typedef struct FpvStepResult {
+  struct FpvState state;
+  float motor_outputs[4];
+} FpvStepResult;
+
+typedef struct FpvInputHandle {
+  uint8_t _private[0];
+} FpvInputHandle;
+
+typedef struct FpvInputState {
+  float throttle;
+  float roll;
+  float pitch;
+  float yaw;
+  bool armed;
+  uint32_t mode;
+} FpvInputState;
+
+/**
+ * One AUX mode. kind: 0 = off, 1 = channel (axis, 1-based index), 2 = button (1-based index).
+ * Active while the channel (-1..1 -> 1000..2000 us) or button (1000 / 2000 us) is within [min_us, max_us].
+ */
+typedef struct FpvAuxSwitch {
+  uint32_t kind;
+  uint32_t index;
+  float min_us;
+  float max_us;
+} FpvAuxSwitch;
+
+typedef struct FpvRadioConfig {
+  float arm_throttle_max_us;
+  struct FpvAuxSwitch arm;
+  struct FpvAuxSwitch reset;
+  struct FpvAuxSwitch map_next;
+  struct FpvAuxSwitch map_prev;
+} FpvRadioConfig;
+
+/**
+ * Live view of the active device. Axes by 0-based index (CH1 = 0) in microseconds (unseen axes read
+ * 1500); buttons as a bit mask (bit 0 = BTN1). arm_block: 0 = none, 1 = throttle too high,
+ * 2 = arm switch must be cycled low first. sticks = the mapped throttle (0..1), roll, pitch, yaw.
+ */
+typedef struct FpvRadioSnapshot {
+  uint32_t device_kind;
+  uint32_t axis_count;
+  uint32_t axis_seen_mask;
+  float axis_us[16];
+  uint32_t button_count;
+  uint32_t buttons_mask;
+  uint32_t buttons_seen_mask;
+  float throttle_us;
+  bool arm_switch_on;
+  uint32_t arm_block;
+  bool reset_active;
+  bool map_next_active;
+  bool map_prev_active;
+  float sticks[4];
+} FpvRadioSnapshot;
+
+/**
+ * Radio stick mapping of the active profile (profile axis index, inversion, deadband), in the order
+ * throttle, roll, pitch, yaw. Read-only: shown in SETTINGS > CONTROLS.
+ */
+typedef struct FpvStickMap {
+  uint32_t axis[4];
+  bool inverted[4];
+  float deadband[4];
+} FpvStickMap;
+
+/**
+ * Gamepad mapping (Config/gamepad.toml) as plain numbers. throttle_mode: 0 = stick, 1 = triggers.
+ */
+typedef struct FpvGamepadConfig {
+  uint32_t throttle_mode;
+  uint32_t stick_mode;
+  float deadzone;
+  float trigger_deadzone;
+  float throttle_stick_cross_deadzone;
+  bool invert_throttle;
+  bool invert_roll;
+  bool invert_pitch;
+  bool invert_yaw;
+} FpvGamepadConfig;
+
+/**
  * One axis in Betaflight CLI units: rc_rate = `roll_rc_rate` (1..255), srate = `roll_srate`
  * (0..255), expo = `roll_expo` (0..100), rate_limit = `roll_rate_limit` (200..1998).
  */
@@ -70,49 +185,7 @@ typedef struct FpvProfile {
 
 #ifdef __cplusplus
 extern "C" {
-#endif
-
-typedef struct FpvQuadHandle {
-  uint8_t _private[0];
-} FpvQuadHandle;
-
-typedef struct FpvVector3 {
-  float x;
-  float y;
-  float z;
-} FpvVector3;
-
-typedef struct FpvQuaternion {
-  float w;
-  float x;
-  float y;
-  float z;
-} FpvQuaternion;
-
-typedef struct FpvState {
-  struct FpvVector3 position;
-  struct FpvVector3 velocity;
-  struct FpvQuaternion orientation;
-  struct FpvVector3 angular_velocity;
-} FpvState;
-
-typedef struct FpvStepResult {
-  struct FpvState state;
-  float motor_outputs[4];
-} FpvStepResult;
-
-typedef struct FpvInputHandle {
-  uint8_t _private[0];
-} FpvInputHandle;
-
-typedef struct FpvInputState {
-  float throttle;
-  float roll;
-  float pitch;
-  float yaw;
-  bool armed;
-  uint32_t mode;
-} FpvInputState;
+#endif // __cplusplus
 
 struct FpvQuadHandle *fpv_quad_create_from_toml(const char *config_toml);
 
@@ -210,6 +283,55 @@ bool fpv_input_update(struct FpvInputHandle *handle, struct FpvInputState *out_s
 bool fpv_input_get_state(const struct FpvInputHandle *handle, struct FpvInputState *out_state);
 
 /**
+ * Defaults: arm = CH5 1700..2100, reset = CH6 1700..2100, throttle guard 1050 us.
+ */
+bool fpv_radio_config_default(struct FpvRadioConfig *out);
+
+bool fpv_input_get_radio_config(const struct FpvInputHandle *handle, struct FpvRadioConfig *out);
+
+bool fpv_input_set_radio_config(struct FpvInputHandle *handle, const struct FpvRadioConfig *cfg);
+
+/**
+ * Load Config/radio.toml text (see that file). Missing keys use defaults; false if invalid.
+ */
+bool fpv_input_load_radio_config_toml(struct FpvInputHandle *handle, const char *toml_text);
+
+/**
+ * Current radio config as TOML (caller frees with fpv_free_string).
+ */
+char *fpv_input_radio_config_to_toml(const struct FpvInputHandle *handle);
+
+bool fpv_input_radio_snapshot(const struct FpvInputHandle *handle, struct FpvRadioSnapshot *out);
+
+/**
+ * Tell the arm switch logic the game's real armed state (call every frame).
+ */
+void fpv_input_notify_armed(struct FpvInputHandle *handle, bool armed);
+
+/**
+ * Menu open: observe only (no arm / reset / map events, arm state machine frozen).
+ */
+void fpv_input_set_ui_mode(struct FpvInputHandle *handle, bool ui);
+
+/**
+ * Name of the device currently driving the sticks, or null. Caller frees with fpv_free_string.
+ */
+char *fpv_input_active_device_name(const struct FpvInputHandle *handle);
+
+bool fpv_input_get_stick_map(const struct FpvInputHandle *handle, struct FpvStickMap *out);
+
+bool fpv_input_get_gamepad_config(const struct FpvInputHandle *handle,
+                                  struct FpvGamepadConfig *out);
+
+bool fpv_input_set_gamepad_config(struct FpvInputHandle *handle,
+                                  const struct FpvGamepadConfig *cfg);
+
+/**
+ * Current gamepad mapping as TOML (caller frees with fpv_free_string).
+ */
+char *fpv_input_gamepad_config_to_toml(const struct FpvInputHandle *handle);
+
+/**
  * Default rate profile (Betaflight type, RC Rate 1.00, Super Rate 0.70, Expo 0).
  */
 bool fpv_rates_default(struct FpvRates *out_rates);
@@ -294,7 +416,7 @@ bool fpv_profile_from_toml(const char *toml_text, struct FpvProfile *out_profile
 char *fpv_profile_to_toml(const struct FpvProfile *profile);
 
 #ifdef __cplusplus
-}  // extern "C"
-#endif
+} // extern "C"
+#endif // __cplusplus
 
 #endif /* FPV_FFI_H */
