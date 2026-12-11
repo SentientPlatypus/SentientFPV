@@ -193,7 +193,10 @@ def build_structures(ctx, name, cfg, layout):
     rules = layout.get("box_cull", {})
     glow = cfg.get("glow", {})
     groups = {}
-    for b in layout.get("boxes", []):
+    drop = layout.get("_drop_boxes") or set()
+    for bi, b in enumerate(layout.get("boxes", [])):
+        if bi in drop:
+            continue
         mat = names[b[7]] if names is not None and isinstance(b[7], int) else b[7]
         pitch = b[8] if len(b) > 8 else 0.0
         roll = b[9] if len(b) > 9 else 0.0

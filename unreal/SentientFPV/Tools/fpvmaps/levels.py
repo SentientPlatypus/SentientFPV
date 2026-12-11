@@ -492,6 +492,12 @@ def build_map(ctx, name, cfg):
         tiles, _ = realcity.build_terrain(ctx, name, cfg, layout)
     else:
         tiles, _ = build_terrain(ctx, name, cfg, layout)   # assets first (no level needed)
+    street = None
+    if realcity is not None:
+        from . import streets
+        street = streets.load(ctx, cfg)
+        if street is not None:
+            layout["_drop_boxes"] = set(street.get("drop_boxes", []))   # old lamp blocks, replaced by real lights
     open_clean_level(path)
     for txi, ty, mesh in tiles:
         sm_actor(mesh, (0, 0, 0), (0, 0, 0), (1, 1, 1), f"Terrain_{txi}_{ty}", "Terrain")
@@ -501,6 +507,7 @@ def build_map(ctx, name, cfg):
              ("structures", lambda: (realcity.build_structures if realcity else build_structures)(ctx, name, cfg, layout)),
              ("arches", lambda: build_arches(ctx, name, cfg, layout)),
              ("backdrops", lambda: _backdrops(ctx, name, cfg, layout)),
+             ("streets", lambda: street is not None and streets.build(ctx, name, cfg, layout, street)),
              ("gates", lambda: build_gates(ctx, name, layout)),
              ("spawn", lambda: build_spawn(layout))]
     for step, fn in steps:

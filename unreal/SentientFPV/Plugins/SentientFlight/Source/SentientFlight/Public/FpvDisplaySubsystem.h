@@ -107,6 +107,7 @@ private:
 	float AnimeBrightness = 1.0f;
 	/** Current map restyled as a city (facade kits found) or as a natural landscape. */
 	bool bAnimeCity = true;
+	bool bAnimeStreetDetail = false;
 	float AnimeBaseExposure = 0.0f;
 	bool bToonLoadFailed = false;
 

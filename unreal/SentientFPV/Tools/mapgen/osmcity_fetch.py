@@ -122,6 +122,43 @@ def fetch_relations(names):
                 query("[out:json][timeout:900];rel(id:%s);out geom qt;" % ",".join(map(str, sorted(ids))),
                       os.path.join(d, f"{kind}_rel.json.gz"))
 
+# street furniture and named businesses for Tools/mapgen/streetdetail.py
+STREET = """[out:json][timeout:900][maxsize:1000000000][bbox:{b}];
+(
+ node["highway"~"^(street_lamp|traffic_signals|stop|give_way|crossing|bus_stop)$"];
+ node["emergency"="fire_hydrant"];
+ node["amenity"~"^(bench|waste_basket|post_box|bicycle_rental)$"];
+ node["public_transport"="platform"]["bus"="yes"];
+ node["name"]["shop"]; node["name"]["amenity"]; node["name"]["craft"]; node["name"]["office"];
+ node["name"]["tourism"~"^(hotel|hostel|museum|gallery)$"]; node["name"]["leisure"~"^(fitness_centre|sports_centre)$"];
+ way["name"]["shop"]; way["name"]["amenity"]; way["name"]["craft"]; way["name"]["office"];
+ way["name"]["tourism"~"^(hotel|hostel|museum|gallery)$"];
+ way["highway"="footway"]["footway"~"^(sidewalk|crossing)$"];
+);
+out tags center qt;
+way["highway"="footway"]["footway"~"^(sidewalk|crossing)$"];
+out geom qt;"""
+
+
+ROADS = """[out:json][timeout:900][maxsize:1000000000][bbox:{b}];
+way["highway"~"^(motorway|trunk|primary|secondary|tertiary|motorway_link|trunk_link|primary_link|secondary_link|tertiary_link|residential|unclassified|living_street|pedestrian)$"];
+out tags geom qt;"""
+
+
+def fetch_street(names):
+    for name in names:
+        lat, lon, half, tile = CITIES[name]
+        d = os.path.join(OUT, name)
+        os.makedirs(d, exist_ok=True)
+        s, w, n, e = bbox(lat, lon, half + MARGIN)
+        k = 3
+        for i in range(k):
+            for j in range(k):
+                ts = s + (n - s) * i / k; tn = s + (n - s) * (i + 1) / k
+                tw = w + (e - w) * j / k; te = w + (e - w) * (j + 1) / k
+                query(STREET.format(b=f"{ts:.6f},{tw:.6f},{tn:.6f},{te:.6f}"), os.path.join(d, f"street_{i}_{j}.json.gz"))
+                query(ROADS.format(b=f"{ts:.6f},{tw:.6f},{tn:.6f},{te:.6f}"), os.path.join(d, f"roads_{i}_{j}.json.gz"))
+
 
 COP = "/vsicurl/https://copernicus-dem-30m.s3.amazonaws.com/Copernicus_DSM_COG_10_{ns}{la:02d}_00_{ew}{lo:03d}_00_DEM/Copernicus_DSM_COG_10_{ns}{la:02d}_00_{ew}{lo:03d}_00_DEM.tif"
 USGS = "/vsicurl/https://prd-tnm.s3.amazonaws.com/StagedProducts/Elevation/13/TIFF/current/{t}/USGS_13_{t}.tif"
@@ -300,6 +337,13 @@ def fetch_nyc_open(name="newyork", page=40000):
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--street"]:
+        sel = sys.argv[2:] or list(CITIES)
+        fetch_street(sel)
+        if "newyork" in sel:
+            fetch_nyc_open("newyork")
+        print("ALL DONE", flush=True)
+        sys.exit(0)
     sel = sys.argv[1:] or list(CITIES)
     fetch_osm(sel)
     fetch_relations(sel)

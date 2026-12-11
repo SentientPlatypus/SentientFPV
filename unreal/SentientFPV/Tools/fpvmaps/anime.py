@@ -35,7 +35,7 @@ from . import ue
 from .materials import Graph, MEL, MP
 
 ROOT = "/Game/Rendering/Anime"
-VERSION = 6
+VERSION = 7
 WHITE = "/Engine/EngineResources/WhiteSquareTexture"
 
 SURFACE_HLSL = r"""
@@ -246,7 +246,7 @@ else if (Kind > 1.5 && Kind < 2.5)
             if (wid > 1300.0) m = max(m, FPV_IV(ea, wid * 0.25 - eh, wid * 0.25 + eh, ff) * dash);
             float endD = len * 0.5 - abs(along);
             float zz = FPV_IV(endD, 150.0, 450.0, ff) * FPV_IV(across, -(wid * 0.5 - 60.0), wid * 0.5 - 60.0, ff);
-            m = max(m, zz * FPV_FP(across / 90.0 + 0.25, 0.5, ff / 90.0) * step(1800.0, len));
+            m = max(m, zz * FPV_FP(across / 90.0 + 0.25, 0.5, ff / 90.0) * step(1800.0, len) * Crossings);
         }
         m *= 1.0 - 0.3 * smoothstep(400.0, 1800.0, fw);
         c = lerp(asphalt, float3(0.95, 0.95, 0.93), m);
@@ -270,6 +270,22 @@ else if (Kind > 3.5 && Kind < 4.5)
 else if (Kind > 5.5 && Kind < 6.5)
 {
     c = lerp(float3(0.48, 0.38, 0.30), saturate(tn * 0.6), 0.3);
+}
+else if (Kind > 7.5)
+{
+    // sidewalk slabs (street detail): 5 ft score-line grid, filtered like the pavement; curb faces a cooler grey
+    if (top)
+    {
+        float2 q = WP.xy / 152.4;
+        float sl = FPV_FP(q.x, 0.975, fw / 152.4) * FPV_FP(q.y, 0.975, fw / 152.4);
+        float sh = frac(sin(dot(floor(q), float2(41.7, 289.3))) * 43758.5453);
+        float3 base = float3(0.84, 0.83, 0.80) * (1.0 + (sh - 0.5) * 0.06 * (1.0 - smoothstep(40.0, 150.0, fw)));
+        c = lerp(base * 0.84, base, sl);
+    }
+    else
+    {
+        c = float3(0.70, 0.70, 0.69);
+    }
 }
 else if (Kind > 6.5)
 {
@@ -536,7 +552,7 @@ def build_surface(white, force):
         ("Kind", g.sp("Kind", 0.0, "Anime")), ("Tint", g.mask(g.vp("Tint", (1, 1, 1), "Anime"), r=True, g=True, b=True)),
         ("UVm", g.node("MaterialExpressionTextureCoordinate")), ("UseUV", g.sp("UseUV", 0.0, "Anime")),
         ("Tile", g.sp("Tile", 300.0, "Anime")), ("Tex", _texobj(g, "Base_D", white)),
-        ("PaletteSat", g.sp("PaletteSat", 1.08, "Look"))])
+        ("PaletteSat", g.sp("PaletteSat", 1.08, "Look")), ("Crossings", g.sp("Crossings", 1.0, "Anime"))])
     gloss = g.mask(c, a=True)
     g.out(g.mask(c, r=True, g=True, b=True), MP.MP_BASE_COLOR)
     g.out(g.lerp(0.9, 0.3, gloss), MP.MP_ROUGHNESS)

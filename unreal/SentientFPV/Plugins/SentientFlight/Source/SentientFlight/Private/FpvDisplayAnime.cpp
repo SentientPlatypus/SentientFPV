@@ -78,6 +78,7 @@ namespace
 	/** M_FpvAnimeSurface Kind from the kit material name (realcity "texture@id" keys -> MI_<Map>_<texture>_<id>). */
 	float AnimeKindFor(const FString& Lower)
 	{
+		if (Lower.Contains(TEXT("sidewalk"))) return 8.0f;
 		if (ContainsAny(Lower, { TEXT("fac_glass"), TEXT("fac_black"), TEXT("_glass"), TEXT("curtain") })) return 5.0f;
 		if (Lower.Contains(TEXT("roof"))) return 3.0f;
 		if (ContainsAny(Lower, { TEXT("road"), TEXT("asphalt"), TEXT("fwy"), TEXT("_deck"), TEXT("street") })) return 2.0f;
@@ -170,6 +171,7 @@ UMaterialInterface* UFpvDisplaySubsystem::AnimeMaterialFor(UMaterialInterface* O
 				Kind = 7.0f;   // natural maps: rocks / arches / scanned props -> clean low-frequency rock colour
 			}
 			Mid->SetScalarParameterValue(TEXT("Kind"), Kind);
+			Mid->SetScalarParameterValue(TEXT("Crossings"), bAnimeStreetDetail ? 0.0f : 1.0f);   // real crosswalks exist
 			Mid->SetScalarParameterValue(TEXT("UseUV"), bProp ? 1.0f : 0.0f);
 			CopyVector(Original, Mid, TEXT("Tint"));
 			CopyScalar(Original, Mid, TEXT("Tile"));
@@ -266,10 +268,20 @@ void UFpvDisplaySubsystem::ApplyAnimeWorld(bool bOn)
 			}
 		}
 		const bool bCity = FacadeSlots >= 6;
-		if (bCity != bAnimeCity)
+		bool bStreetDetail = false;
+		for (TActorIterator<AActor> It(World); It; ++It)
 		{
-			AnimeMaterials.Reset();   // Kind for rocks depends on the map type
+			if (It->ActorHasTag(TEXT("FpvStreetDetail")))
+			{
+				bStreetDetail = true;
+				break;
+			}
+		}
+		if (bCity != bAnimeCity || bStreetDetail != bAnimeStreetDetail)
+		{
+			AnimeMaterials.Reset();   // Kind for rocks depends on the map type; road crossings on the street layer
 			bAnimeCity = bCity;
+			bAnimeStreetDetail = bStreetDetail;
 		}
 		AnimeStencils.Reset();
 

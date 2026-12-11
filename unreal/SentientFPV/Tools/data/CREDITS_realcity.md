@@ -86,3 +86,10 @@ boxes and primitives; the sign reads "SENTIENT" and billboards are blank or read
 signage is reproduced. In the OSM city maps the statue, bridges, obelisk, three-tower hotel, steel tree grove,
 wheel, lattice and broadcast towers, needle tower and ferries are generic procedural silhouettes from primitives;
 the neon signs are plain coloured panels with no text or brands.
+
+
+## Street detail layer (newyork_street.json, streets/)
+- Street lamps, traffic signals, stop/give-way, crossings, bus stops, hydrants, benches, bins, named shops/amenities, street names: (c) OpenStreetMap contributors, ODbL 1.0 (https://www.openstreetmap.org/copyright), via the Overpass API.
+- NYC sidewalk polygons: NYC Planimetric Database - Sidewalk (NYC Open Data, dataset 52n9-sdep), NYC OTI.
+- Fonts in the glyph atlas: Barlow Semi Condensed, Playfair Display, Noto Sans CJK (all SIL OFL 1.1).
+- Procedural where OSM has no node: lamps by road-class spacing, signal poles at signalised corners, hydrants at ~60% of corners.

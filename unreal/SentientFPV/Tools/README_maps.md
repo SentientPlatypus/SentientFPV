@@ -219,3 +219,25 @@ python3 osmcities_main.py --only NewYork,Jakarta,Singapore,Tokyo,Seattle --previ
 Attribution (see `Tools/data/CREDITS_realcity.md`): map data (c) OpenStreetMap contributors, ODbL 1.0; elevation
 USGS 3DEP (public domain) and Copernicus GLO-30 (c) DLR e.V. / Airbus, provided under COPERNICUS by the EU and ESA;
 textures Poly Haven (CC0).
+
+
+## Street detail layer (NewYork; generic for OSM cities)
+
+Generated on the box/WSL (no Unreal needed), committed as data, built into the level by the `streets` step of `levels.build_map`:
+
+```bash
+cd /workspace/SentientFPV-radio/unreal/SentientFPV/Tools/mapgen
+python3 osmcity_fetch.py --street newyork          # Overpass street nodes + all drivable ways, NYC open-data sidewalks
+python3 streetdetail.py newyork --preview /workspace/fpv-maps-preview
+```
+
+Outputs `Tools/data/<city>_street.json`, `Tools/data/streets/<city>_sidewalks.bin` (zlib, 1 km tiles), `Tools/data/streets/<city>_glyphs.png` (SDF atlas). A map without a `_street.json` builds exactly as before.
+
+- **Sidewalks/curbs**: NYC Planimetric sidewalk polygons (real widths, corner radii, crossings cut out), CDT-triangulated, top +0.32 m over terrain with 0.45 m curb walls; Nanite tile meshes with collision. Other cities: road buffer + sidewalk width minus the closed carriageway union (rounded corners, crossings open).
+- **Lamps**: OSM `highway=street_lamp` snapped to the curb; gaps filled by road-class spacing (NYC cobra-head davit). Emissive head, no light components. Replaces the old box lamps (`drop_boxes`).
+- **Signals/signs**: OSM `traffic_signals`/`stop`/`give_way` -> mast-arm signal poles at intersection corners, double-faced heads (green on the major street). Street-name blades (NYC green, abbreviated like the real ones: `W 23 St`, `5 Av`) with the actual OSM way names; octagonal STOP plates.
+- **Shop names**: named OSM shop/amenity/craft/office/tourism POIs, ray-cast from the street onto the ground-floor facade; sign board + text styled by category (bank navy, pharmacy, cafe, bar, hotel serif, ...).
+- **Extras**: hydrants, benches, bins, bus-stop plates (route_ref), real zebra crosswalks from OSM crossing nodes on the road slab.
+- **Text**: one SDF glyph atlas per city (2048², 64 px cells) + one instanced quad per character (HISM per 1 km tile; per-instance custom data = glyph cell + colour; masked at the 0.5 iso-line). ~364k characters in NYC cost a few draws per tile and one texture; per-label baked textures would need ~30 4k pages. SDF stays sharp up close.
+- **Cull distances**: glyphs 160–230 m, sign panels 420–600 m, small props 220–320 m, poles 500–700 m, signals 700–950 m, lamps 900–1200 m, crosswalks 1.3–1.7 km; sidewalks never cull (Nanite).
+- **Anime**: sidewalks get Kind 8 (pale slabs with filtered 5 ft score lines); the fake anime zebras are disabled when the street layer (actor tag `FpvStreetDetail`) is present.
