@@ -8,19 +8,28 @@ extern "C" {
 }
 
 class AFpvDronePawn;
+class UFpvInputManager;
 class SWidgetSwitcher;
 class SMultiLineEditableTextBox;
 
 /**
- * In-game setup menu (Slate, built in C++): RATES (Betaflight PID Tuning > Rates), QUAD
- * (weight / thrust / camera) and CLI (Betaflight diff/dump import, set-line export).
- * Every change is pushed to the pawn's Rust sim immediately; the pawn saves on close.
+ * Settings (Slate, built in C++), one page per tab:
+ *   RATES (Betaflight PID Tuning > Rates), QUAD (weight / thrust / camera), CONTROLS & MAPPINGS (keyboard,
+ *   Xbox, radio bindings), RADIO (live channels, arm / reset switch assignment), DISPLAY (graphics preset),
+ *   CLI IMPORT (Betaflight diff/dump import, set-line export).
+ * Every change is pushed to the pawn's Rust sim immediately; the pawn saves when the menu closes.
  */
 class SFpvConfigMenu : public SCompoundWidget
 {
 public:
-	SLATE_BEGIN_ARGS(SFpvConfigMenu) {}
+	enum { NumTabs = 6 };
+	enum ETab { TabRates = 0, TabQuad, TabControls, TabRadio, TabDisplay, TabCli };
+
+	SLATE_BEGIN_ARGS(SFpvConfigMenu) : _InitialTab(0) {}
 		SLATE_ARGUMENT(TWeakObjectPtr<AFpvDronePawn>, Pawn)
+		/** Called when the user leaves the settings (Esc / B / Start / SAVE & BACK). */
+		SLATE_ARGUMENT(TFunction<void()>, OnClose)
+		SLATE_ARGUMENT(int32, InitialTab)
 	SLATE_END_ARGS()
 
 	void Construct(const FArguments& InArgs);
@@ -36,6 +45,9 @@ public:
 private:
 	TSharedRef<SWidget> BuildRatesTab();
 	TSharedRef<SWidget> BuildQuadTab();
+	TSharedRef<SWidget> BuildControlsTab();
+	TSharedRef<SWidget> BuildRadioTab();
+	TSharedRef<SWidget> BuildDisplayTab();
 	TSharedRef<SWidget> BuildCliTab();
 	TSharedRef<SWidget> MakeTabButton(int32 Index, const FString& Label);
 
@@ -51,15 +63,38 @@ private:
 	float GetRateDisplay(int32 Axis, int32 Column) const;
 	void SetRateDisplay(int32 Axis, int32 Column, float Display);
 
+	// Radio / gamepad bindings
+	UFpvInputManager* GetInput() const;
+	FpvAuxSwitch& AuxRef(int32 Target);
+	void RadioChanged();
+	void PadChanged();
+	/** "Flip switch now to detect": Target 0 = arm, 1 = reset, 2 = map next, 3 = map prev. */
+	void BeginDetect(int32 Target);
+	void TickDetect();
+
 	TWeakObjectPtr<AFpvDronePawn> Pawn;
+	TFunction<void()> OnCloseFn;
 	FpvProfile Working;
 	/** Profile as it was when the menu opened (REVERT). */
 	FpvProfile Original;
 
+	FpvRadioConfig RadioCfg = {};
+	FpvGamepadConfig PadCfg = {};
+	FpvStickMap StickMap = {};
+	bool bHaveStickMap = false;
+	int32 DetectTarget = -1;
+	double DetectStart = 0.0;
+	uint32 DetectButtons = 0;
+	float DetectMin[16];
+	float DetectMax[16];
+	float DetectLast[16];
+	double DetectStable[16];
+	FString DetectText;
+
 	int32 ActiveTab = 0;
 	TSharedPtr<SWidgetSwitcher> Switcher;
 	TSharedPtr<SWidget> InitialFocus;
-	TSharedPtr<SWidget> TabFirstFocus[3];
+	TSharedPtr<SWidget> TabFirstFocus[NumTabs];
 	TSharedPtr<SWidget> PendingFocus;
 	int32 PendingFocusFrames = 0;
 	TSharedPtr<SMultiLineEditableTextBox> CliInput;

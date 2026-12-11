@@ -1,5 +1,10 @@
 #include "FpvConfigMenu.h"
 #include "FpvDronePawn.h"
+#include "FpvInputManager.h"
+#include "FpvDisplaySubsystem.h"
+#include "Engine/World.h"
+#include "HAL/PlatformTime.h"
+#include "Widgets/Layout/SUniformGridPanel.h"
 #include "Framework/Application/SlateApplication.h"
 #include "Rendering/DrawElements.h"
 #include "Styling/CoreStyle.h"
@@ -14,571 +19,7 @@
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
 
-// ---------------------------------------------------------------------------------------------
-// Look
-// ---------------------------------------------------------------------------------------------
-
-namespace FpvMenuStyle
-{
-	static const FLinearColor Panel(0.035f, 0.040f, 0.050f, 0.97f);
-	static const FLinearColor Section(0.070f, 0.080f, 0.095f, 1.0f);
-	static const FLinearColor Field(0.120f, 0.130f, 0.150f, 1.0f);
-	static const FLinearColor FieldHover(0.180f, 0.190f, 0.215f, 1.0f);
-	static const FLinearColor FieldFocus(0.090f, 0.300f, 0.520f, 1.0f);
-	static const FLinearColor FieldEdit(0.850f, 0.520f, 0.080f, 1.0f);
-	static const FLinearColor Accent(1.000f, 0.730f, 0.150f, 1.0f); // Betaflight yellow
-	static const FLinearColor Text(0.920f, 0.920f, 0.920f, 1.0f);
-	static const FLinearColor Dim(0.600f, 0.620f, 0.650f, 1.0f);
-	static const FLinearColor AxisColors[3] = {
-		FLinearColor(1.00f, 0.30f, 0.25f, 1.0f), // roll
-		FLinearColor(0.35f, 0.90f, 0.35f, 1.0f), // pitch
-		FLinearColor(0.35f, 0.60f, 1.00f, 1.0f), // yaw
-	};
-
-	static FSlateFontInfo Font(int32 Size, bool bBold = false)
-	{
-		return FCoreStyle::GetDefaultFontStyle(bBold ? "Bold" : "Regular", Size);
-	}
-
-	static const FSlateBrush* White()
-	{
-		return FCoreStyle::Get().GetBrush("WhiteBrush");
-	}
-}
-
-static bool FpvIsAcceptKey(const FKey& Key)
-{
-	return Key == EKeys::Enter || Key == EKeys::SpaceBar || Key == EKeys::Gamepad_FaceButton_Bottom || Key == EKeys::Virtual_Accept;
-}
-
-static bool FpvIsBackKey(const FKey& Key)
-{
-	return Key == EKeys::Escape || Key == EKeys::Gamepad_FaceButton_Right || Key == EKeys::Virtual_Back;
-}
-
-static FString FpvFormat(float Value, int32 Decimals)
-{
-	switch (Decimals)
-	{
-	case 0: return FString::Printf(TEXT("%.0f"), Value);
-	case 1: return FString::Printf(TEXT("%.1f"), Value);
-	default: return FString::Printf(TEXT("%.2f"), Value);
-	}
-}
-
-// ---------------------------------------------------------------------------------------------
-// Value field: focusable number / option stepper.
-//   Mouse: wheel or click the < > halves.  Keyboard: digits to type, Enter to commit, + / - step,
-//   PageUp/PageDown x10.  Gamepad/keyboard: A/Enter enters edit mode, then D-pad / stick / arrows
-//   change the value (Shift or LB/RB = x10); A/Enter or B/Esc leaves edit mode.
-// ---------------------------------------------------------------------------------------------
-
-struct FFpvFieldSpec
-{
-	float Min = 0.0f;
-	float Max = 1.0f;
-	float Step = 0.01f;
-	int32 Decimals = 2;
-	/** Non-empty: the value is an index into these labels. */
-	TArray<FString> Options;
-};
-
-class SFpvValueField : public SCompoundWidget
-{
-public:
-	SLATE_BEGIN_ARGS(SFpvValueField) : _MinWidth(120.0f) {}
-		SLATE_ARGUMENT(TFunction<FFpvFieldSpec()>, Spec)
-		SLATE_ARGUMENT(TFunction<float()>, Getter)
-		SLATE_ARGUMENT(TFunction<void(float)>, Setter)
-		SLATE_ARGUMENT(float, MinWidth)
-	SLATE_END_ARGS()
-
-	void Construct(const FArguments& InArgs)
-	{
-		SpecFn = InArgs._Spec;
-		GetFn = InArgs._Getter;
-		SetFn = InArgs._Setter;
-
-		ChildSlot
-		[
-			SNew(SBox)
-			.MinDesiredWidth(InArgs._MinWidth)
-			.HeightOverride(30.0f)
-			[
-				SNew(SBorder)
-				.BorderImage(FpvMenuStyle::White())
-				.BorderBackgroundColor_Lambda([this]() { return FSlateColor(GetBackground()); })
-				.Padding(FMargin(8.0f, 2.0f))
-				.VAlign(VAlign_Center)
-				[
-					SNew(SHorizontalBox)
-					+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
-					[
-						SNew(STextBlock)
-						.Text(FText::FromString(TEXT("<")))
-						.Font(FpvMenuStyle::Font(12, true))
-						.ColorAndOpacity(FpvMenuStyle::Dim)
-					]
-					+ SHorizontalBox::Slot().FillWidth(1.0f).HAlign(HAlign_Center).VAlign(VAlign_Center).Padding(FMargin(8.0f, 0.0f))
-					[
-						SNew(STextBlock)
-						.Text_Lambda([this]() { return FText::FromString(GetDisplayText()); })
-						.Font(FpvMenuStyle::Font(13, true))
-						.ColorAndOpacity(FpvMenuStyle::Text)
-					]
-					+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
-					[
-						SNew(STextBlock)
-						.Text(FText::FromString(TEXT(">")))
-						.Font(FpvMenuStyle::Font(12, true))
-						.ColorAndOpacity(FpvMenuStyle::Dim)
-					]
-				]
-			]
-		];
-	}
-
-	virtual bool SupportsKeyboardFocus() const override { return true; }
-
-	virtual FReply OnMouseButtonDown(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent) override
-	{
-		if (MouseEvent.GetEffectingButton() != EKeys::LeftMouseButton)
-		{
-			return FReply::Unhandled();
-		}
-		const FVector2D Local = MyGeometry.AbsoluteToLocal(MouseEvent.GetScreenSpacePosition());
-		const float Width = static_cast<float>(MyGeometry.GetLocalSize().X);
-		if (Local.X < Width * 0.3f)
-		{
-			StepBy(-1.0f, MouseEvent.IsShiftDown());
-		}
-		else if (Local.X > Width * 0.7f)
-		{
-			StepBy(1.0f, MouseEvent.IsShiftDown());
-		}
-		return FReply::Handled().SetUserFocus(SharedThis(this), EFocusCause::Mouse);
-	}
-
-	virtual FReply OnMouseWheel(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent) override
-	{
-		StepBy(MouseEvent.GetWheelDelta() > 0.0f ? 1.0f : -1.0f, MouseEvent.IsShiftDown());
-		return FReply::Handled();
-	}
-
-	virtual FReply OnKeyDown(const FGeometry& MyGeometry, const FKeyEvent& InKeyEvent) override
-	{
-		const FKey Key = InKeyEvent.GetKey();
-		if (bTyping)
-		{
-			if (Key == EKeys::Enter || Key == EKeys::Gamepad_FaceButton_Bottom)
-			{
-				CommitTyping();
-				return FReply::Handled();
-			}
-			if (FpvIsBackKey(Key))
-			{
-				bTyping = false;
-				TypeBuffer.Reset();
-				return FReply::Handled();
-			}
-			if (Key == EKeys::BackSpace)
-			{
-				TypeBuffer = TypeBuffer.LeftChop(1);
-				return FReply::Handled();
-			}
-		}
-		if (FpvIsAcceptKey(Key))
-		{
-			bEditing = !bEditing;
-			return FReply::Handled();
-		}
-		if (bEditing && FpvIsBackKey(Key))
-		{
-			bEditing = false;
-			return FReply::Handled();
-		}
-		if (Key == EKeys::PageUp)
-		{
-			StepBy(10.0f, false);
-			return FReply::Handled();
-		}
-		if (Key == EKeys::PageDown)
-		{
-			StepBy(-10.0f, false);
-			return FReply::Handled();
-		}
-		if (bEditing && (Key == EKeys::Gamepad_RightShoulder || Key == EKeys::Gamepad_LeftShoulder))
-		{
-			StepBy(Key == EKeys::Gamepad_RightShoulder ? 10.0f : -10.0f, false);
-			return FReply::Handled();
-		}
-		return FReply::Unhandled();
-	}
-
-	virtual FReply OnKeyChar(const FGeometry& MyGeometry, const FCharacterEvent& InCharacterEvent) override
-	{
-		const TCHAR C = InCharacterEvent.GetCharacter();
-		const bool bOptions = SpecFn && SpecFn().Options.Num() > 0;
-		if (!bOptions && (FChar::IsDigit(C) || C == TEXT('.')))
-		{
-			if (!bTyping)
-			{
-				bTyping = true;
-				TypeBuffer.Reset();
-			}
-			if (TypeBuffer.Len() < 8)
-			{
-				TypeBuffer.AppendChar(C);
-			}
-			return FReply::Handled();
-		}
-		if (!bTyping && (C == TEXT('+') || C == TEXT('=')))
-		{
-			StepBy(1.0f, false);
-			return FReply::Handled();
-		}
-		if (!bTyping && (C == TEXT('-') || C == TEXT('_')))
-		{
-			StepBy(-1.0f, false);
-			return FReply::Handled();
-		}
-		return FReply::Unhandled();
-	}
-
-	virtual FNavigationReply OnNavigation(const FGeometry& MyGeometry, const FNavigationEvent& InNavigationEvent) override
-	{
-		if (bTyping)
-		{
-			CommitTyping();
-		}
-		if (bEditing)
-		{
-			const EUINavigation Nav = InNavigationEvent.GetNavigationType();
-			const bool bBig = InNavigationEvent.IsShiftDown();
-			if (Nav == EUINavigation::Up || Nav == EUINavigation::Right)
-			{
-				StepBy(1.0f, bBig);
-				return FNavigationReply::Stop();
-			}
-			if (Nav == EUINavigation::Down || Nav == EUINavigation::Left)
-			{
-				StepBy(-1.0f, bBig);
-				return FNavigationReply::Stop();
-			}
-		}
-		return SCompoundWidget::OnNavigation(MyGeometry, InNavigationEvent);
-	}
-
-	virtual void OnFocusLost(const FFocusEvent& InFocusEvent) override
-	{
-		if (bTyping)
-		{
-			CommitTyping();
-		}
-		bEditing = false;
-		SCompoundWidget::OnFocusLost(InFocusEvent);
-	}
-
-private:
-	FLinearColor GetBackground() const
-	{
-		if (bEditing || bTyping)
-		{
-			return FpvMenuStyle::FieldEdit;
-		}
-		if (HasAnyUserFocus().IsSet())
-		{
-			return FpvMenuStyle::FieldFocus;
-		}
-		return IsHovered() ? FpvMenuStyle::FieldHover : FpvMenuStyle::Field;
-	}
-
-	FString GetDisplayText() const
-	{
-		if (bTyping)
-		{
-			return TypeBuffer + TEXT("_");
-		}
-		if (!SpecFn || !GetFn)
-		{
-			return FString();
-		}
-		const FFpvFieldSpec Spec = SpecFn();
-		const float Value = GetFn();
-		if (Spec.Options.Num() > 0)
-		{
-			const int32 Index = FMath::Clamp(FMath::RoundToInt(Value), 0, Spec.Options.Num() - 1);
-			return Spec.Options[Index];
-		}
-		return FpvFormat(Value, Spec.Decimals);
-	}
-
-	void StepBy(float Direction, bool bBig)
-	{
-		if (!SpecFn || !GetFn || !SetFn)
-		{
-			return;
-		}
-		const FFpvFieldSpec Spec = SpecFn();
-		const float Value = GetFn();
-		if (Spec.Options.Num() > 0)
-		{
-			const int32 Num = Spec.Options.Num();
-			const int32 Dir = Direction > 0.0f ? 1 : -1;
-			const int32 Index = FMath::Clamp(FMath::RoundToInt(Value), 0, Num - 1);
-			SetFn(static_cast<float>((Index + Dir + Num) % Num));
-			return;
-		}
-		const float Mult = bBig ? 10.0f : 1.0f;
-		SetFn(Quantize(Spec, Value + Direction * Spec.Step * Mult));
-	}
-
-	static float Quantize(const FFpvFieldSpec& Spec, float Value)
-	{
-		float V = Value;
-		if (Spec.Step > 0.0f)
-		{
-			V = FMath::RoundToFloat(V / Spec.Step) * Spec.Step;
-		}
-		return FMath::Clamp(V, Spec.Min, Spec.Max);
-	}
-
-	void CommitTyping()
-	{
-		bTyping = false;
-		if (TypeBuffer.IsEmpty() || !SpecFn || !SetFn)
-		{
-			TypeBuffer.Reset();
-			return;
-		}
-		const float Typed = FCString::Atof(*TypeBuffer);
-		TypeBuffer.Reset();
-		SetFn(Quantize(SpecFn(), Typed));
-	}
-
-	TFunction<FFpvFieldSpec()> SpecFn;
-	TFunction<float()> GetFn;
-	TFunction<void(float)> SetFn;
-	bool bEditing = false;
-	bool bTyping = false;
-	FString TypeBuffer;
-};
-
-// ---------------------------------------------------------------------------------------------
-// Button
-// ---------------------------------------------------------------------------------------------
-
-class SFpvButton : public SCompoundWidget
-{
-public:
-	SLATE_BEGIN_ARGS(SFpvButton) : _MinWidth(110.0f) {}
-		SLATE_ATTRIBUTE(FText, Text)
-		SLATE_ARGUMENT(TFunction<void()>, OnClicked)
-		SLATE_ARGUMENT(TFunction<bool()>, IsActive)
-		SLATE_ARGUMENT(float, MinWidth)
-	SLATE_END_ARGS()
-
-	void Construct(const FArguments& InArgs)
-	{
-		OnClickedFn = InArgs._OnClicked;
-		IsActiveFn = InArgs._IsActive;
-		ChildSlot
-		[
-			SNew(SBox)
-			.MinDesiredWidth(InArgs._MinWidth)
-			.HeightOverride(34.0f)
-			[
-				SNew(SBorder)
-				.BorderImage(FpvMenuStyle::White())
-				.BorderBackgroundColor_Lambda([this]() { return FSlateColor(GetBackground()); })
-				.Padding(FMargin(14.0f, 2.0f))
-				.HAlign(HAlign_Center)
-				.VAlign(VAlign_Center)
-				[
-					SNew(STextBlock)
-					.Text(InArgs._Text)
-					.Font(FpvMenuStyle::Font(13, true))
-					.ColorAndOpacity_Lambda([this]() { return FSlateColor(IsActiveNow() ? FLinearColor::Black : FpvMenuStyle::Text); })
-				]
-			]
-		];
-	}
-
-	virtual bool SupportsKeyboardFocus() const override { return true; }
-
-	virtual FReply OnMouseButtonDown(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent) override
-	{
-		if (MouseEvent.GetEffectingButton() != EKeys::LeftMouseButton)
-		{
-			return FReply::Unhandled();
-		}
-		Click();
-		return FReply::Handled();
-	}
-
-	virtual FReply OnKeyDown(const FGeometry& MyGeometry, const FKeyEvent& InKeyEvent) override
-	{
-		if (FpvIsAcceptKey(InKeyEvent.GetKey()))
-		{
-			Click();
-			return FReply::Handled();
-		}
-		return FReply::Unhandled();
-	}
-
-private:
-	bool IsActiveNow() const { return IsActiveFn && IsActiveFn(); }
-
-	FLinearColor GetBackground() const
-	{
-		if (IsActiveNow())
-		{
-			return FpvMenuStyle::Accent;
-		}
-		if (HasAnyUserFocus().IsSet())
-		{
-			return FpvMenuStyle::FieldFocus;
-		}
-		return IsHovered() ? FpvMenuStyle::FieldHover : FpvMenuStyle::Field;
-	}
-
-	void Click()
-	{
-		if (OnClickedFn)
-		{
-			OnClickedFn();
-		}
-	}
-
-	TFunction<void()> OnClickedFn;
-	TFunction<bool()> IsActiveFn;
-};
-
-// ---------------------------------------------------------------------------------------------
-// Curve graph: rate preview (stick 0..1 -> deg/s per axis) or throttle curve (0..1 -> 0..1).
-// ---------------------------------------------------------------------------------------------
-
-class SFpvCurveGraph : public SLeafWidget
-{
-public:
-	SLATE_BEGIN_ARGS(SFpvCurveGraph) : _bThrottle(false), _Size(FVector2D(460.0f, 300.0f)) {}
-		SLATE_ARGUMENT(TFunction<const FpvRates*()>, Rates)
-		SLATE_ARGUMENT(bool, bThrottle)
-		SLATE_ARGUMENT(FVector2D, Size)
-	SLATE_END_ARGS()
-
-	void Construct(const FArguments& InArgs)
-	{
-		RatesFn = InArgs._Rates;
-		bThrottle = InArgs._bThrottle;
-		Size = InArgs._Size;
-	}
-
-	/** Top of the rate graph in deg/s (max of the three axes, rounded up to 100). */
-	static float ScaleFor(const FpvRates* R)
-	{
-		float MaxV = 200.0f;
-		if (R)
-		{
-			for (uint32 Axis = 0; Axis < 3; ++Axis)
-			{
-				MaxV = FMath::Max(MaxV, fpv_rates_max(R, Axis));
-			}
-		}
-		return FMath::CeilToFloat(MaxV * 1.05f / 100.0f) * 100.0f;
-	}
-
-	virtual FVector2D ComputeDesiredSize(float LayoutScaleMultiplier) const override
-	{
-		return Size;
-	}
-
-	virtual int32 OnPaint(const FPaintArgs& Args, const FGeometry& AllottedGeometry, const FSlateRect& MyCullingRect,
-		FSlateWindowElementList& OutDrawElements, int32 LayerId, const FWidgetStyle& InWidgetStyle, bool bParentEnabled) const override
-	{
-		const FVector2D LocalSize = AllottedGeometry.GetLocalSize();
-		const float W = static_cast<float>(LocalSize.X);
-		const float H = static_cast<float>(LocalSize.Y);
-		const FpvRates* R = RatesFn ? RatesFn() : nullptr;
-
-		FSlateDrawElement::MakeBox(OutDrawElements, LayerId, AllottedGeometry.ToPaintGeometry(), FpvMenuStyle::White(),
-			ESlateDrawEffect::None, FLinearColor(0.015f, 0.018f, 0.022f, 1.0f));
-
-		const float YMax = bThrottle ? 1.0f : ScaleFor(R);
-		auto ToPoint = [W, H, YMax](float X01, float Y) -> FVector2f
-		{
-			return FVector2f(X01 * W, H - FMath::Clamp(Y / YMax, 0.0f, 1.0f) * H);
-		};
-
-		// Grid: every 10% of stick, every 100 (rates) / 10% (throttle) of output; brighter every 500 / 50%.
-		const FLinearColor GridMinor(1.0f, 1.0f, 1.0f, 0.06f);
-		const FLinearColor GridMajor(1.0f, 1.0f, 1.0f, 0.16f);
-		for (int32 i = 0; i <= 10; ++i)
-		{
-			const float X = W * i / 10.0f;
-			TArray<FVector2f> Line;
-			Line.Add(FVector2f(X, 0.0f));
-			Line.Add(FVector2f(X, H));
-			FSlateDrawElement::MakeLines(OutDrawElements, LayerId + 1, AllottedGeometry.ToPaintGeometry(), Line,
-				ESlateDrawEffect::None, (i % 5 == 0) ? GridMajor : GridMinor, true, 1.0f);
-		}
-		const float YStep = bThrottle ? 0.1f : 100.0f;
-		const int32 YLines = FMath::RoundToInt(YMax / YStep);
-		for (int32 i = 0; i <= YLines; ++i)
-		{
-			const float Y = H - H * (i * YStep) / YMax;
-			TArray<FVector2f> Line;
-			Line.Add(FVector2f(0.0f, Y));
-			Line.Add(FVector2f(W, Y));
-			FSlateDrawElement::MakeLines(OutDrawElements, LayerId + 1, AllottedGeometry.ToPaintGeometry(), Line,
-				ESlateDrawEffect::None, (i % 5 == 0) ? GridMajor : GridMinor, true, 1.0f);
-		}
-
-		if (R)
-		{
-			const int32 Samples = 120;
-			if (bThrottle)
-			{
-				// Hover reference: THR MID.
-				TArray<FVector2f> Mid;
-				Mid.Add(ToPoint(R->thr_mid, 0.0f));
-				Mid.Add(ToPoint(R->thr_mid, 1.0f));
-				FSlateDrawElement::MakeLines(OutDrawElements, LayerId + 2, AllottedGeometry.ToPaintGeometry(), Mid,
-					ESlateDrawEffect::None, FLinearColor(1.0f, 1.0f, 1.0f, 0.3f), true, 1.0f);
-
-				TArray<FVector2f> Pts;
-				for (int32 i = 0; i <= Samples; ++i)
-				{
-					const float X = static_cast<float>(i) / Samples;
-					Pts.Add(ToPoint(X, fpv_rates_eval_throttle(R, X)));
-				}
-				FSlateDrawElement::MakeLines(OutDrawElements, LayerId + 3, AllottedGeometry.ToPaintGeometry(), Pts,
-					ESlateDrawEffect::None, FpvMenuStyle::Accent, true, 2.0f);
-			}
-			else
-			{
-				// Yaw first so roll (most important) draws on top when curves coincide.
-				for (int32 Axis = 2; Axis >= 0; --Axis)
-				{
-					TArray<FVector2f> Pts;
-					for (int32 i = 0; i <= Samples; ++i)
-					{
-						const float X = static_cast<float>(i) / Samples;
-						Pts.Add(ToPoint(X, fpv_rates_eval(R, static_cast<uint32>(Axis), X)));
-					}
-					FSlateDrawElement::MakeLines(OutDrawElements, LayerId + 3, AllottedGeometry.ToPaintGeometry(), Pts,
-						ESlateDrawEffect::None, FpvMenuStyle::AxisColors[Axis], true, 2.0f);
-				}
-			}
-		}
-		return LayerId + 4;
-	}
-
-private:
-	TFunction<const FpvRates*()> RatesFn;
-	bool bThrottle = false;
-	FVector2D Size = FVector2D(460.0f, 300.0f);
-};
+#include "FpvMenuWidgets.h"
 
 // ---------------------------------------------------------------------------------------------
 // Betaflight rate columns per rates type (labels, display scale from CLI units, UI range/step),
@@ -634,29 +75,6 @@ namespace
 		return FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("Config"), TEXT("SentientFPV"), TEXT("betaflight_cli.txt"));
 	}
 
-	TSharedRef<SWidget> FpvLabel(const FString& Text, int32 Size = 12, const FLinearColor& Color = FpvMenuStyle::Dim, bool bBold = false)
-	{
-		return SNew(STextBlock).Text(FText::FromString(Text)).Font(FpvMenuStyle::Font(Size, bBold)).ColorAndOpacity(Color);
-	}
-
-	TSharedRef<SWidget> FpvSection(const FString& Title, TSharedRef<SWidget> Content)
-	{
-		return SNew(SBorder)
-			.BorderImage(FpvMenuStyle::White())
-			.BorderBackgroundColor(FpvMenuStyle::Section)
-			.Padding(FMargin(14.0f, 10.0f))
-			[
-				SNew(SVerticalBox)
-				+ SVerticalBox::Slot().AutoHeight().Padding(FMargin(0.0f, 0.0f, 0.0f, 8.0f))
-				[
-					FpvLabel(Title, 13, FpvMenuStyle::Accent, true)
-				]
-				+ SVerticalBox::Slot().AutoHeight()
-				[
-					Content
-				]
-			];
-	}
 }
 
 float SFpvConfigMenu::GetRateDisplay(int32 Axis, int32 Column) const
@@ -685,7 +103,21 @@ void SFpvConfigMenu::SetRateDisplay(int32 Axis, int32 Column, float Display)
 void SFpvConfigMenu::Construct(const FArguments& InArgs)
 {
 	Pawn = InArgs._Pawn;
+	OnCloseFn = InArgs._OnClose;
 	fpv_profile_default(&Working);
+	fpv_radio_config_default(&RadioCfg);
+	FMemory::Memzero(&PadCfg, sizeof(PadCfg));
+	for (int32 i = 0; i < 16; ++i)
+	{
+		DetectMin[i] = DetectMax[i] = DetectLast[i] = 1500.0f;
+		DetectStable[i] = 0.0;
+	}
+	if (UFpvInputManager* In = GetInput())
+	{
+		In->GetRadioConfig(RadioCfg);
+		In->GetGamepadConfig(PadCfg);
+		bHaveStickMap = In->GetStickMap(StickMap);
+	}
 	if (AFpvDronePawn* P = Pawn.Get())
 	{
 		Working = P->GetProfile();
@@ -701,18 +133,21 @@ void SFpvConfigMenu::Construct(const FArguments& InArgs)
 
 	TSharedRef<SWidget> RatesTab = BuildRatesTab();
 	TSharedRef<SWidget> QuadTab = BuildQuadTab();
+	TSharedRef<SWidget> ControlsTab = BuildControlsTab();
+	TSharedRef<SWidget> RadioTab = BuildRadioTab();
+	TSharedRef<SWidget> DisplayTab = BuildDisplayTab();
 	TSharedRef<SWidget> CliTab = BuildCliTab();
 
 	ChildSlot
 	[
 		SNew(SBorder)
 		.BorderImage(FpvMenuStyle::White())
-		.BorderBackgroundColor(FLinearColor(0.0f, 0.0f, 0.0f, 0.55f))
+		.BorderBackgroundColor(FLinearColor(0.0f, 0.0f, 0.0f, 0.0f))
 		.HAlign(HAlign_Center)
 		.VAlign(VAlign_Center)
 		[
 			SNew(SBox)
-			.WidthOverride(1240.0f)
+			.WidthOverride(1300.0f)
 			[
 				SNew(SBorder)
 				.BorderImage(FpvMenuStyle::White())
@@ -726,14 +161,17 @@ void SFpvConfigMenu::Construct(const FArguments& InArgs)
 						SNew(SHorizontalBox)
 						+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(FMargin(0.0f, 0.0f, 28.0f, 0.0f))
 						[
-							FpvLabel(TEXT("SENTIENTFPV SETUP"), 20, FpvMenuStyle::Text, true)
+							FpvLabel(TEXT("SETTINGS"), 20, FpvMenuStyle::Text, true)
 						]
 						+ SHorizontalBox::Slot().AutoWidth().Padding(FMargin(0.0f, 0.0f, 6.0f, 0.0f)) [ MakeTabButton(0, TEXT("RATES")) ]
 						+ SHorizontalBox::Slot().AutoWidth().Padding(FMargin(0.0f, 0.0f, 6.0f, 0.0f)) [ MakeTabButton(1, TEXT("QUAD")) ]
-						+ SHorizontalBox::Slot().AutoWidth().Padding(FMargin(0.0f, 0.0f, 6.0f, 0.0f)) [ MakeTabButton(2, TEXT("CLI IMPORT")) ]
+						+ SHorizontalBox::Slot().AutoWidth().Padding(FMargin(0.0f, 0.0f, 6.0f, 0.0f)) [ MakeTabButton(TabControls, TEXT("CONTROLS")) ]
+						+ SHorizontalBox::Slot().AutoWidth().Padding(FMargin(0.0f, 0.0f, 6.0f, 0.0f)) [ MakeTabButton(TabRadio, TEXT("RADIO")) ]
+						+ SHorizontalBox::Slot().AutoWidth().Padding(FMargin(0.0f, 0.0f, 6.0f, 0.0f)) [ MakeTabButton(TabDisplay, TEXT("DISPLAY")) ]
+						+ SHorizontalBox::Slot().AutoWidth().Padding(FMargin(0.0f, 0.0f, 6.0f, 0.0f)) [ MakeTabButton(TabCli, TEXT("CLI IMPORT")) ]
 						+ SHorizontalBox::Slot().FillWidth(1.0f).HAlign(HAlign_Right).VAlign(VAlign_Center)
 						[
-							FpvLabel(TEXT("Tab / LB RB: switch tab    Enter / A: edit value    Esc / P / B / Start: resume"), 11)
+							FpvLabel(TEXT("Tab / LB RB: tab    Enter / A: edit    Esc / B: back"), 11)
 						]
 					]
 					+ SVerticalBox::Slot().AutoHeight()
@@ -742,6 +180,9 @@ void SFpvConfigMenu::Construct(const FArguments& InArgs)
 						.WidgetIndex(0)
 						+ SWidgetSwitcher::Slot() [ RatesTab ]
 						+ SWidgetSwitcher::Slot() [ QuadTab ]
+						+ SWidgetSwitcher::Slot() [ ControlsTab ]
+						+ SWidgetSwitcher::Slot() [ RadioTab ]
+						+ SWidgetSwitcher::Slot() [ DisplayTab ]
 						+ SWidgetSwitcher::Slot() [ CliTab ]
 					]
 					// Footer
@@ -775,6 +216,30 @@ void SFpvConfigMenu::Construct(const FArguments& InArgs)
 							{
 								FpvProfile Defaults;
 								fpv_profile_default(&Defaults);
+								if (ActiveTab == TabControls || ActiveTab == TabRadio)
+								{
+									if (UFpvInputManager* In = GetInput())
+									{
+										if (ActiveTab == TabRadio)
+										{
+											In->ResetRadioConfig();
+											In->GetRadioConfig(RadioCfg);
+											SetStatus(TEXT("RADIO reset to defaults: ARM = CH5 1700-2100 us, RESET = CH6 1700-2100 us, arm throttle limit 1050 us."));
+										}
+										else
+										{
+											In->ResetGamepadConfig();
+											In->GetGamepadConfig(PadCfg);
+											SetStatus(TEXT("Gamepad mapping reset to defaults."));
+										}
+									}
+									return;
+								}
+								if (ActiveTab == TabDisplay || ActiveTab == TabCli)
+								{
+									SetStatus(TEXT("Nothing to reset on this tab."));
+									return;
+								}
 								if (ActiveTab == 1)
 								{
 									Working.quad = Defaults.quad;
@@ -791,7 +256,7 @@ void SFpvConfigMenu::Construct(const FArguments& InArgs)
 						+ SHorizontalBox::Slot().AutoWidth().Padding(FMargin(6.0f, 0.0f, 0.0f, 0.0f))
 						[
 							SNew(SFpvButton)
-							.Text(FText::FromString(TEXT("SAVE & RESUME")))
+							.Text(FText::FromString(TEXT("SAVE & BACK")))
 							.MinWidth(170.0f)
 							.OnClicked([this]() { Close(); })
 						]
@@ -802,7 +267,12 @@ void SFpvConfigMenu::Construct(const FArguments& InArgs)
 	];
 
 	ApplyWorking();
-	InitialFocus = TabFirstFocus[0];
+	ActiveTab = FMath::Clamp(InArgs._InitialTab, 0, static_cast<int32>(NumTabs) - 1);
+	if (Switcher.IsValid())
+	{
+		Switcher->SetActiveWidgetIndex(ActiveTab);
+	}
+	InitialFocus = TabFirstFocus[ActiveTab];
 	PendingFocus = InitialFocus;
 	PendingFocusFrames = 2;
 
@@ -811,7 +281,7 @@ void SFpvConfigMenu::Construct(const FArguments& InArgs)
 	{
 		ProfilePath = P->GetProfilePath();
 	}
-	SetStatus(FString::Printf(TEXT("Sim paused. Changes apply live and are saved to %s on resume."), *ProfilePath));
+	SetStatus(FString::Printf(TEXT("Sim paused. Changes apply live; the profile is saved to %s when you leave."), *ProfilePath));
 }
 
 TSharedRef<SWidget> SFpvConfigMenu::MakeTabButton(int32 Index, const FString& Label)
@@ -1202,7 +672,7 @@ TSharedRef<SWidget> SFpvConfigMenu::BuildCliTab()
 		{
 			ImportCliText(CliInput.IsValid() ? CliInput->GetText().ToString() : FString(), TEXT("pasted text"));
 		});
-	TabFirstFocus[2] = ImportButton;
+	TabFirstFocus[TabCli] = ImportButton;
 
 	return SNew(SHorizontalBox)
 		+ SHorizontalBox::Slot().FillWidth(1.0f).Padding(FMargin(0.0f, 0.0f, 14.0f, 0.0f))
@@ -1324,7 +794,7 @@ void SFpvConfigMenu::SetStatus(const FString& Text)
 
 void SFpvConfigMenu::SetTab(int32 Index)
 {
-	ActiveTab = (Index % 3 + 3) % 3;
+	ActiveTab = (Index % NumTabs + NumTabs) % NumTabs;
 	if (Switcher.IsValid())
 	{
 		Switcher->SetActiveWidgetIndex(ActiveTab);
@@ -1336,7 +806,11 @@ void SFpvConfigMenu::SetTab(int32 Index)
 
 void SFpvConfigMenu::Close()
 {
-	if (AFpvDronePawn* P = Pawn.Get())
+	if (OnCloseFn)
+	{
+		OnCloseFn();
+	}
+	else if (AFpvDronePawn* P = Pawn.Get())
 	{
 		P->CloseConfigMenu();
 	}
@@ -1381,6 +855,7 @@ FReply SFpvConfigMenu::OnMouseButtonDown(const FGeometry& MyGeometry, const FPoi
 void SFpvConfigMenu::Tick(const FGeometry& AllottedGeometry, const double InCurrentTime, const float InDeltaTime)
 {
 	SCompoundWidget::Tick(AllottedGeometry, InCurrentTime, InDeltaTime);
+	TickDetect();
 
 	if (PendingFocus.IsValid())
 	{
@@ -1394,4 +869,752 @@ void SFpvConfigMenu::Tick(const FGeometry& AllottedGeometry, const double InCurr
 			PendingFocus.Reset();
 		}
 	}
+}
+
+// ---------------------------------------------------------------------------------------------
+// CONTROLS / RADIO / DISPLAY tabs, radio switch detection
+// ---------------------------------------------------------------------------------------------
+
+namespace
+{
+	TSharedRef<SFpvValueField> FpvField(float MinWidth, TFunction<FFpvFieldSpec()> Spec, TFunction<float()> Get, TFunction<void(float)> Set)
+	{
+		return SNew(SFpvValueField).MinWidth(MinWidth).Spec(Spec).Getter(Get).Setter(Set);
+	}
+
+	TFunction<FFpvFieldSpec()> FpvNumSpec(float Min, float Max, float Step, int32 Decimals)
+	{
+		return [Min, Max, Step, Decimals]()
+		{
+			FFpvFieldSpec S;
+			S.Min = Min;
+			S.Max = Max;
+			S.Step = Step;
+			S.Decimals = Decimals;
+			return S;
+		};
+	}
+
+	TFunction<FFpvFieldSpec()> FpvOptSpec(const TArray<FString>& Options)
+	{
+		return [Options]()
+		{
+			FFpvFieldSpec S;
+			S.Options = Options;
+			return S;
+		};
+	}
+
+	struct FpvKeyRow
+	{
+		const TCHAR* Key;
+		const TCHAR* Action;
+	};
+
+	const TCHAR* FpvAuxNames[4] = { TEXT("ARM"), TEXT("RESET"), TEXT("MAP NEXT"), TEXT("MAP PREV") };
+
+	/** Current value (us) of an AUX mode's channel / button, false if the mode is off. */
+	bool FpvAuxValue(const FpvAuxSwitch& Sw, const FFpvRadioView& V, float& OutUs)
+	{
+		if (Sw.kind == 1 && Sw.index >= 1 && Sw.index <= 16)
+		{
+			OutUs = V.AxisUs[Sw.index - 1];
+			return true;
+		}
+		if (Sw.kind == 2 && Sw.index >= 1 && Sw.index <= 32)
+		{
+			OutUs = (V.ButtonsMask & (1u << (Sw.index - 1))) ? 2000.0f : 1000.0f;
+			return true;
+		}
+		return false;
+	}
+
+	FString FpvAuxLabel(const FpvAuxSwitch& Sw)
+	{
+		if (Sw.kind == 1) { return FString::Printf(TEXT("CH%u"), Sw.index); }
+		if (Sw.kind == 2) { return FString::Printf(TEXT("BTN%u"), Sw.index); }
+		return TEXT("OFF");
+	}
+
+	const TCHAR* FpvKindName(int32 Kind)
+	{
+		return Kind == 1 ? TEXT("RADIO") : (Kind == 2 ? TEXT("GAMEPAD") : TEXT("NONE"));
+	}
+}
+
+UFpvInputManager* SFpvConfigMenu::GetInput() const
+{
+	AFpvDronePawn* P = Pawn.Get();
+	return P ? P->GetInputManager() : nullptr;
+}
+
+FpvAuxSwitch& SFpvConfigMenu::AuxRef(int32 Target)
+{
+	switch (Target)
+	{
+	case 0: return RadioCfg.arm;
+	case 1: return RadioCfg.reset;
+	case 2: return RadioCfg.map_next;
+	default: return RadioCfg.map_prev;
+	}
+}
+
+void SFpvConfigMenu::RadioChanged()
+{
+	if (UFpvInputManager* In = GetInput())
+	{
+		In->SetRadioConfig(RadioCfg);
+		In->SaveRadioConfig();
+	}
+}
+
+void SFpvConfigMenu::PadChanged()
+{
+	if (UFpvInputManager* In = GetInput())
+	{
+		In->SetGamepadConfig(PadCfg);
+		In->SaveGamepadConfig();
+	}
+}
+
+void SFpvConfigMenu::BeginDetect(int32 Target)
+{
+	UFpvInputManager* In = GetInput();
+	if (!In)
+	{
+		return;
+	}
+	const FFpvRadioView& V = In->GetRadioView();
+	DetectTarget = Target;
+	DetectStart = FPlatformTime::Seconds();
+	DetectButtons = V.ButtonsMask;
+	for (int32 i = 0; i < 16; ++i)
+	{
+		DetectMin[i] = DetectMax[i] = DetectLast[i] = V.AxisUs[i];
+		DetectStable[i] = DetectStart;
+	}
+	DetectText = FString::Printf(TEXT("%s: flip the switch OFF, then to the position you want and hold it (or press the button). Waiting..."), FpvAuxNames[Target]);
+}
+
+void SFpvConfigMenu::TickDetect()
+{
+	if (DetectTarget < 0)
+	{
+		return;
+	}
+	UFpvInputManager* In = GetInput();
+	if (!In)
+	{
+		DetectTarget = -1;
+		return;
+	}
+	const double Now = FPlatformTime::Seconds();
+	if (Now - DetectStart > 15.0)
+	{
+		DetectTarget = -1;
+		DetectText = TEXT("Detect timed out. Nothing changed.");
+		return;
+	}
+
+	const FFpvRadioView& V = In->GetRadioView();
+	FpvAuxSwitch& Sw = AuxRef(DetectTarget);
+
+	// A button that was just pressed.
+	const uint32 Pressed = V.ButtonsMask & ~DetectButtons;
+	DetectButtons = V.ButtonsMask;
+	if (Pressed != 0)
+	{
+		Sw.kind = 2;
+		Sw.index = FMath::CountTrailingZeros(Pressed) + 1;
+		Sw.min_us = 1700.0f;
+		Sw.max_us = 2100.0f;
+		DetectText = FString::Printf(TEXT("%s = BTN%u (active while pressed). Edit the range below if you want it inverted."), FpvAuxNames[DetectTarget], Sw.index);
+		DetectTarget = -1;
+		RadioChanged();
+		return;
+	}
+
+	// An axis that swung across (at least) 800 us and has settled.
+	for (int32 i = 0; i < 16; ++i)
+	{
+		const float Us = V.AxisUs[i];
+		DetectMin[i] = FMath::Min(DetectMin[i], Us);
+		DetectMax[i] = FMath::Max(DetectMax[i], Us);
+		if (FMath::Abs(Us - DetectLast[i]) > 40.0f)
+		{
+			DetectLast[i] = Us;
+			DetectStable[i] = Now;
+		}
+		if (DetectMax[i] - DetectMin[i] >= 800.0f && Now - DetectStable[i] >= 0.7)
+		{
+			Sw.kind = 1;
+			Sw.index = static_cast<uint32>(i + 1);
+			if (Us >= 1650.0f)
+			{
+				Sw.min_us = 1700.0f;
+				Sw.max_us = 2100.0f;
+			}
+			else if (Us <= 1350.0f)
+			{
+				Sw.min_us = 900.0f;
+				Sw.max_us = 1300.0f;
+			}
+			else
+			{
+				Sw.min_us = FMath::Max(900.0f, Us - 150.0f);
+				Sw.max_us = FMath::Min(2100.0f, Us + 150.0f);
+			}
+			DetectText = FString::Printf(TEXT("%s = CH%d, active at %.0f..%.0f us (switch is at %.0f us now)."),
+				FpvAuxNames[DetectTarget], i + 1, Sw.min_us, Sw.max_us, Us);
+			DetectTarget = -1;
+			RadioChanged();
+			return;
+		}
+	}
+}
+
+TSharedRef<SWidget> SFpvConfigMenu::BuildControlsTab()
+{
+	// ---- Keyboard (fixed) ----
+	auto Rows = [](const TArray<FpvKeyRow>& Items) -> TSharedRef<SWidget>
+	{
+		TSharedRef<SVerticalBox> Box = SNew(SVerticalBox);
+		for (const FpvKeyRow& Item : Items)
+		{
+			Box->AddSlot().AutoHeight().Padding(FMargin(0.0f, 2.0f))
+			[
+				SNew(SHorizontalBox)
+				+ SHorizontalBox::Slot().AutoWidth()
+				[
+					SNew(SBox).WidthOverride(130.0f)
+					[
+						FpvLabel(FString(Item.Key), 12, FpvMenuStyle::Accent, true)
+					]
+				]
+				+ SHorizontalBox::Slot().FillWidth(1.0f)
+				[
+					FpvLabel(FString(Item.Action), 12, FpvMenuStyle::Text)
+				]
+			];
+		}
+		return Box;
+	};
+
+	TSharedRef<SWidget> Keyboard = Rows({
+		{ TEXT("Space / L-Shift"), TEXT("throttle up / down (ramps)") },
+		{ TEXT("W / S"), TEXT("pitch forward / back") },
+		{ TEXT("A / D"), TEXT("roll left / right") },
+		{ TEXT("Q / E"), TEXT("yaw left / right") },
+		{ TEXT("Enter"), TEXT("arm / disarm") },
+		{ TEXT("R"), TEXT("reset to spawn") },
+		{ TEXT("1-9, 0"), TEXT("jump to a map") },
+		{ TEXT("M / Tab, N"), TEXT("next / previous map") },
+		{ TEXT("F6 / F7"), TEXT("graphics preset / FPS overlay") },
+		{ TEXT("Esc / P"), TEXT("pause menu (P in the editor)") },
+	});
+
+	// ---- Gamepad (editable) ----
+	TSharedRef<SGridPanel> Pad = SNew(SGridPanel);
+	int32 Row = 0;
+	auto AddPad = [&Pad, &Row](const FString& Label, TSharedRef<SWidget> Field)
+	{
+		Pad->AddSlot(0, Row).Padding(FMargin(0.0f, 3.0f, 12.0f, 3.0f)).VAlign(VAlign_Center)
+		[
+			FpvLabel(Label, 12, FpvMenuStyle::Text)
+		];
+		Pad->AddSlot(1, Row).Padding(FMargin(0.0f, 3.0f))
+		[
+			Field
+		];
+		++Row;
+	};
+	const TArray<FString> OffOn = { TEXT("OFF"), TEXT("ON") };
+	TSharedRef<SFpvValueField> StickModeField = FpvField(120.0f, FpvOptSpec({ TEXT("MODE 2"), TEXT("MODE 1") }),
+		[this]() { return PadCfg.stick_mode == 1 ? 1.0f : 0.0f; },
+		[this](float V) { PadCfg.stick_mode = V > 0.5f ? 1 : 2; PadChanged(); });
+	TabFirstFocus[TabControls] = StickModeField;
+	AddPad(TEXT("Stick mode (Mode 2: left = throttle/yaw)"), StickModeField);
+	AddPad(TEXT("Throttle"), FpvField(120.0f, FpvOptSpec({ TEXT("STICK"), TEXT("TRIGGER (RT)") }),
+		[this]() { return static_cast<float>(PadCfg.throttle_mode); },
+		[this](float V) { PadCfg.throttle_mode = V > 0.5f ? 1 : 0; PadChanged(); }));
+	AddPad(TEXT("Stick deadzone"), FpvField(120.0f, FpvNumSpec(0.0f, 0.30f, 0.01f, 2),
+		[this]() { return PadCfg.deadzone; }, [this](float V) { PadCfg.deadzone = V; PadChanged(); }));
+	AddPad(TEXT("Trigger deadzone"), FpvField(120.0f, FpvNumSpec(0.0f, 0.30f, 0.01f, 2),
+		[this]() { return PadCfg.trigger_deadzone; }, [this](float V) { PadCfg.trigger_deadzone = V; PadChanged(); }));
+	AddPad(TEXT("Yaw deadzone on throttle stick"), FpvField(120.0f, FpvNumSpec(0.0f, 0.50f, 0.01f, 2),
+		[this]() { return PadCfg.throttle_stick_cross_deadzone; }, [this](float V) { PadCfg.throttle_stick_cross_deadzone = V; PadChanged(); }));
+	AddPad(TEXT("Invert throttle"), FpvField(120.0f, FpvOptSpec(OffOn),
+		[this]() { return PadCfg.invert_throttle ? 1.0f : 0.0f; }, [this](float V) { PadCfg.invert_throttle = V > 0.5f; PadChanged(); }));
+	AddPad(TEXT("Invert roll"), FpvField(120.0f, FpvOptSpec(OffOn),
+		[this]() { return PadCfg.invert_roll ? 1.0f : 0.0f; }, [this](float V) { PadCfg.invert_roll = V > 0.5f; PadChanged(); }));
+	AddPad(TEXT("Invert pitch"), FpvField(120.0f, FpvOptSpec(OffOn),
+		[this]() { return PadCfg.invert_pitch ? 1.0f : 0.0f; }, [this](float V) { PadCfg.invert_pitch = V > 0.5f; PadChanged(); }));
+	AddPad(TEXT("Invert yaw"), FpvField(120.0f, FpvOptSpec(OffOn),
+		[this]() { return PadCfg.invert_yaw ? 1.0f : 0.0f; }, [this](float V) { PadCfg.invert_yaw = V > 0.5f; PadChanged(); }));
+
+	TSharedRef<SWidget> PadButtons = Rows({
+		{ TEXT("A / Start"), TEXT("arm / disarm") },
+		{ TEXT("B / Back"), TEXT("reset to spawn (B also goes back in menus)") },
+		{ TEXT("D-pad Right / Y"), TEXT("next map") },
+		{ TEXT("D-pad Left"), TEXT("previous map") },
+		{ TEXT("D-pad Up"), TEXT("pause menu") },
+	});
+
+	// ---- Radio (sticks read-only, switches editable in RADIO) ----
+	auto StickLine = [this](int32 Index, const TCHAR* Name) -> TSharedRef<SWidget>
+	{
+		return SNew(STextBlock)
+			.Text_Lambda([this, Index, Name]()
+			{
+				if (!bHaveStickMap)
+				{
+					return FText::FromString(FString::Printf(TEXT("%s: -"), Name));
+				}
+				return FText::FromString(FString::Printf(TEXT("%s: axis %u%s, deadband %.2f"), Name, StickMap.axis[Index],
+					StickMap.inverted[Index] ? TEXT(", INVERTED") : TEXT(""), StickMap.deadband[Index]));
+			})
+			.Font(FpvMenuStyle::Font(12))
+			.ColorAndOpacity(FpvMenuStyle::Text);
+	};
+	auto AuxLine = [this](int32 Target) -> TSharedRef<SWidget>
+	{
+		return SNew(STextBlock)
+			.Text_Lambda([this, Target]()
+			{
+				const FpvAuxSwitch& Sw = AuxRef(Target);
+				if (Sw.kind == 0)
+				{
+					return FText::FromString(FString::Printf(TEXT("%s: off"), FpvAuxNames[Target]));
+				}
+				return FText::FromString(FString::Printf(TEXT("%s: %s, active %.0f-%.0f us%s"), FpvAuxNames[Target],
+					*FpvAuxLabel(Sw), Sw.min_us, Sw.max_us,
+					Target == 0 ? *FString::Printf(TEXT(", throttle <= %.0f us to arm"), RadioCfg.arm_throttle_max_us) : TEXT("")));
+			})
+			.Font(FpvMenuStyle::Font(12))
+			.ColorAndOpacity(FpvMenuStyle::Text);
+	};
+	TSharedRef<SFpvButton> ToRadio = SNew(SFpvButton)
+		.Text(FText::FromString(TEXT("EDIT SWITCHES (RADIO TAB)")))
+		.MinWidth(230.0f)
+		.OnClicked([this]() { SetTab(TabRadio); });
+
+	TSharedRef<SWidget> Radio =
+		SNew(SVerticalBox)
+		+ SVerticalBox::Slot().AutoHeight().Padding(FMargin(0.0f, 0.0f, 0.0f, 4.0f))
+		[
+			FpvLabel(TEXT("Sticks (profile axis index, fixed):"), 11)
+		]
+		+ SVerticalBox::Slot().AutoHeight().Padding(FMargin(0.0f, 2.0f)) [ StickLine(0, TEXT("Throttle")) ]
+		+ SVerticalBox::Slot().AutoHeight().Padding(FMargin(0.0f, 2.0f)) [ StickLine(1, TEXT("Roll")) ]
+		+ SVerticalBox::Slot().AutoHeight().Padding(FMargin(0.0f, 2.0f)) [ StickLine(2, TEXT("Pitch")) ]
+		+ SVerticalBox::Slot().AutoHeight().Padding(FMargin(0.0f, 2.0f)) [ StickLine(3, TEXT("Yaw")) ]
+		+ SVerticalBox::Slot().AutoHeight().Padding(FMargin(0.0f, 10.0f, 0.0f, 4.0f))
+		[
+			FpvLabel(TEXT("Switches (Betaflight-style AUX ranges):"), 11)
+		]
+		+ SVerticalBox::Slot().AutoHeight().Padding(FMargin(0.0f, 2.0f)) [ AuxLine(0) ]
+		+ SVerticalBox::Slot().AutoHeight().Padding(FMargin(0.0f, 2.0f)) [ AuxLine(1) ]
+		+ SVerticalBox::Slot().AutoHeight().Padding(FMargin(0.0f, 2.0f)) [ AuxLine(2) ]
+		+ SVerticalBox::Slot().AutoHeight().Padding(FMargin(0.0f, 2.0f)) [ AuxLine(3) ]
+		+ SVerticalBox::Slot().AutoHeight().Padding(FMargin(0.0f, 10.0f, 0.0f, 0.0f)) [ ToRadio ];
+
+	return SNew(SHorizontalBox)
+		+ SHorizontalBox::Slot().FillWidth(1.0f).Padding(FMargin(0.0f, 0.0f, 12.0f, 0.0f))
+		[
+			SNew(SVerticalBox)
+			+ SVerticalBox::Slot().AutoHeight() [ FpvSection(TEXT("KEYBOARD"), Keyboard) ]
+		]
+		+ SHorizontalBox::Slot().FillWidth(1.0f).Padding(FMargin(0.0f, 0.0f, 12.0f, 0.0f))
+		[
+			SNew(SVerticalBox)
+			+ SVerticalBox::Slot().AutoHeight() [ FpvSection(TEXT("XBOX / GAMEPAD (editable, saved)"), Pad) ]
+			+ SVerticalBox::Slot().AutoHeight().Padding(FMargin(0.0f, 12.0f, 0.0f, 0.0f)) [ FpvSection(TEXT("GAMEPAD BUTTONS"), PadButtons) ]
+		]
+		+ SHorizontalBox::Slot().FillWidth(1.0f)
+		[
+			FpvSection(TEXT("RADIO (Taranis / EdgeTX)"), Radio)
+		];
+}
+
+TSharedRef<SWidget> SFpvConfigMenu::BuildRadioTab()
+{
+	// ---- Left: device, live channels, buttons ----
+	TSharedRef<SWidget> Device =
+		SNew(STextBlock)
+		.Text_Lambda([this]()
+		{
+			const UFpvInputManager* In = GetInput();
+			if (!In || !In->GetRadioView().bValid || In->GetRadioView().DeviceKind == 0)
+			{
+				return FText::FromString(TEXT("NO RADIO / GAMEPAD DETECTED. Plug in the Taranis (USB joystick mode) and move a stick."));
+			}
+			const FFpvRadioView& V = In->GetRadioView();
+			return FText::FromString(FString::Printf(TEXT("%s: %s   (%d axes / %d buttons seen)"), FpvKindName(V.DeviceKind), *V.DeviceName,
+				static_cast<int32>(FMath::CountBits(V.AxisSeenMask)), static_cast<int32>(FMath::CountBits(V.ButtonsSeenMask))));
+		})
+		.Font(FpvMenuStyle::Font(12, true))
+		.ColorAndOpacity(FpvMenuStyle::Text)
+		.AutoWrapText(true);
+
+	TSharedRef<SVerticalBox> Channels = SNew(SVerticalBox);
+	for (int32 i = 0; i < 16; ++i)
+	{
+		// Which AUX mode (if any) listens to this channel.
+		auto ModeOn = [this, i]() -> int32
+		{
+			for (int32 T = 0; T < 4; ++T)
+			{
+				const FpvAuxSwitch& Sw = AuxRef(T);
+				if (Sw.kind == 1 && Sw.index == static_cast<uint32>(i + 1))
+				{
+					return T;
+				}
+			}
+			return -1;
+		};
+		Channels->AddSlot().AutoHeight().Padding(FMargin(0.0f, 1.5f))
+		[
+			SNew(SHorizontalBox)
+			+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
+			[
+				SNew(SBox).WidthOverride(40.0f)
+				[
+					SNew(STextBlock)
+					.Text(FText::FromString(FString::Printf(TEXT("CH%d"), i + 1)))
+					.Font(FpvMenuStyle::Font(11, true))
+					.ColorAndOpacity_Lambda([this, i]()
+					{
+						const UFpvInputManager* In = GetInput();
+						const bool bSeen = In && (In->GetRadioView().AxisSeenMask & (1u << i));
+						return FSlateColor(bSeen ? FpvMenuStyle::Text : FpvMenuStyle::Dim);
+					})
+				]
+			]
+			+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
+			[
+				SNew(SFpvChannelBar)
+				.Size(FVector2D(280.0f, 15.0f))
+				.Value01([this, i]()
+				{
+					const UFpvInputManager* In = GetInput();
+					return In ? (In->GetRadioView().AxisUs[i] - 1000.0f) / 1000.0f : 0.5f;
+				})
+				.Seen([this, i]()
+				{
+					const UFpvInputManager* In = GetInput();
+					return In && (In->GetRadioView().AxisSeenMask & (1u << i));
+				})
+				.Range01([this, ModeOn]()
+				{
+					const int32 T = ModeOn();
+					if (T < 0)
+					{
+						return FVector2D::ZeroVector;
+					}
+					const FpvAuxSwitch& Sw = AuxRef(T);
+					return FVector2D(FMath::Clamp((Sw.min_us - 1000.0f) / 1000.0f, 0.0f, 1.0f), FMath::Clamp((Sw.max_us - 1000.0f) / 1000.0f, 0.0f, 1.0f));
+				})
+				.InRange([this, ModeOn, i]()
+				{
+					const int32 T = ModeOn();
+					const UFpvInputManager* In = GetInput();
+					if (T < 0 || !In)
+					{
+						return false;
+					}
+					const float Us = In->GetRadioView().AxisUs[i];
+					return Us >= AuxRef(T).min_us && Us <= AuxRef(T).max_us;
+				})
+			]
+			+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(FMargin(8.0f, 0.0f, 0.0f, 0.0f))
+			[
+				SNew(SBox).WidthOverride(150.0f)
+				[
+					SNew(STextBlock)
+					.Text_Lambda([this, i, ModeOn]()
+					{
+						const UFpvInputManager* In = GetInput();
+						const float Us = In ? In->GetRadioView().AxisUs[i] : 1500.0f;
+						const int32 T = ModeOn();
+						return FText::FromString(FString::Printf(TEXT("%4.0f us%s%s"), Us, T >= 0 ? TEXT("  ") : TEXT(""), T >= 0 ? FpvAuxNames[T] : TEXT("")));
+					})
+					.Font(FpvMenuStyle::Font(11))
+					.ColorAndOpacity(FpvMenuStyle::Text)
+				]
+			]
+		];
+	}
+
+	TSharedRef<SUniformGridPanel> Buttons = SNew(SUniformGridPanel).SlotPadding(FMargin(2.0f));
+	for (int32 i = 0; i < 32; ++i)
+	{
+		Buttons->AddSlot(i % 8, i / 8)
+		[
+			SNew(SBox).HeightOverride(22.0f)
+			[
+				SNew(SBorder)
+				.BorderImage(FpvMenuStyle::White())
+				.BorderBackgroundColor_Lambda([this, i]()
+				{
+					const UFpvInputManager* In = GetInput();
+					const FFpvRadioView* V = In ? &In->GetRadioView() : nullptr;
+					if (V && (V->ButtonsMask & (1u << i)))
+					{
+						return FSlateColor(FLinearColor(0.15f, 0.65f, 0.25f, 1.0f));
+					}
+					return FSlateColor(V && (V->ButtonsSeenMask & (1u << i)) ? FpvMenuStyle::Field : FLinearColor(0.045f, 0.05f, 0.06f, 1.0f));
+				})
+				.HAlign(HAlign_Center)
+				.VAlign(VAlign_Center)
+				[
+					SNew(STextBlock)
+					.Text(FText::FromString(FString::Printf(TEXT("B%d"), i + 1)))
+					.Font(FpvMenuStyle::Font(10, true))
+					.ColorAndOpacity(FpvMenuStyle::Text)
+				]
+			]
+		];
+	}
+
+	TSharedRef<SWidget> Left =
+		SNew(SVerticalBox)
+		+ SVerticalBox::Slot().AutoHeight()
+		[
+			FpvSection(TEXT("DEVICE"),
+				SNew(SVerticalBox)
+				+ SVerticalBox::Slot().AutoHeight() [ Device ]
+				+ SVerticalBox::Slot().AutoHeight().Padding(FMargin(0.0f, 6.0f, 0.0f, 0.0f))
+				[
+					SNew(SBox).WidthOverride(520.0f)
+					[
+						SNew(STextBlock)
+						.Text(FText::FromString(TEXT("Channels show 1000-2000 us (stick travel -100%..+100%). A channel or button appears once it has moved "
+							"since the game started: wiggle it or flip the switch.")))
+						.Font(FpvMenuStyle::Font(10))
+						.ColorAndOpacity(FpvMenuStyle::Dim)
+						.AutoWrapText(true)
+					]
+				])
+		]
+		+ SVerticalBox::Slot().AutoHeight().Padding(FMargin(0.0f, 10.0f, 0.0f, 0.0f))
+		[
+			FpvSection(TEXT("CHANNELS (axes)"), Channels)
+		]
+		+ SVerticalBox::Slot().AutoHeight().Padding(FMargin(0.0f, 10.0f, 0.0f, 0.0f))
+		[
+			FpvSection(TEXT("BUTTONS"), Buttons)
+		];
+
+	// ---- Right: AUX modes ----
+	TSharedRef<SGridPanel> Aux = SNew(SGridPanel);
+	const TArray<FString> SourceOptions = { TEXT("OFF"), TEXT("CHANNEL"), TEXT("BUTTON") };
+	Aux->AddSlot(1, 0).HAlign(HAlign_Center).Padding(FMargin(2.0f, 0.0f, 2.0f, 4.0f)) [ FpvLabel(TEXT("SOURCE"), 10, FpvMenuStyle::Dim, true) ];
+	Aux->AddSlot(2, 0).HAlign(HAlign_Center).Padding(FMargin(2.0f, 0.0f, 2.0f, 4.0f)) [ FpvLabel(TEXT("No."), 10, FpvMenuStyle::Dim, true) ];
+	Aux->AddSlot(3, 0).HAlign(HAlign_Center).Padding(FMargin(2.0f, 0.0f, 2.0f, 4.0f)) [ FpvLabel(TEXT("FROM us"), 10, FpvMenuStyle::Dim, true) ];
+	Aux->AddSlot(4, 0).HAlign(HAlign_Center).Padding(FMargin(2.0f, 0.0f, 2.0f, 4.0f)) [ FpvLabel(TEXT("TO us"), 10, FpvMenuStyle::Dim, true) ];
+	for (int32 T = 0; T < 4; ++T)
+	{
+		const int32 Row = 1 + T * 2;
+		Aux->AddSlot(0, Row).VAlign(VAlign_Center).Padding(FMargin(0.0f, 4.0f, 10.0f, 0.0f))
+		[
+			FpvLabel(FpvAuxNames[T], 13, FpvMenuStyle::Accent, true)
+		];
+		TSharedRef<SFpvValueField> SourceField = FpvField(104.0f, FpvOptSpec(SourceOptions),
+			[this, T]() { return static_cast<float>(AuxRef(T).kind); },
+			[this, T](float V)
+			{
+				FpvAuxSwitch& Sw = AuxRef(T);
+				Sw.kind = static_cast<uint32>(FMath::Clamp(FMath::RoundToInt(V), 0, 2));
+				if (Sw.kind != 0 && Sw.index == 0)
+				{
+					Sw.index = 1;
+				}
+				Sw.index = FMath::Min<uint32>(Sw.index, Sw.kind == 2 ? 32u : 16u);
+				RadioChanged();
+			});
+		if (T == 0)
+		{
+			TabFirstFocus[TabRadio] = SourceField;
+		}
+		Aux->AddSlot(1, Row).Padding(FMargin(2.0f, 4.0f, 2.0f, 0.0f)) [ SourceField ];
+		Aux->AddSlot(2, Row).Padding(FMargin(2.0f, 4.0f, 2.0f, 0.0f))
+		[
+			FpvField(64.0f,
+				[this, T]() { return FpvNumSpec(1.0f, AuxRef(T).kind == 2 ? 32.0f : 16.0f, 1.0f, 0)(); },
+				[this, T]() { return static_cast<float>(AuxRef(T).index); },
+				[this, T](float V) { AuxRef(T).index = static_cast<uint32>(FMath::Max(1, FMath::RoundToInt(V))); RadioChanged(); })
+		];
+		Aux->AddSlot(3, Row).Padding(FMargin(2.0f, 4.0f, 2.0f, 0.0f))
+		[
+			FpvField(84.0f, FpvNumSpec(900.0f, 2100.0f, 25.0f, 0),
+				[this, T]() { return AuxRef(T).min_us; },
+				[this, T](float V) { AuxRef(T).min_us = V; RadioChanged(); })
+		];
+		Aux->AddSlot(4, Row).Padding(FMargin(2.0f, 4.0f, 2.0f, 0.0f))
+		[
+			FpvField(84.0f, FpvNumSpec(900.0f, 2100.0f, 25.0f, 0),
+				[this, T]() { return AuxRef(T).max_us; },
+				[this, T](float V) { AuxRef(T).max_us = V; RadioChanged(); })
+		];
+		Aux->AddSlot(5, Row).Padding(FMargin(6.0f, 4.0f, 0.0f, 0.0f))
+		[
+			SNew(SFpvButton)
+			.Text(FText::FromString(TEXT("DETECT")))
+			.MinWidth(86.0f)
+			.OnClicked([this, T]() { BeginDetect(T); })
+		];
+		Aux->AddSlot(1, Row + 1).ColumnSpan(5).Padding(FMargin(2.0f, 2.0f, 0.0f, 4.0f))
+		[
+			SNew(STextBlock)
+			.Text_Lambda([this, T]()
+			{
+				const UFpvInputManager* In = GetInput();
+				const FpvAuxSwitch& Sw = AuxRef(T);
+				float Us = 0.0f;
+				if (!In || !FpvAuxValue(Sw, In->GetRadioView(), Us))
+				{
+					return FText::FromString(TEXT("off"));
+				}
+				const bool bIn = Us >= Sw.min_us && Us <= Sw.max_us;
+				return FText::FromString(FString::Printf(TEXT("%s = %.0f us   %s"), *FpvAuxLabel(Sw), Us, bIn ? TEXT("IN RANGE (active)") : TEXT("out of range")));
+			})
+			.Font(FpvMenuStyle::Font(11))
+			.ColorAndOpacity_Lambda([this, T]()
+			{
+				const UFpvInputManager* In = GetInput();
+				const FpvAuxSwitch& Sw = AuxRef(T);
+				float Us = 0.0f;
+				const bool bIn = In && FpvAuxValue(Sw, In->GetRadioView(), Us) && Us >= Sw.min_us && Us <= Sw.max_us;
+				return FSlateColor(bIn ? FLinearColor(0.35f, 0.95f, 0.45f, 1.0f) : FpvMenuStyle::Dim);
+			})
+		];
+	}
+
+	const int32 GuardRow = 9;
+	Aux->AddSlot(0, GuardRow).ColumnSpan(2).VAlign(VAlign_Center).Padding(FMargin(0.0f, 8.0f, 10.0f, 0.0f))
+	[
+		FpvLabel(TEXT("Arm only below throttle"), 12, FpvMenuStyle::Text, true)
+	];
+	Aux->AddSlot(2, GuardRow).ColumnSpan(2).Padding(FMargin(2.0f, 8.0f, 2.0f, 0.0f))
+	[
+		FpvField(120.0f, FpvNumSpec(1000.0f, 1500.0f, 10.0f, 0),
+			[this]() { return RadioCfg.arm_throttle_max_us; },
+			[this](float V) { RadioCfg.arm_throttle_max_us = V; RadioChanged(); })
+	];
+	Aux->AddSlot(4, GuardRow).Padding(FMargin(8.0f, 8.0f, 0.0f, 0.0f)).VAlign(VAlign_Center)
+	[
+		FpvLabel(TEXT("us"), 11)
+	];
+
+	TSharedRef<SWidget> Right =
+		SNew(SVerticalBox)
+		+ SVerticalBox::Slot().AutoHeight()
+		[
+			FpvSection(TEXT("AUX MODES (Betaflight-style ranges)"), Aux)
+		]
+		+ SVerticalBox::Slot().AutoHeight().Padding(FMargin(0.0f, 10.0f, 0.0f, 0.0f))
+		[
+			FpvSection(TEXT("DETECT / HELP"),
+				SNew(SVerticalBox)
+				+ SVerticalBox::Slot().AutoHeight()
+				[
+					SNew(STextBlock)
+					.Text_Lambda([this]()
+					{
+						return FText::FromString(DetectText.IsEmpty()
+							? FString(TEXT("DETECT: press it, then flip the switch OFF, then to the position you want (hold it for a moment), or press a button."))
+							: DetectText);
+					})
+					.Font(FpvMenuStyle::Font(12, true))
+					.ColorAndOpacity_Lambda([this]() { return FSlateColor(DetectTarget >= 0 ? FpvMenuStyle::Accent : FpvMenuStyle::Text); })
+					.AutoWrapText(true)
+				]
+				+ SVerticalBox::Slot().AutoHeight().Padding(FMargin(0.0f, 8.0f, 0.0f, 0.0f))
+				[
+					SNew(STextBlock)
+					.Text(FText::FromString(TEXT(
+						"A mode is active while its channel is inside FROM..TO (switch travel -100%..+100% = 1000..2000 us). "
+						"CHANNEL numbers axes (CH5 = fifth axis), BUTTON numbers USB buttons: EdgeTX can send a switch either way.\n\n"
+						"ARM is level based like Betaflight: armed while the range is active, disarmed when it ends. It is refused while the "
+						"throttle is above the limit (HUD: ARM BLOCKED: THROTTLE), and a switch that is already up at start, or still up after a "
+						"crash / reset, must be flipped off first. RESET fires once each time its range is entered. Enter / R and Xbox A / B keep working.\n\n"
+						"Changes apply live and are saved to Saved/Config/SentientFPV/radio.toml.")))
+					.Font(FpvMenuStyle::Font(10))
+					.ColorAndOpacity(FpvMenuStyle::Dim)
+					.AutoWrapText(true)
+				])
+		];
+
+	return SNew(SHorizontalBox)
+		+ SHorizontalBox::Slot().AutoWidth().Padding(FMargin(0.0f, 0.0f, 12.0f, 0.0f)) [ Left ]
+		+ SHorizontalBox::Slot().FillWidth(1.0f) [ Right ];
+}
+
+TSharedRef<SWidget> SFpvConfigMenu::BuildDisplayTab()
+{
+	auto Display = [this]() -> class UFpvDisplaySubsystem*
+	{
+		AFpvDronePawn* P = Pawn.Get();
+		UWorld* World = P ? P->GetWorld() : nullptr;
+		return World ? World->GetSubsystem<UFpvDisplaySubsystem>() : nullptr;
+	};
+
+	TSharedRef<SFpvValueField> QualityField = FpvField(200.0f, FpvOptSpec({ TEXT("LOW (50%)"), TEXT("MEDIUM (67%)"), TEXT("HIGH (75%)"), TEXT("EPIC (100%)") }),
+		[Display]() { const UFpvDisplaySubsystem* D = Display(); return D ? static_cast<float>(D->GetQualityLevel()) : 2.0f; },
+		[Display](float V) { if (UFpvDisplaySubsystem* D = Display()) { D->SetQualityLevel(FMath::RoundToInt(V)); } });
+	TabFirstFocus[TabDisplay] = QualityField;
+
+	TSharedRef<SFpvButton> StatsButton = SNew(SFpvButton)
+		.Text(FText::FromString(TEXT("CYCLE FPS / STATS OVERLAY")))
+		.MinWidth(260.0f)
+		.OnClicked([Display]() { if (UFpvDisplaySubsystem* D = Display()) { D->CycleStats(); } });
+
+	return SNew(SVerticalBox)
+		+ SVerticalBox::Slot().AutoHeight()
+		[
+			FpvSection(TEXT("DISPLAY"),
+				SNew(SVerticalBox)
+				+ SVerticalBox::Slot().AutoHeight().Padding(FMargin(0.0f, 4.0f))
+				[
+					SNew(SHorizontalBox)
+					+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(FMargin(0.0f, 0.0f, 16.0f, 0.0f))
+					[
+						SNew(SBox).WidthOverride(180.0f) [ FpvLabel(TEXT("Graphics quality (F6)"), 13, FpvMenuStyle::Text, true) ]
+					]
+					+ SHorizontalBox::Slot().AutoWidth() [ QualityField ]
+					+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(FMargin(16.0f, 0.0f, 0.0f, 0.0f))
+					[
+						FpvLabel(TEXT("Scalability preset and render resolution (temporal upsampling to the window). Saved."), 11)
+					]
+				]
+				+ SVerticalBox::Slot().AutoHeight().Padding(FMargin(0.0f, 10.0f, 0.0f, 4.0f))
+				[
+					SNew(SHorizontalBox)
+					+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(FMargin(0.0f, 0.0f, 16.0f, 0.0f))
+					[
+						SNew(SBox).WidthOverride(180.0f) [ FpvLabel(TEXT("Stats overlay (F7)"), 13, FpvMenuStyle::Text, true) ]
+					]
+					+ SHorizontalBox::Slot().AutoWidth() [ StatsButton ]
+				]
+				+ SVerticalBox::Slot().AutoHeight().Padding(FMargin(0.0f, 14.0f, 0.0f, 0.0f))
+				[
+					SNew(STextBlock)
+					.Text_Lambda([Display]()
+					{
+						const UFpvDisplaySubsystem* D = Display();
+						return FText::FromString(D ? D->GetStatusLine() : FString(TEXT("-")));
+					})
+					.Font(FpvMenuStyle::Font(14, true))
+					.ColorAndOpacity(FpvMenuStyle::Text)
+				]
+				+ SVerticalBox::Slot().AutoHeight().Padding(FMargin(0.0f, 10.0f, 0.0f, 0.0f))
+				[
+					SNew(STextBlock)
+					.Text(FText::FromString(TEXT("The menu runs at your display's DPI scale: it is sized for 1080p and shrinks to fit smaller windows, so "
+						"nothing is clipped at 1080p or 1440p. If a map drops below 60 fps, lower the quality here (or press F6 in flight).")))
+					.Font(FpvMenuStyle::Font(11))
+					.ColorAndOpacity(FpvMenuStyle::Dim)
+					.AutoWrapText(true)
+				])
+		];
 }

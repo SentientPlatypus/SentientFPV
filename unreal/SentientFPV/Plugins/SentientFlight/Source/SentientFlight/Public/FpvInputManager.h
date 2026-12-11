@@ -2,7 +2,42 @@
 
 #include "CoreMinimal.h"
 #include "Components/ActorComponent.h"
+extern "C" {
+#include "fpv_ffi.h"
+}
 #include "FpvInputManager.generated.h"
+
+/** Latest view of the active device for the HUD, the RADIO tab and the input test. Plain data (no UObject). */
+struct FFpvRadioView
+{
+	bool bValid = false;
+	/** 0 none, 1 radio / joystick, 2 gamepad. */
+	int32 DeviceKind = 0;
+	FString DeviceName;
+	int32 AxisCount = 0;
+	uint32 AxisSeenMask = 0;
+	float AxisUs[16];
+	int32 ButtonCount = 0;
+	uint32 ButtonsMask = 0;
+	uint32 ButtonsSeenMask = 0;
+	float ThrottleUs = 1000.0f;
+	bool bArmSwitchOn = false;
+	/** 0 none, 1 throttle too high, 2 arm switch must be cycled low first. */
+	int32 ArmBlock = 0;
+	bool bResetActive = false;
+	bool bMapNextActive = false;
+	bool bMapPrevActive = false;
+	/** Mapped throttle 0..1, roll, pitch, yaw (-1..1), before the Betaflight rates curve. */
+	float Sticks[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+
+	FFpvRadioView()
+	{
+		for (float& Us : AxisUs)
+		{
+			Us = 1500.0f;
+		}
+	}
+};
 
 USTRUCT(BlueprintType)
 struct FAxisCalibration
@@ -109,6 +144,41 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "FPV Input")
 	int32 ConsumeMapCycleRequest();
 
+	// ---- Radio AUX modes (Betaflight-style arm / reset switches) -------------------------------
+
+	/** +1 = the radio arm switch asks to arm, -1 = it asks to disarm, 0 = nothing. Clears the request. */
+	int32 ConsumeRadioArmCommand();
+
+	/** Tell the arm-switch logic what the game's armed state really is (after applying commands). */
+	void NotifyArmed(bool bArmed);
+
+	/** "ARM BLOCKED: THROTTLE" etc. while the radio arm switch is on but arming is refused, else empty. */
+	FString GetArmBlockText() const;
+
+	/** "CH5", "BTN3" or "OFF": where the arm mode reads from. */
+	FString GetArmSwitchLabel() const;
+
+	/** Menus: observe the radio without arming, resetting or switching maps. */
+	void SetUiMode(bool bUi);
+	/** Menus call this every frame (the component does not tick while the game is paused). */
+	void PollForUi();
+	const FFpvRadioView& GetRadioView() const { return RadioView; }
+
+	bool GetRadioConfig(FpvRadioConfig& Out) const;
+	void SetRadioConfig(const FpvRadioConfig& Config);
+	/** Saved/Config/SentientFPV/radio.toml */
+	bool SaveRadioConfig() const;
+	/** Back to the shipped Config/radio.toml defaults (arm CH5, reset CH6). */
+	void ResetRadioConfig();
+	bool GetStickMap(FpvStickMap& Out) const;
+	/** Map raw gamepad sticks (up-positive) through gamepad.toml: Out = throttle 0..1, roll, pitch, yaw. */
+	bool MapGamepadSticks(float LeftX, float LeftY, float RightX, float RightY, float LeftTrigger, float RightTrigger, float Out[4]) const;
+	bool GetGamepadConfig(FpvGamepadConfig& Out) const;
+	void SetGamepadConfig(const FpvGamepadConfig& Config);
+	/** Saved/Config/SentientFPV/gamepad.toml */
+	bool SaveGamepadConfig() const;
+	void ResetGamepadConfig();
+
 protected:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "FPV Input")
 	FRadioProfile CurrentProfile;
@@ -123,6 +193,10 @@ private:
 	/** Read the pad through Unreal (XInput). Returns true if a stick/trigger moved or a pad button is down. */
 	bool ReadAndApplyUeGamepad(class APlayerController* PC, bool bApplySticks);
 	void UpdateKeyboardFallback();
+	void RefreshRadioView();
+	void AbsorbRadioEvents(uint32 Events);
+	void LoadRadioConfig();
+	void LoadGamepadConfig();
 	float ReadRawAxis(int32 AxisIndex) const;
 	bool ReadRawButton(int32 ButtonIndex) const;
 
@@ -145,6 +219,10 @@ private:
 	/** Latched once Unreal sees gamepad activity, so a centered stick stays on GAMEPAD. */
 	bool bUeGamepadLatched = false;
 	bool bLoggedUeGamepad = false;
+
+	FFpvRadioView RadioView;
+	int32 RadioArmCommand = 0;
+	bool bUiMode = false;
 
 	float KeyboardThrottle = 0.0f;
 	const float KeyboardThrottleRate = 1.0f;

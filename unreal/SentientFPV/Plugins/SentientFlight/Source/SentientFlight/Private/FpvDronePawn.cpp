@@ -13,6 +13,11 @@
 #include "Engine/GameViewportClient.h"
 #include "Framework/Application/SlateApplication.h"
 #include "FpvConfigMenu.h"
+#include "FpvMenuScreens.h"
+#include "FpvSessionSubsystem.h"
+#include "Engine/GameInstance.h"
+#include "Misc/CommandLine.h"
+#include "Misc/Parse.h"
 
 AFpvDronePawn::AFpvDronePawn()
 {
@@ -109,6 +114,21 @@ void AFpvDronePawn::BeginPlay()
 		PC->SetInputMode(InputMode);
 		PC->SetShowMouseCursor(false);
 	}
+
+	// Boot into the main menu: the first pawn of a session opens it over this map. Opening is deferred
+	// to the first tick so the viewport and player controller are fully set up.
+	UFpvSessionSubsystem* Session = GetGameInstance() ? GetGameInstance()->GetSubsystem<UFpvSessionSubsystem>() : nullptr;
+	if (FParse::Param(FCommandLine::Get(), TEXT("FpvNoMenu")))
+	{
+		if (Session)
+		{
+			Session->bFlightStarted = true;
+		}
+	}
+	else if (Session && !Session->bFlightStarted)
+	{
+		bOpenMainMenuPending = true;
+	}
 }
 
 void AFpvDronePawn::EndPlay(const EEndPlayReason::Type EndPlayReason)
@@ -126,6 +146,10 @@ void AFpvDronePawn::EndPlay(const EEndPlayReason::Type EndPlayReason)
 			}
 		}
 		SaveProfile();
+		if (InputManager)
+		{
+			InputManager->SetUiMode(false);
+		}
 	}
 
 	if (QuadHandle)
@@ -140,6 +164,12 @@ void AFpvDronePawn::EndPlay(const EEndPlayReason::Type EndPlayReason)
 void AFpvDronePawn::Tick(float DeltaTime)
 {
 	Super::Tick(DeltaTime);
+
+	if (bOpenMainMenuPending)
+	{
+		bOpenMainMenuPending = false;
+		OpenMenu(EFpvMenuScreen::Main);
+	}
 
 	PollMenuInput();
 	if (ConfigMenu.IsValid())
@@ -159,6 +189,8 @@ void AFpvDronePawn::Tick(float DeltaTime)
 		if (InputManager)
 		{
 			InputManager->ConsumeArmRequest(); // arming is ignored while crashed; don't let it fire later
+			InputManager->ConsumeRadioArmCommand();
+			InputManager->NotifyArmed(false); // the arm switch must be cycled after a crash
 			bPadReset = InputManager->ConsumeResetRequest();
 		}
 		if (bPadReset)
@@ -187,13 +219,16 @@ void AFpvDronePawn::PollInput()
 	if (InputManager)
 	{
 		InputManager->GetStickInputs(ThrottleInput, RollInput, PitchInput, YawInput);
-		if (InputManager->IsArmButtonPressed())
-		{
-			ToggleArm();
-		}
+		// Gamepad A / Start toggles arm (the radio uses its arm switch instead).
 		if (InputManager->ConsumeArmRequest())
 		{
-			ToggleArm();
+			SetArmed(!IsArmed(), InputManager->GetActiveDeviceName());
+		}
+		// Radio arm switch (Betaflight-style AUX range, with the throttle-low guard): level based.
+		const int32 RadioArm = InputManager->ConsumeRadioArmCommand();
+		if (RadioArm != 0)
+		{
+			SetArmed(RadioArm > 0, FString::Printf(TEXT("RADIO %s"), *InputManager->GetArmSwitchLabel()));
 		}
 		if (InputManager->ConsumeResetRequest())
 		{
@@ -205,12 +240,18 @@ void AFpvDronePawn::PollInput()
 	{
 		if (PC->WasInputKeyJustPressed(EKeys::Enter))
 		{
-			ToggleArm();
+			SetArmed(!IsArmed(), TEXT("KEYBOARD"));
 		}
 		if (PC->WasInputKeyJustPressed(EKeys::R))
 		{
 			ResetDrone();
 		}
+	}
+
+	// Commands applied: tell the arm-switch logic where the quad really stands.
+	if (InputManager)
+	{
+		InputManager->NotifyArmed(IsArmed());
 	}
 }
 
@@ -315,7 +356,7 @@ FString AFpvDronePawn::GetMapLabel() const
 	const FString Name = Index != INDEX_NONE
 		? FPackageName::GetShortName(MapCycle[Index])
 		: UGameplayStatics::GetCurrentLevelName(this, true);
-	return FString::Printf(TEXT("MAP %d/%d %s   [1-%d%s / M next / N prev]   P / Esc: setup"),
+	return FString::Printf(TEXT("MAP %d/%d %s   [1-%d%s / M next / N prev]   P / Esc: pause menu"),
 		Index + 1, MapCycle.Num(), *Name, FMath::Min(MapCycle.Num(), 9), MapCycle.Num() > 9 ? TEXT(",0") : TEXT(""));
 }
 
@@ -551,21 +592,47 @@ void AFpvDronePawn::ResetDrone()
 
 void AFpvDronePawn::ToggleArm()
 {
+	SetArmed(DroneState == EFpvDroneState::Disarmed, TEXT("BLUEPRINT"));
+}
+
+void AFpvDronePawn::SetArmed(bool bArm, const FString& Source)
+{
 	if (DroneState == EFpvDroneState::Crashed)
 	{
 		return;
 	}
 
-	if (DroneState == EFpvDroneState::Disarmed)
+	if (bArm && DroneState == EFpvDroneState::Disarmed)
 	{
 		DroneState = EFpvDroneState::Armed;
-		UE_LOG(LogTemp, Log, TEXT("Drone ARMED"));
+		ArmSource = Source;
+		UE_LOG(LogTemp, Log, TEXT("Drone ARMED (%s)"), *Source);
 	}
-	else
+	else if (!bArm && DroneState == EFpvDroneState::Armed)
 	{
 		DroneState = EFpvDroneState::Disarmed;
-		UE_LOG(LogTemp, Log, TEXT("Drone DISARMED"));
+		UE_LOG(LogTemp, Log, TEXT("Drone DISARMED (%s)"), *Source);
 	}
+}
+
+FString AFpvDronePawn::GetArmBlockText() const
+{
+	if (DroneState != EFpvDroneState::Disarmed || !InputManager)
+	{
+		return FString();
+	}
+	return InputManager->GetArmBlockText();
+}
+
+bool AFpvDronePawn::IsMapBuilt(int32 Index) const
+{
+	return MapCycle.IsValidIndex(Index) && FPackageName::DoesPackageExist(MapCycle[Index]);
+}
+
+bool AFpvDronePawn::IsFlightSessionStarted() const
+{
+	const UFpvSessionSubsystem* Session = GetGameInstance() ? GetGameInstance()->GetSubsystem<UFpvSessionSubsystem>() : nullptr;
+	return Session && Session->bFlightStarted;
 }
 
 void AFpvDronePawn::GetMotorOutputs(float& Motor1, float& Motor2, float& Motor3, float& Motor4) const
@@ -690,8 +757,18 @@ void AFpvDronePawn::PollMenuInput()
 
 void AFpvDronePawn::OpenConfigMenu()
 {
+	OpenMenu(EFpvMenuScreen::Pause);
+}
+
+void AFpvDronePawn::OpenMenu(EFpvMenuScreen Screen)
+{
+	if (bMapTravelPending)
+	{
+		return;
+	}
 	if (ConfigMenu.IsValid())
 	{
+		StaticCastSharedPtr<SFpvMenuRoot>(ConfigMenu)->GoTo(Screen, false);
 		return;
 	}
 	UWorld* World = GetWorld();
@@ -702,7 +779,7 @@ void AFpvDronePawn::OpenConfigMenu()
 		return;
 	}
 
-	TSharedRef<SFpvConfigMenu> Menu = SNew(SFpvConfigMenu).Pawn(TWeakObjectPtr<AFpvDronePawn>(this));
+	TSharedRef<SFpvMenuRoot> Menu = SNew(SFpvMenuRoot).Pawn(TWeakObjectPtr<AFpvDronePawn>(this)).Screen(Screen);
 	ConfigMenu = Menu;
 	Viewport->AddViewportWidgetContent(Menu, 50);
 
@@ -712,10 +789,52 @@ void AFpvDronePawn::OpenConfigMenu()
 	PC->SetInputMode(InputMode);
 	PC->SetShowMouseCursor(true);
 
+	if (InputManager)
+	{
+		InputManager->SetUiMode(true);
+	}
+
 	// Pausing stops this actor's tick, so neither the sim nor its render-interpolation accumulator
 	// advances while the menu is open; the first frame after resume steps a normal frame delta.
 	UGameplayStatics::SetGamePaused(this, true);
-	UE_LOG(LogTemp, Log, TEXT("FPV: setup menu opened"));
+	UE_LOG(LogTemp, Log, TEXT("FPV: menu opened"));
+}
+
+void AFpvDronePawn::ReturnToMainMenu()
+{
+	if (UFpvSessionSubsystem* Session = GetGameInstance() ? GetGameInstance()->GetSubsystem<UFpvSessionSubsystem>() : nullptr)
+	{
+		Session->bFlightStarted = false;
+	}
+	OpenMenu(EFpvMenuScreen::Main);
+}
+
+void AFpvDronePawn::StartFlightOnMap(int32 Index)
+{
+	if (bMapTravelPending)
+	{
+		return;
+	}
+	if (UFpvSessionSubsystem* Session = GetGameInstance() ? GetGameInstance()->GetSubsystem<UFpvSessionSubsystem>() : nullptr)
+	{
+		Session->bFlightStarted = true;
+	}
+	if (Index == GetCurrentMapIndex() || !MapCycle.IsValidIndex(Index))
+	{
+		ResetDrone();
+		CloseConfigMenu();
+		return;
+	}
+	// Keep the menu up while the level loads; EndPlay of this pawn removes it.
+	OpenMapByIndex(Index);
+}
+
+void AFpvDronePawn::TickMenuBackdrop(float DeltaSeconds)
+{
+	if (!bMapTravelPending)
+	{
+		AddActorWorldRotation(FRotator(0.0f, 4.0f * DeltaSeconds, 0.0f));
+	}
 }
 
 void AFpvDronePawn::CloseConfigMenu()
@@ -748,7 +867,8 @@ void AFpvDronePawn::CloseConfigMenu()
 	// Buttons pressed in the menu (B / Start / A) must not arm, reset or switch maps on resume.
 	if (InputManager)
 	{
+		InputManager->SetUiMode(false);
 		InputManager->FlushPendingEvents();
 	}
-	UE_LOG(LogTemp, Log, TEXT("FPV: setup menu closed"));
+	UE_LOG(LogTemp, Log, TEXT("FPV: menu closed"));
 }

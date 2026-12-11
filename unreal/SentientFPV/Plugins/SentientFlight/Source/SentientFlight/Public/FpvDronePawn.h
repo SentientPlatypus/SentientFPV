@@ -17,6 +17,16 @@ enum class EFpvDroneState : uint8
 	Crashed UMETA(DisplayName = "Crashed")
 };
 
+/** Screens of the front-end / pause menu (see FpvMenuScreens.h). */
+enum class EFpvMenuScreen : uint8
+{
+	Main,
+	MapPicker,
+	Settings,
+	InputTest,
+	Pause
+};
+
 UCLASS()
 class SENTIENTFLIGHT_API AFpvDronePawn : public APawn
 {
@@ -38,6 +48,17 @@ public:
 
 	UFUNCTION(BlueprintCallable, Category = "FPV Drone")
 	void ToggleArm();
+
+	/** Arm / disarm from a named source (shown on the HUD: "RADIO CH5", "KEYBOARD", "GAMEPAD"). Ignored while crashed. */
+	void SetArmed(bool bArm, const FString& Source);
+
+	/** What armed the quad, e.g. "RADIO CH5". */
+	const FString& GetArmSource() const { return ArmSource; }
+
+	/** "ARM BLOCKED: THROTTLE" while the radio arm switch is on but arming is refused, else empty. */
+	FString GetArmBlockText() const;
+
+	class UFpvInputManager* GetInputManager() const { return InputManager; }
 
 	UFUNCTION(BlueprintCallable, Category = "FPV Drone")
 	bool IsArmed() const { return DroneState == EFpvDroneState::Armed; }
@@ -66,6 +87,14 @@ public:
 	/** HUD line: current map and the switch keys. */
 	FString GetMapLabel() const;
 
+	const TArray<FString>& GetMapCycle() const { return MapCycle; }
+
+	/** Index into MapCycle of the loaded level, or INDEX_NONE. */
+	int32 GetCurrentMapIndex() const;
+
+	/** True if MapCycle[Index] has been built (the package exists). */
+	bool IsMapBuilt(int32 Index) const;
+
 	/** Open MapCycle[Index] (0-based). Ignored if it is the current map or does not exist. */
 	UFUNCTION(BlueprintCallable, Category = "FPV Maps")
 	void OpenMapByIndex(int32 Index);
@@ -84,10 +113,29 @@ public:
 	FString GetProfilePath() const;
 	bool SaveProfile() const;
 
-	/** Setup menu (Esc / P / gamepad D-pad Up). Pauses the game while open. */
+	/**
+	 * Pause menu (Esc / P / gamepad D-pad Up): Resume, Settings, Input Test, Change Map, Main Menu.
+	 * Pauses the game while open.
+	 */
 	void OpenConfigMenu();
+	/** Close whatever menu is open, save the profile and resume flight. */
 	void CloseConfigMenu();
 	bool IsConfigMenuOpen() const { return ConfigMenu.IsValid(); }
+
+	/** Open the menu on a given screen (or switch to it if a menu is open). */
+	void OpenMenu(EFpvMenuScreen Screen);
+
+	/** Main menu over the current map; the next map picked starts flight. */
+	void ReturnToMainMenu();
+
+	/** Fly MapCycle[Index]: loads it (or resets on it if it is the current map) and leaves the menu. */
+	void StartFlightOnMap(int32 Index);
+
+	/** Slow camera orbit behind the main menu (the game is paused, the pawn does not tick). */
+	void TickMenuBackdrop(float DeltaSeconds);
+
+	/** True once a map was chosen from the main menu in this session. */
+	bool IsFlightSessionStarted() const;
 
 protected:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components")
@@ -148,7 +196,6 @@ private:
 	void PollMenuInput();
 	void PollInput();
 	void PollMapInput();
-	int32 GetCurrentMapIndex() const;
 	void StepPhysicsSimulation(float DeltaTime);
 	void ApplySimulationToActor(const FpvState& State);
 	void UpdateCameraOrientation();
@@ -191,6 +238,8 @@ private:
 	/** Absolute floor clamp: GroundZ, or lower if the level has an actor tagged FpvHardFloor. */
 	float HardFloorZ = 0.0f;
 	bool bMapTravelPending = false;
+	bool bOpenMainMenuPending = false;
+	FString ArmSource;
 	float MotorOutputs[4] = {0.0f, 0.0f, 0.0f, 0.0f};
 
 	FpvProfile Profile = {};

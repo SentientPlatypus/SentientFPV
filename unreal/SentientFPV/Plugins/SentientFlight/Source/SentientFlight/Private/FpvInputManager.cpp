@@ -4,6 +4,7 @@
 #include "InputCoreTypes.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
+#include "HAL/FileManager.h"
 extern "C" {
 #include "fpv_ffi.h"
 }
@@ -94,14 +95,10 @@ void UFpvInputManager::BeginPlay()
 	{
 		fpv_input_load_taranis_profile(InputHandle);
 
-		// Optional gamepad mapping: <Project>/Config/gamepad.toml (defaults are used if absent).
-		FString GamepadToml;
-		const FString GamepadTomlPath = FPaths::Combine(FPaths::ProjectConfigDir(), TEXT("gamepad.toml"));
-		if (FFileHelper::LoadFileToString(GamepadToml, *GamepadTomlPath))
-		{
-			const bool bLoaded = fpv_input_load_gamepad_profile_toml(InputHandle, TCHAR_TO_UTF8(*GamepadToml));
-			UE_LOG(LogTemp, Log, TEXT("Gamepad profile %s: %s"), bLoaded ? TEXT("loaded") : TEXT("INVALID, using defaults"), *GamepadTomlPath);
-		}
+		// Optional gamepad mapping (Saved/Config/SentientFPV/gamepad.toml, else Config/gamepad.toml) and
+		// radio AUX modes (Saved/.../radio.toml, else Config/radio.toml); defaults are used if absent.
+		LoadGamepadConfig();
+		LoadRadioConfig();
 
 		DetectRadio();
 		LogGilrsDevices();
@@ -168,10 +165,18 @@ void UFpvInputManager::TickComponent(float DeltaTime, ELevelTick TickType, FActo
 	FpvInputState GilrsState = {};
 	int32 GilrsKind = 0;
 	bool bHaveGilrsState = false;
+	uint32 GilrsEvents = 0;
 	if (InputHandle && fpv_input_update(InputHandle, &GilrsState))
 	{
 		bHaveGilrsState = true;
 		GilrsKind = static_cast<int32>(fpv_input_device_kind(InputHandle));
+		GilrsEvents = fpv_input_take_events(InputHandle);
+		RefreshRadioView();
+		if (GilrsKind == 1)
+		{
+			// Radio AUX modes (arm / reset / map switching) work whatever else is driving the sticks.
+			AbsorbRadioEvents(GilrsEvents);
+		}
 	}
 
 	// Sample Unreal's XInput path (works in the editor; gilrs's WGI backend often does not).
@@ -213,9 +218,8 @@ void UFpvInputManager::TickComponent(float DeltaTime, ELevelTick TickType, FActo
 		YawValue = GilrsState.yaw;
 		ActiveDeviceKind = 1;
 		bKeyboardActive = false;
-		const bool bArmNow = GilrsState.armed;
-		bArmButtonPressed = bArmNow && !bArmButtonWasPressed;
-		bArmButtonWasPressed = bArmNow;
+		// Arming comes from the radio's arm switch (Betaflight-style AUX mode), not from a toggle button.
+		bArmButtonPressed = false;
 	}
 	else if (bUseGilrsPad)
 	{
@@ -226,10 +230,9 @@ void UFpvInputManager::TickComponent(float DeltaTime, ELevelTick TickType, FActo
 		ActiveDeviceKind = 2;
 		bKeyboardActive = false;
 		bArmButtonPressed = false;
-		const uint32 Events = fpv_input_take_events(InputHandle);
-		bPadArmRequest |= (Events & 1u) != 0;
-		bPadResetRequest |= (Events & 2u) != 0;
-		PadMapCycleRequest += ((Events & 4u) != 0 ? 1 : 0) - ((Events & 8u) != 0 ? 1 : 0);
+		bPadArmRequest |= (GilrsEvents & 1u) != 0;
+		bPadResetRequest |= (GilrsEvents & 2u) != 0;
+		PadMapCycleRequest += ((GilrsEvents & 4u) != 0 ? 1 : 0) - ((GilrsEvents & 8u) != 0 ? 1 : 0);
 		KeyboardThrottle = 0.0f;
 	}
 	else if (bUeActivity || bUeGamepadLatched)
@@ -443,16 +446,14 @@ void UFpvInputManager::FlushPendingEvents()
 	bPadArmRequest = false;
 	bPadResetRequest = false;
 	PadMapCycleRequest = 0;
+	RadioArmCommand = 0;
 	bArmButtonPressed = false;
 	bResetButtonPressed = false;
 	if (InputHandle)
 	{
-		// Drain gilrs' queued events and latch the radio's current arm switch so no edge fires.
+		// Drain gilrs' queued events; leaving UI mode primes the radio edges to the current switch positions.
 		FpvInputState State = {};
-		if (fpv_input_update(InputHandle, &State))
-		{
-			bArmButtonWasPressed = State.armed;
-		}
+		fpv_input_update(InputHandle, &State);
 		fpv_input_take_events(InputHandle);
 	}
 }
@@ -492,4 +493,308 @@ bool UFpvInputManager::AnyFlightKeyDown() const
 		}
 	}
 	return false;
+}
+
+
+// ---- Radio AUX modes, config files, menu support ---------------------------------------------------
+
+namespace
+{
+	FString FpvSavedConfigPath(const TCHAR* FileName)
+	{
+		return FPaths::ConvertRelativePathToFull(
+			FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("Config"), TEXT("SentientFPV"), FileName));
+	}
+
+	bool FpvSaveText(const FString& Text, const FString& Path)
+	{
+		IFileManager::Get().MakeDirectory(*FPaths::GetPath(Path), true);
+		return FFileHelper::SaveStringToFile(Text, *Path, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
+	}
+
+	FString FpvTakeCString(char* Owned)
+	{
+		if (!Owned)
+		{
+			return FString();
+		}
+		const FString Text(UTF8_TO_TCHAR(Owned));
+		fpv_free_string(Owned);
+		return Text;
+	}
+}
+
+void UFpvInputManager::LoadRadioConfig()
+{
+	if (!InputHandle)
+	{
+		return;
+	}
+	const FString Saved = FpvSavedConfigPath(TEXT("radio.toml"));
+	const FString Shipped = FPaths::Combine(FPaths::ProjectConfigDir(), TEXT("radio.toml"));
+	const FString Candidates[2] = { Saved, Shipped };
+	for (const FString& Path : Candidates)
+	{
+		FString Toml;
+		if (!FFileHelper::LoadFileToString(Toml, *Path))
+		{
+			continue;
+		}
+		const bool bLoaded = fpv_input_load_radio_config_toml(InputHandle, TCHAR_TO_UTF8(*Toml));
+		UE_LOG(LogTemp, Log, TEXT("FPV radio AUX config %s: %s"), bLoaded ? TEXT("loaded") : TEXT("INVALID, trying the next file"), *Path);
+		if (bLoaded)
+		{
+			return;
+		}
+	}
+	UE_LOG(LogTemp, Log, TEXT("FPV radio AUX config: no radio.toml, using defaults (arm CH5, reset CH6)"));
+}
+
+void UFpvInputManager::LoadGamepadConfig()
+{
+	if (!InputHandle)
+	{
+		return;
+	}
+	const FString Saved = FpvSavedConfigPath(TEXT("gamepad.toml"));
+	const FString Shipped = FPaths::Combine(FPaths::ProjectConfigDir(), TEXT("gamepad.toml"));
+	const FString Candidates[2] = { Saved, Shipped };
+	for (const FString& Path : Candidates)
+	{
+		FString Toml;
+		if (!FFileHelper::LoadFileToString(Toml, *Path))
+		{
+			continue;
+		}
+		const bool bLoaded = fpv_input_load_gamepad_profile_toml(InputHandle, TCHAR_TO_UTF8(*Toml));
+		UE_LOG(LogTemp, Log, TEXT("Gamepad profile %s: %s"), bLoaded ? TEXT("loaded") : TEXT("INVALID, trying the next file"), *Path);
+		if (bLoaded)
+		{
+			return;
+		}
+	}
+}
+
+bool UFpvInputManager::GetRadioConfig(FpvRadioConfig& Out) const
+{
+	return InputHandle && fpv_input_get_radio_config(InputHandle, &Out);
+}
+
+void UFpvInputManager::SetRadioConfig(const FpvRadioConfig& Config)
+{
+	if (InputHandle)
+	{
+		fpv_input_set_radio_config(InputHandle, &Config);
+	}
+}
+
+bool UFpvInputManager::SaveRadioConfig() const
+{
+	if (!InputHandle)
+	{
+		return false;
+	}
+	const FString Toml = FpvTakeCString(fpv_input_radio_config_to_toml(InputHandle));
+	if (Toml.IsEmpty())
+	{
+		return false;
+	}
+	const FString Header = TEXT("# Saved by the in-game SETTINGS > RADIO tab. Same format as Config/radio.toml (channels and buttons count from 1).\n");
+	const bool bSaved = FpvSaveText(Header + Toml, FpvSavedConfigPath(TEXT("radio.toml")));
+	UE_LOG(LogTemp, Log, TEXT("FPV radio AUX config: %s %s"), bSaved ? TEXT("saved") : TEXT("FAILED to save"), *FpvSavedConfigPath(TEXT("radio.toml")));
+	return bSaved;
+}
+
+void UFpvInputManager::ResetRadioConfig()
+{
+	FpvRadioConfig Defaults;
+	if (fpv_radio_config_default(&Defaults))
+	{
+		SetRadioConfig(Defaults);
+	}
+}
+
+bool UFpvInputManager::GetStickMap(FpvStickMap& Out) const
+{
+	return InputHandle && fpv_input_get_stick_map(InputHandle, &Out);
+}
+
+bool UFpvInputManager::MapGamepadSticks(float LeftX, float LeftY, float RightX, float RightY, float LeftTrigger, float RightTrigger, float Out[4]) const
+{
+	FpvInputState Mapped = {};
+	if (!InputHandle || !fpv_input_map_gamepad(InputHandle, LeftX, LeftY, RightX, RightY, LeftTrigger, RightTrigger, &Mapped))
+	{
+		return false;
+	}
+	Out[0] = Mapped.throttle;
+	Out[1] = Mapped.roll;
+	Out[2] = Mapped.pitch;
+	Out[3] = Mapped.yaw;
+	return true;
+}
+
+bool UFpvInputManager::GetGamepadConfig(FpvGamepadConfig& Out) const
+{
+	return InputHandle && fpv_input_get_gamepad_config(InputHandle, &Out);
+}
+
+void UFpvInputManager::SetGamepadConfig(const FpvGamepadConfig& Config)
+{
+	if (InputHandle)
+	{
+		fpv_input_set_gamepad_config(InputHandle, &Config);
+	}
+}
+
+bool UFpvInputManager::SaveGamepadConfig() const
+{
+	if (!InputHandle)
+	{
+		return false;
+	}
+	const FString Toml = FpvTakeCString(fpv_input_gamepad_config_to_toml(InputHandle));
+	if (Toml.IsEmpty())
+	{
+		return false;
+	}
+	const FString Header = TEXT("# Saved by the in-game SETTINGS > CONTROLS tab. Same format as Config/gamepad.toml.\n");
+	return FpvSaveText(Header + Toml, FpvSavedConfigPath(TEXT("gamepad.toml")));
+}
+
+void UFpvInputManager::ResetGamepadConfig()
+{
+	if (!InputHandle)
+	{
+		return;
+	}
+	const FString Shipped = FPaths::Combine(FPaths::ProjectConfigDir(), TEXT("gamepad.toml"));
+	FString Toml;
+	if (FFileHelper::LoadFileToString(Toml, *Shipped))
+	{
+		fpv_input_load_gamepad_profile_toml(InputHandle, TCHAR_TO_UTF8(*Toml));
+	}
+	else
+	{
+		fpv_input_load_gamepad_profile_toml(InputHandle, "");
+	}
+}
+
+void UFpvInputManager::RefreshRadioView()
+{
+	if (!InputHandle)
+	{
+		RadioView = FFpvRadioView();
+		return;
+	}
+	FpvRadioSnapshot Snap = {};
+	if (!fpv_input_radio_snapshot(InputHandle, &Snap))
+	{
+		return;
+	}
+	RadioView.bValid = true;
+	RadioView.DeviceKind = static_cast<int32>(Snap.device_kind);
+	RadioView.DeviceName = FpvTakeCString(fpv_input_active_device_name(InputHandle));
+	RadioView.AxisCount = static_cast<int32>(Snap.axis_count);
+	RadioView.AxisSeenMask = Snap.axis_seen_mask;
+	for (int32 i = 0; i < 16; ++i)
+	{
+		RadioView.AxisUs[i] = Snap.axis_us[i];
+	}
+	RadioView.ButtonCount = static_cast<int32>(Snap.button_count);
+	RadioView.ButtonsMask = Snap.buttons_mask;
+	RadioView.ButtonsSeenMask = Snap.buttons_seen_mask;
+	RadioView.ThrottleUs = Snap.throttle_us;
+	RadioView.bArmSwitchOn = Snap.arm_switch_on;
+	RadioView.ArmBlock = static_cast<int32>(Snap.arm_block);
+	RadioView.bResetActive = Snap.reset_active;
+	RadioView.bMapNextActive = Snap.map_next_active;
+	RadioView.bMapPrevActive = Snap.map_prev_active;
+	for (int32 i = 0; i < 4; ++i)
+	{
+		RadioView.Sticks[i] = Snap.sticks[i];
+	}
+}
+
+void UFpvInputManager::AbsorbRadioEvents(uint32 Events)
+{
+	if (Events & 16u)
+	{
+		RadioArmCommand = 1;
+	}
+	if (Events & 32u)
+	{
+		RadioArmCommand = -1;
+	}
+	bPadResetRequest |= (Events & 2u) != 0;
+	PadMapCycleRequest += ((Events & 4u) != 0 ? 1 : 0) - ((Events & 8u) != 0 ? 1 : 0);
+}
+
+int32 UFpvInputManager::ConsumeRadioArmCommand()
+{
+	const int32 Command = RadioArmCommand;
+	RadioArmCommand = 0;
+	return Command;
+}
+
+void UFpvInputManager::NotifyArmed(bool bArmed)
+{
+	if (InputHandle)
+	{
+		fpv_input_notify_armed(InputHandle, bArmed);
+	}
+}
+
+FString UFpvInputManager::GetArmBlockText() const
+{
+	if (!RadioView.bValid || RadioView.DeviceKind != 1 || !RadioView.bArmSwitchOn)
+	{
+		return FString();
+	}
+	switch (RadioView.ArmBlock)
+	{
+	case 1: return TEXT("ARM BLOCKED: THROTTLE");
+	case 2: return TEXT("ARM BLOCKED: FLIP ARM SWITCH OFF");
+	default: return FString();
+	}
+}
+
+FString UFpvInputManager::GetArmSwitchLabel() const
+{
+	FpvRadioConfig Config;
+	if (!GetRadioConfig(Config))
+	{
+		return TEXT("OFF");
+	}
+	if (Config.arm.kind == 1)
+	{
+		return FString::Printf(TEXT("CH%u"), Config.arm.index);
+	}
+	if (Config.arm.kind == 2)
+	{
+		return FString::Printf(TEXT("BTN%u"), Config.arm.index);
+	}
+	return TEXT("OFF");
+}
+
+void UFpvInputManager::SetUiMode(bool bUi)
+{
+	bUiMode = bUi;
+	if (InputHandle)
+	{
+		fpv_input_set_ui_mode(InputHandle, bUi);
+	}
+}
+
+void UFpvInputManager::PollForUi()
+{
+	if (!InputHandle)
+	{
+		return;
+	}
+	FpvInputState State = {};
+	if (fpv_input_update(InputHandle, &State))
+	{
+		fpv_input_take_events(InputHandle);
+		RefreshRadioView();
+	}
 }

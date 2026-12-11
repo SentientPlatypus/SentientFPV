@@ -22,7 +22,8 @@ void AFpvHUD::DrawHUD()
 		CachedDrone = Cast<AFpvDronePawn>(GetOwningPawn());
 	}
 
-	if (CachedDrone)
+	// The setup / pause / main menu covers the screen; the OSD stays out of its way.
+	if (CachedDrone && !CachedDrone->IsConfigMenuOpen())
 	{
 		DrawOSD();
 	}
@@ -34,6 +35,23 @@ void AFpvHUD::DrawOSD()
 
 	bool bArmed = CachedDrone->IsArmed();
 	DrawArmedIndicator(bArmed);
+
+	// Arm source ("RADIO CH5") next to ARMED, or why the radio arm switch is being refused.
+	if (bArmed && !CachedDrone->GetArmSource().IsEmpty())
+	{
+		FCanvasTextItem SourceItem(FVector2D(260.0f, 58.0f), FText::FromString(FString::Printf(TEXT("[%s]"), *CachedDrone->GetArmSource())),
+			HUDFont, FLinearColor(1.0f, 0.55f, 0.45f));
+		SourceItem.EnableShadow(FLinearColor::Black);
+		Canvas->DrawItem(SourceItem);
+	}
+	const FString ArmBlock = CachedDrone->GetArmBlockText();
+	if (!ArmBlock.IsEmpty())
+	{
+		FCanvasTextItem BlockItem(FVector2D(260.0f, 58.0f), FText::FromString(ArmBlock), HUDFont, FLinearColor(1.0f, 0.75f, 0.1f));
+		BlockItem.Scale = FVector2D(1.2f, 1.2f);
+		BlockItem.EnableShadow(FLinearColor::Black);
+		Canvas->DrawItem(BlockItem);
+	}
 
 	float Throttle = CachedDrone->GetThrottlePercent();
 	DrawThrottleBar(Throttle);
