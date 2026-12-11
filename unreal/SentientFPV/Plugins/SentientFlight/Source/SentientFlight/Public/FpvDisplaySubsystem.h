@@ -94,9 +94,9 @@ private:
 
 	int32 RenderStyle = 0;
 	float ToonOutline = 1.0f;
-	float ToonLineWidth = 0.8f;
-	int32 ToonBands = 3;
-	FLinearColor ToonLineColor = FLinearColor(0.015f, 0.012f, 0.03f);
+	float ToonLineWidth = 1.0f;
+	int32 ToonBands = 2;
+	FLinearColor ToonLineColor = FLinearColor(0.035f, 0.03f, 0.028f);   // dark warm grey, not black
 	bool bToonLoadFailed = false;
 
 	UPROPERTY(Transient)

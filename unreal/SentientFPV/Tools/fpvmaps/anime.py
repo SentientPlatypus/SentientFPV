@@ -8,17 +8,23 @@ the painted sky dome, and moves the sun to a warm afternoon. Switching back rest
 So no map rebuild is needed, and the anime masters are cheaper than the realistic ones (one texture fetch, no
 normal maps).
 
-M_FpvAnimeSurface  Kind: 0 generic (flattened, saturated texture colour), 1 facade (pastel palette per building,
-                   window grid with frames, shutters, balconies, AC units, storefront awnings, cornice; roofs get
-                   parapets, AC boxes and water tanks), 2 road (blue-grey asphalt, lane lines, zebra crossings),
-                   3 roof, 4 foliage, 5 glass tower (curtain wall), 6 bark.
-                   Building size comes from screen-space derivatives of local vs world position (exact for
-                   axis-aligned boxes; no per-instance custom data needed), palette from PerInstanceRandom.
-M_FpvAnimeGround   VC (real-city) mode: brick sidewalk pavement, two-tone cel grass, sand, dry grass.
-                   Natural mode: each layer's average texture colour (high mip) x tint, saturated.
-M_FpvAnimeFoliage  saturated greens per instance, ~18% cherry-blossom pink with a soft glow (not on grass).
-M_FpvAnimeWater    saturated blue with a sky fresnel and moving cel ripple highlights.
-M_FpvAnimeSky      unlit "Is Sky" dome: saturated gradient, crisp two-tone cumulus with lavender undersides.
+v4 art direction (Initial D / Shinkai street reference): muted, slightly dusty pastels, realistic window
+proportions (floors ~3.3-3.7 m, bays 3-4 m), pale blue-grey curtain walls, grey asphalt, grey-tile / muted-brick
+pavement, natural greens, ~8% soft cherry pink. Detail collapses to a matching average colour at range so a big
+city never gets busy. Tuning knobs ("Look" group): PaletteSat on every master, PinkFraction + BlossomGlow
+(foliage), PinkFraction + RimGlow (tree).
+
+M_FpvAnimeSurface  Kind: 0 generic (flattened texture colour), 1 facade (palette per building; punched windows with
+                   frames / mullions / curtains, shutters, ribbon windows, balconies, AC units, storefronts with
+                   awnings; roofs with parapets and units), 2 road, 3 roof, 4 foliage, 5 glass tower (curtain wall),
+                   6 bark. Building size from screen-space derivatives of local vs world position; palette from
+                   PerInstanceRandom.
+M_FpvAnimeGround   VC (real-city) mode: grey tile / muted brick pavement, natural grass, sand, dry grass.
+                   Natural mode: each layer's average texture colour (high mip) x tint.
+M_FpvAnimeFoliage  natural greens per instance, PinkFraction soft cherry pink.
+M_FpvAnimeWater    muted blue with a sky fresnel and soft ripple highlights.
+M_FpvAnimeSky      unlit "Is Sky" dome: gradient + two-tone cumulus (unchanged since v2).
+M_FpvAnimeTree / SM_FpvAnimeTree  stylized round tree for the runtime tree swap.
 """
 import unreal
 
@@ -26,7 +32,7 @@ from . import ue
 from .materials import Graph, MEL, MP
 
 ROOT = "/Game/Rendering/Anime"
-VERSION = 2
+VERSION = 4
 WHITE = "/Engine/EngineResources/WhiteSquareTexture"
 
 SURFACE_HLSL = r"""
@@ -61,6 +67,7 @@ float gloss = 0.0;
 bool top = n.z > 0.7;
 bool bottom = n.z < -0.7;
 
+// v4 palette: muted, slightly dusty street colours (sRGB, converted to linear at the end).
 if ((Kind > 0.5 && Kind < 1.5) || (Kind > 4.5 && Kind < 5.5))
 {
     bool tower = Kind > 4.5;
@@ -68,138 +75,151 @@ if ((Kind > 0.5 && Kind < 1.5) || (Kind > 4.5 && Kind < 5.5))
     float hz = (LP.z + 50.0) * sz;
     if (top)
     {
-        c = h2 < 0.4 ? float3(0.66, 0.66, 0.64) : (h2 < 0.7 ? float3(0.52, 0.60, 0.56) : float3(0.74, 0.66, 0.56));
+        c = h2 < 0.4 ? float3(0.62, 0.62, 0.61) : (h2 < 0.7 ? float3(0.52, 0.55, 0.54) : float3(0.68, 0.64, 0.58));
         float2 ed = (50.0 - abs(LP.xy)) * float2(sx, sy);
         float parapet = 1.0 - smoothstep(35.0 - aa, 35.0 + aa, min(ed.x, ed.y));
-        c = lerp(c, float3(0.86, 0.85, 0.82), parapet);
+        c = lerp(c, float3(0.80, 0.79, 0.77), parapet);
         float2 gq = WP.xy / 450.0;
         float2 gi = floor(gq);
         float2 gf = frac(gq) * 450.0;
         float gh = frac(sin(dot(gi, float2(12.9898, 78.233)) + rr * 31.0) * 43758.5453);
         float2 bd = abs(gf - 225.0) - float2(90.0 + 60.0 * frac(gh * 7.0), 70.0 + 50.0 * frac(gh * 13.0));
         float sbd = max(bd.x, bd.y);
-        float unit = (1.0 - smoothstep(-aa, aa, sbd)) * step(gh, 0.22) * (1.0 - parapet);
+        float unit = (1.0 - smoothstep(-aa, aa, sbd)) * step(gh, 0.18) * (1.0 - parapet);
         float unitTop = 1.0 - smoothstep(-aa, aa, sbd + 10.0);
-        c = lerp(c, lerp(float3(0.38, 0.39, 0.43), float3(0.90, 0.91, 0.92), unitTop), unit);
-        float tank = (1.0 - smoothstep(110.0 - aa, 110.0 + aa, length(gf - 225.0))) * step(0.93, gh) * (1.0 - parapet);
-        c = lerp(c, float3(0.62, 0.44, 0.32), tank);
+        c = lerp(c, lerp(float3(0.46, 0.47, 0.49), float3(0.82, 0.82, 0.81), unitTop), unit);
+        float tank = (1.0 - smoothstep(110.0 - aa, 110.0 + aa, length(gf - 225.0))) * step(0.95, gh) * (1.0 - parapet);
+        c = lerp(c, float3(0.56, 0.48, 0.42), tank);
+        c = lerp(lerp(c, float3(0.62, 0.62, 0.61), 0.5), c, 1.0 - smoothstep(15.0, 40.0, fw));
     }
     else if (bottom)
     {
-        c = float3(0.25, 0.25, 0.27);
+        c = float3(0.30, 0.30, 0.31);
     }
     else
     {
         float3 t = normalize(float3(-n.y, n.x, 0.0) + float3(1e-5, 0.0, 0.0));
         float u = dot(WP.xy, t.xy);
-        float floorH = tower ? 380.0 : lerp(300.0, 360.0, h2);
-        float bay = tower ? 160.0 : lerp(280.0, 420.0, h3);
-        float detail = 1.0 - smoothstep(floorH * 0.12, floorH * 0.35, fw);
         if (tower)
         {
-            float3 glass = h1 < 0.45 ? float3(0.22, 0.42, 0.68) : (h1 < 0.75 ? float3(0.20, 0.50, 0.56) : float3(0.32, 0.42, 0.70));
-            glass = lerp(glass * 0.75, glass * 1.3 + 0.1, saturate(hz / max(H, 1.0)));
+            // curtain wall: pale blue-grey / white glass, thin light mullions, low-frequency sky reflection
+            float floorH = 380.0;
+            float bay = 150.0;
+            float3 g0 = h1 < 0.55 ? float3(0.70, 0.76, 0.82) : (h1 < 0.82 ? float3(0.80, 0.83, 0.86) : float3(0.52, 0.58, 0.64));
+            float up = saturate(hz / max(H, 1.0));
+            float3 glass = lerp(g0 * 0.92, min(g0 * 1.06 + 0.04, 0.95), up);
+            glass *= 0.975 + 0.04 * sin(u / 1900.0 + hz / 2600.0 + h4 * 6.2832);
             float2 cg = float2(u / bay, hz / floorH);
             float2 ff = frac(cg) * float2(bay, floorH);
-            float ph = frac(sin(dot(floor(cg), float2(7.13, 157.1)) + rr * 17.0) * 43758.5453);
-            glass *= 0.93 + 0.14 * ph;
-            float diag = frac((u + hz * 1.3) / 2400.0 + h4);
-            glass += 0.12 * step(diag, 0.04);
-            float mull = 1.0 - smoothstep(-aa, aa, min(min(ff.x, bay - ff.x), min(ff.y, floorH - ff.y)) - 5.0);
-            float spandrel = 1.0 - smoothstep(-aa, aa, ff.y - 55.0);
-            float3 frameC = float3(0.20, 0.22, 0.26);
-            c = lerp(glass, float3(0.32, 0.36, 0.42), spandrel * detail);
-            c = lerp(c, frameC, mull * detail);
-            gloss = 1.0 - spandrel * detail;
+            float mull = 1.0 - smoothstep(-aa, aa, min(min(ff.x, bay - ff.x), min(ff.y, floorH - ff.y)) - 3.0);
+            float spandrel = 1.0 - smoothstep(-aa, aa, ff.y - 50.0);
+            float3 mullC = float3(0.84, 0.86, 0.88);
+            float3 spanC = g0 * 0.88;
+            float dT = 1.0 - smoothstep(3.0, 9.0, fw);
+            float3 nearC = lerp(lerp(glass, spanC, spandrel), mullC, mull);
+            c = lerp(lerp(glass, mullC, 0.10), nearC, dT);
+            gloss = 0.7 * (1.0 - mull * dT);
         }
         else
         {
-            float pk = floor(h1 * 10.0);   // palettes are sRGB, converted to linear at the end
-            float3 wall = pk < 1.0 ? float3(0.95, 0.83, 0.62) :      // cream
-                          pk < 2.0 ? float3(0.55, 0.84, 0.68) :      // mint
-                          pk < 3.0 ? float3(0.94, 0.58, 0.48) :      // salmon
-                          pk < 4.0 ? float3(0.52, 0.72, 0.92) :      // sky blue
-                          pk < 5.0 ? float3(0.70, 0.33, 0.24) :      // brick
-                          pk < 6.0 ? float3(0.93, 0.93, 0.90) :      // white
-                          pk < 7.0 ? float3(0.97, 0.82, 0.42) :      // butter
-                          pk < 8.0 ? float3(0.70, 0.64, 0.88) :      // lavender
-                          pk < 9.0 ? float3(0.38, 0.66, 0.70) :      // teal
-                                     float3(0.84, 0.50, 0.32);       // terracotta
-            wall = lerp(wall, saturate(tn * 0.9), 0.12) * (0.86 + 0.16 * h4);
+            float pk = floor(h1 * 10.0);
+            float3 wall = pk < 1.0 ? float3(0.90, 0.86, 0.76) :      // cream
+                          pk < 2.0 ? float3(0.78, 0.85, 0.79) :      // pale mint
+                          pk < 3.0 ? float3(0.76, 0.80, 0.84) :      // light blue-grey
+                          pk < 4.0 ? float3(0.88, 0.77, 0.71) :      // soft salmon
+                          pk < 5.0 ? float3(0.87, 0.86, 0.83) :      // off-white concrete
+                          pk < 6.0 ? float3(0.71, 0.68, 0.63) :      // warm grey tile
+                          pk < 7.0 ? float3(0.57, 0.47, 0.39) :      // brown siding
+                          pk < 8.0 ? float3(0.67, 0.50, 0.44) :      // muted brick
+                          pk < 9.0 ? float3(0.90, 0.87, 0.73) :      // pale yellow
+                                     float3(0.67, 0.67, 0.66);       // grey concrete
+            wall = lerp(wall, saturate(tn * 0.85), 0.10) * (0.95 + 0.08 * h4);
+            float near = 1.0 - smoothstep(2.0, 6.0, fw);
+            if (pk > 5.5 && pk < 6.5) wall *= 1.0 - 0.07 * step(frac(hz / 18.0), 0.14) * near;   // siding
+            if (pk > 4.5 && pk < 5.5) wall *= 1.0 - 0.05 * saturate(step(frac(hz / 30.0), 0.06) + step(frac(u / 30.0), 0.06)) * near;   // tile joints
+            bool tall = H > 4500.0;
+            float floorH = tall ? 370.0 : lerp(330.0, 360.0, h2);
+            float bay = tall ? lerp(320.0, 380.0, h3) : lerp(300.0, 400.0, h3);
+            float detail = 1.0 - smoothstep(floorH * 0.025, floorH * 0.07, fw);   // ~90..250 m at 1080p
             float style = floor(frac(rr * 5.17 + 0.3) * 4.0);   // 0 punched, 1 shutters, 2 ribbon, 3 balconies
-            if (H > 4500.0 && style > 2.5) style = 0.0;
+            if (tall && style > 2.5) style = 0.0;
             float ribbon = (style > 1.5 && style < 2.5) ? 1.0 : 0.0;
+            float2 whs = ribbon > 0.5 ? float2(bay * 0.5 - 14.0, floorH * 0.22) : float2(bay * lerp(0.26, 0.33, h2), floorH * lerp(0.26, 0.30, h4));
+            float winFrac = (4.0 * whs.x * whs.y) / (bay * floorH);
+            float3 avgWin = float3(0.44, 0.48, 0.53);
+            float3 farC = lerp(wall, avgWin, winFrac * 0.75);
             float ground = H > 800.0 ? 430.0 : 0.0;
-            float3 farC = lerp(wall, float3(0.22, 0.32, 0.50), 0.3);
             float3 col = wall;
             if (hz < ground)
             {
                 float bayS = bay * 1.5;
                 float fx = frac(u / bayS) * bayS;
-                float3 awn = h3 < 0.25 ? float3(0.80, 0.24, 0.22) : (h3 < 0.5 ? float3(0.22, 0.50, 0.40) : (h3 < 0.75 ? float3(0.24, 0.40, 0.70) : float3(0.92, 0.62, 0.20)));
-                float stripe = step(0.5, frac(u / 60.0));
+                float3 awn = h3 < 0.2 ? float3(0.70, 0.30, 0.28) : (h3 < 0.45 ? float3(0.40, 0.50, 0.45) : (h3 < 0.7 ? float3(0.42, 0.48, 0.58) : float3(0.84, 0.82, 0.76)));
+                float stripe = step(0.5, frac(u / 60.0)) * step(h4, 0.4);
                 float awning = smoothstep(310.0 - aa, 310.0 + aa, hz) * (1.0 - smoothstep(370.0 - aa, 370.0 + aa, hz));
                 float shop = (1.0 - smoothstep(-aa, aa, abs(fx - bayS * 0.5) - bayS * 0.40))
                            * smoothstep(40.0 - aa, 40.0 + aa, hz) * (1.0 - smoothstep(290.0 - aa, 290.0 + aa, hz));
-                float3 shopGlass = lerp(float3(0.20, 0.28, 0.38), float3(0.55, 0.70, 0.82), saturate((hz - 40.0) / 250.0));
-                col = lerp(wall * 0.92, shopGlass, shop);
-                col = lerp(col, lerp(awn, float3(0.95, 0.94, 0.90), stripe * 0.85), awning);
-                gloss = shop * detail;
+                float3 shopGlass = lerp(float3(0.22, 0.24, 0.26), float3(0.60, 0.66, 0.72), saturate((hz - 40.0) / 250.0));
+                col = lerp(wall * 0.93, shopGlass, shop);
+                col = lerp(col, lerp(awn, float3(0.92, 0.91, 0.88), stripe * 0.8), awning);
+                gloss = shop * 0.6;
+                farC = lerp(wall * 0.93, shopGlass * 0.8, 0.45);
             }
             else
             {
                 float2 cg = float2(u / bay, (hz - ground) / floorH);
                 float2 fc = frac(cg) * float2(bay, floorH);
                 float ch = frac(sin(dot(floor(cg), float2(12.9898, 78.233)) + rr * 43.0) * 43758.5453);
-                float2 wc = float2(bay * 0.5, floorH * 0.5);
-                float2 whs = ribbon > 0.5 ? float2(bay * 0.5 - 6.0, floorH * 0.24) : float2(bay * lerp(0.17, 0.23, h2), floorH * 0.26);
+                float2 wc = float2(bay * 0.5, floorH * 0.52);
                 float2 dw = abs(fc - wc) - whs;
                 float sdw = max(dw.x, dw.y);
                 float win = 1.0 - smoothstep(-aa, aa, sdw);
-                float frm = saturate((1.0 - smoothstep(-aa, aa, sdw - 9.0)) - win);
+                float frm = saturate((1.0 - smoothstep(-aa, aa, sdw - 6.0)) - win);
                 float gy = saturate((fc.y - (wc.y - whs.y)) / (2.0 * whs.y));
-                float3 glass = lerp(float3(0.10, 0.22, 0.45), float3(0.45, 0.68, 0.92), gy);
-                glass += 0.22 * step(frac((fc.x + fc.y) / 220.0 + ch), 0.06);
-                if (ch > 0.78) glass = lerp(glass, float3(0.95, 0.90, 0.78), step(gy, 0.55));
-                float3 frameC = h4 > 0.7 ? float3(0.93, 0.93, 0.91) : float3(0.24, 0.22, 0.24);
-                float3 w2 = wall * (1.0 - 0.10 * (1.0 - smoothstep(-aa, aa, fc.y - 7.0)));
+                // glass: dark interior low, pale sky reflection high; per-window mix kept gentle (no speckle at range)
+                float3 glass = lerp(float3(0.22, 0.24, 0.27), float3(0.66, 0.73, 0.80), saturate(gy * 0.9 + (ch - 0.5) * 0.4));
+                if (ch > 0.86) glass = lerp(glass, float3(0.86, 0.84, 0.78), step(gy, 0.6));   // curtains
+                float3 frameC = h4 > 0.5 ? float3(0.90, 0.90, 0.88) : float3(0.34, 0.34, 0.35);
+                float midM = (1.0 - smoothstep(-aa, aa, abs(fc.x - wc.x) - 2.5)) * step(whs.x, 140.0) * (1.0 - ribbon);
+                float tranM = (1.0 - smoothstep(-aa, aa, abs(fc.y - (wc.y + whs.y * 0.45)) - 2.5)) * step(style, 0.5);
+                float3 w2 = wall * (1.0 - 0.06 * (1.0 - smoothstep(-aa, aa, abs(fc.y - (wc.y - whs.y - 8.0)) - 4.0)) * step(abs(fc.x - wc.x), whs.x + 8.0));   // sill shadow
                 if (style > 0.5 && style < 1.5)
                 {
-                    float2 ds = abs(fc - wc) - float2(whs.x + bay * 0.13, whs.y);
+                    float2 ds = abs(fc - wc) - float2(whs.x + bay * 0.11, whs.y);
                     float shut = (1.0 - smoothstep(-aa, aa, max(ds.x, ds.y))) * saturate(1.0 - win - frm);
-                    float3 sc = h3 < 0.33 ? float3(0.28, 0.52, 0.40) : (h3 < 0.66 ? float3(0.32, 0.46, 0.70) : float3(0.56, 0.36, 0.24));
-                    sc *= 0.9 + 0.12 * step(0.5, frac(fc.y / 11.0));
+                    float3 sc = h3 < 0.33 ? float3(0.52, 0.58, 0.53) : (h3 < 0.66 ? float3(0.86, 0.86, 0.84) : float3(0.50, 0.41, 0.33));
+                    sc *= 0.94 + 0.08 * step(0.5, frac(fc.y / 11.0)) * near;
                     w2 = lerp(w2, sc, shut);
                 }
                 col = lerp(w2, frameC, frm);
                 col = lerp(col, glass, win);
-                gloss = win;
+                col = lerp(col, frameC, saturate(midM + tranM) * win);
+                gloss = win * 0.7;
                 if (style > 2.5)
                 {
                     float span = 1.0 - smoothstep(-aa, aa, abs(fc.x - wc.x) - bay * 0.46);
                     float slab = (1.0 - smoothstep(-aa, aa, abs(fc.y - 12.0) - 12.0)) * span;
                     float railZone = smoothstep(24.0 - aa, 24.0 + aa, fc.y) * (1.0 - smoothstep(112.0 - aa, 112.0 + aa, fc.y)) * span;
-                    float bars = step(frac(fc.x / 14.0), 0.28);
-                    float topRail = 1.0 - smoothstep(-aa, aa, abs(fc.y - 106.0) - 5.0);
-                    col = lerp(col, float3(0.93, 0.92, 0.89), slab);
-                    col = lerp(col, float3(0.30, 0.32, 0.36), saturate(max(bars * 0.8, topRail)) * railZone);
+                    float bars = step(frac(fc.x / 12.0), 0.25) * near;
+                    float topRail = 1.0 - smoothstep(-aa, aa, abs(fc.y - 106.0) - 4.0);
+                    col = lerp(col, float3(0.86, 0.86, 0.84), slab);
+                    col = lerp(col, float3(0.40, 0.42, 0.44), saturate(max(bars * 0.7, topRail)) * railZone);
                     gloss *= 1.0 - railZone;
                 }
                 float2 acp = float2(wc.x + whs.x * 0.55, wc.y - whs.y - 34.0);
-                float2 ac = abs(fc - acp) - float2(38.0, 26.0);
-                float acm = (1.0 - smoothstep(-aa, aa, max(ac.x, ac.y))) * step(ch, 0.22) * (1.0 - ribbon);
-                float grille = step(frac(fc.x / 7.0), 0.35) * step(abs(fc.x - acp.x), 26.0);
-                col = lerp(col, lerp(float3(0.88, 0.89, 0.88), float3(0.55, 0.57, 0.58), grille), acm);
-                col = lerp(col, wall * 1.08 + 0.04, smoothstep(H - 80.0 - aa, H - 80.0 + aa, hz));
-                gloss *= detail;
+                float2 ac = abs(fc - acp) - float2(36.0, 24.0);
+                float acm = (1.0 - smoothstep(-aa, aa, max(ac.x, ac.y))) * step(ch, 0.12) * (1.0 - ribbon);
+                col = lerp(col, float3(0.84, 0.84, 0.83), acm);
+                col = lerp(col, wall * 1.05 + 0.03, smoothstep(H - 70.0 - aa, H - 70.0 + aa, hz));
             }
             c = lerp(farC, col, detail);
+            gloss *= detail;
         }
     }
 }
 else if (Kind > 1.5 && Kind < 2.5)
 {
-    float3 asphalt = float3(0.30, 0.31, 0.36) * (0.95 + 0.1 * h1);
+    float3 asphalt = float3(0.40, 0.40, 0.42) * (0.97 + 0.06 * h1);
     c = asphalt;
     if (top)
     {
@@ -212,44 +232,44 @@ else if (Kind > 1.5 && Kind < 2.5)
         if (wid > 550.0 && len > 600.0)
         {
             float dash = step(frac(along / 900.0), 0.5);
-            m = max(m, (1.0 - smoothstep(-aa, aa, abs(across) - 9.0)) * dash);
-            m = max(m, 1.0 - smoothstep(-aa, aa, abs(abs(across) - (wid * 0.5 - 40.0)) - 7.0));
-            if (wid > 1300.0) m = max(m, (1.0 - smoothstep(-aa, aa, abs(abs(across) - wid * 0.25) - 7.0)) * dash);
+            m = max(m, (1.0 - smoothstep(-aa, aa, abs(across) - 8.0)) * dash);
+            m = max(m, 1.0 - smoothstep(-aa, aa, abs(abs(across) - (wid * 0.5 - 40.0)) - 6.0));
+            if (wid > 1300.0) m = max(m, (1.0 - smoothstep(-aa, aa, abs(abs(across) - wid * 0.25) - 6.0)) * dash);
             float endD = len * 0.5 - abs(along);
             float zz = smoothstep(150.0 - aa, 150.0 + aa, endD) * (1.0 - smoothstep(450.0 - aa, 450.0 + aa, endD));
             m = max(m, zz * step(frac(across / 90.0), 0.5) * step(abs(across), wid * 0.5 - 60.0) * step(1800.0, len));
         }
-        m *= 1.0 - smoothstep(25.0, 60.0, fw);
-        c = lerp(asphalt, float3(0.97, 0.97, 0.95), m);
+        m *= 1.0 - smoothstep(20.0, 50.0, fw);
+        c = lerp(asphalt, float3(0.92, 0.92, 0.90), m);
     }
     else
     {
-        c = float3(0.62, 0.62, 0.60);
+        c = float3(0.66, 0.66, 0.64);
     }
 }
 else if (Kind > 2.5 && Kind < 3.5)
 {
-    float3 rp = h1 < 0.25 ? float3(0.80, 0.35, 0.25) : (h1 < 0.45 ? float3(0.20, 0.55, 0.58) : (h1 < 0.65 ? float3(0.30, 0.40, 0.70) : (h1 < 0.85 ? float3(0.42, 0.42, 0.46) : float3(0.32, 0.58, 0.34))));
-    c = lerp(rp, saturate(tn * 0.8), 0.12);
-    c *= 0.93 + 0.07 * step(0.5, frac(dot(WP.xy, float2(0.7071, 0.7071)) / 40.0)) * (1.0 - smoothstep(10.0, 30.0, fw));
+    float3 rp = h1 < 0.3 ? float3(0.56, 0.56, 0.55) : (h1 < 0.5 ? float3(0.44, 0.49, 0.47) : (h1 < 0.7 ? float3(0.52, 0.45, 0.40) : (h1 < 0.85 ? float3(0.62, 0.46, 0.40) : float3(0.72, 0.71, 0.68))));
+    c = lerp(rp, saturate(tn * 0.8), 0.10);
+    c *= 0.96 + 0.04 * step(0.5, frac(dot(WP.xy, float2(0.7071, 0.7071)) / 40.0)) * (1.0 - smoothstep(8.0, 20.0, fw));
 }
 else if (Kind > 3.5 && Kind < 4.5)
 {
-    c = h1 < 0.5 ? lerp(float3(0.20, 0.50, 0.18), float3(0.42, 0.70, 0.22), h1 * 2.0) : lerp(float3(0.42, 0.70, 0.22), float3(0.58, 0.78, 0.30), h1 * 2.0 - 1.0);
-    c *= 0.85 + 0.25 * saturate(n.z * 0.5 + 0.5);
+    c = lerp(float3(0.30, 0.42, 0.22), float3(0.46, 0.56, 0.30), h1);
+    c *= 0.88 + 0.18 * saturate(n.z * 0.5 + 0.5);
 }
 else if (Kind > 5.5)
 {
-    c = lerp(float3(0.45, 0.32, 0.22), saturate(tn * 0.6), 0.3);
+    c = lerp(float3(0.42, 0.34, 0.27), saturate(tn * 0.6), 0.3);
 }
 else
 {
     float3 base = tex * Tint;
-    float3 flat = lerp(base, Tint * 0.75, UseUV > 0.5 ? 0.15 : 0.55);
-    float lf = dot(flat, float3(0.299, 0.587, 0.114));
-    c = pow(saturate(lerp(float3(lf, lf, lf), flat, 1.35)), 0.85);
+    c = lerp(base, Tint * 0.75, UseUV > 0.5 ? 0.15 : 0.55);
 }
 if (Kind > 0.5) c = pow(saturate(c), 2.2);   // procedural palettes are authored in sRGB
+float lc = dot(c, float3(0.2126, 0.7152, 0.0722));
+c = max(lerp(float3(lc, lc, lc), c, PaletteSat), 0.0);
 return float4(c, gloss);
 """
 
@@ -272,66 +292,70 @@ float2 uvB = WP.xy / max(BTile, 1.0);
 float3 avgA = Texture2DSampleLevel(TexA, TexASampler, uvA, 10.0).rgb * ATint;
 float3 avgB = Texture2DSampleLevel(TexB, TexBSampler, uvB, 10.0).rgb * BTint;
 float lA = dot(Texture2DSample(TexA, TexASampler, uvA).rgb, float3(0.3, 0.59, 0.11));
-float3 grass = lerp(float3(0.30, 0.60, 0.22), float3(0.46, 0.72, 0.26), step(0.55, vn));
 float3 col;
 if (UseVC > 0.5)
 {
-    // warm brick / tan pavers (40 x 20 cm running bond), averaged out when they get sub-pixel
-    float2 bq = WP.xy / float2(40.0, 20.0);
-    bq.x += 0.5 * step(0.5, frac(bq.y * 0.5));
-    float2 bf = frac(bq) * float2(40.0, 20.0);
-    float mortar = 1.0 - smoothstep(-aa, aa, min(min(bf.x, 40.0 - bf.x), min(bf.y, 20.0 - bf.y)) - 1.5);
+    // pavement: grey 60 cm tiles, muted red brick in some districts; joints only up close
+    float near = 1.0 - smoothstep(3.0, 9.0, fw);
+    bool brickD = vn > 0.62;
+    float2 sz2 = brickD ? float2(40.0, 20.0) : float2(60.0, 60.0);
+    float2 bq = WP.xy / sz2;
+    if (brickD) bq.x += 0.5 * step(0.5, frac(bq.y * 0.5));
+    float2 bf = frac(bq) * sz2;
+    float joint = 1.0 - smoothstep(-aa, aa, min(min(bf.x, sz2.x - bf.x), min(bf.y, sz2.y - bf.y)) - 1.0);
     float bh = frac(sin(dot(floor(bq), float2(12.9898, 78.233))) * 43758.5453);
-    float near = 1.0 - smoothstep(4.0, 12.0, fw);
-    float3 brick = lerp(float3(0.80, 0.60, 0.46), float3(0.70, 0.42, 0.32), step(0.6, bh));
-    float3 pave = lerp(float3(0.77, 0.57, 0.44), lerp(brick, float3(0.86, 0.79, 0.70), mortar), near);
+    float3 base = brickD ? float3(0.62, 0.46, 0.41) : float3(0.68, 0.67, 0.64);
+    float3 tileC = base * (0.95 + 0.07 * bh);
+    float3 pave = lerp(base, lerp(tileC, base * 0.82, joint), near);
     float g = saturate(1.0 - VC.r);
     float s = saturate(1.0 - VC.g);
     float d = saturate(1.0 - VC.b);
-    float3 grassV = lerp(float3(0.30, 0.62, 0.16), float3(0.45, 0.74, 0.22), step(0.55, vn));
-    col = lerp(pave, lerp(grassV, float3(0.78, 0.68, 0.38), saturate(d * 2.0)), saturate(g + d));
-    col = lerp(col, float3(0.94, 0.84, 0.60), s);
+    float3 grassV = lerp(float3(0.38, 0.49, 0.27), float3(0.46, 0.55, 0.31), step(0.55, vn));
+    col = lerp(pave, lerp(grassV, float3(0.66, 0.62, 0.46), saturate(d * 2.0)), saturate(g + d));
+    col = lerp(col, float3(0.82, 0.77, 0.64), s);
     col = pow(saturate(col), 2.2);   // sRGB palette -> linear
 }
 else
 {
     float la = dot(avgA, float3(0.3, 0.59, 0.11));
     float lb = dot(avgB, float3(0.3, 0.59, 0.11));
-    float3 a = saturate(lerp(float3(la, la, la), avgA, 1.5)) * (0.92 + 0.16 * step(0.5, frac(vn * 3.0)));
-    float3 b = saturate(lerp(float3(lb, lb, lb), avgB, 1.6));
-    float3 rock = lerp(float3(0.56, 0.56, 0.62), CTint * 0.6, 0.3);
+    float3 a = saturate(lerp(float3(la, la, la), avgA, 1.1)) * (0.95 + 0.1 * step(0.5, frac(vn * 3.0)));
+    float3 b = saturate(lerp(float3(lb, lb, lb), avgB, 1.1));
+    float3 rock = lerp(float3(0.50, 0.50, 0.52), CTint * 0.6, 0.3);
     col = lerp(a, b, step(0.55, vn));
     col = lerp(col, rock, smoothstep(0.30, 0.36, steep));
     float dm = smoothstep(DHeight, DHeight + 800.0, WP.z + (vn - 0.5) * 3000.0) * (1.0 - smoothstep(0.35, 0.45, steep));
-    col = lerp(col, float3(0.95, 0.97, 1.0) * DTint, dm);
-    col *= 0.9 + 0.2 * saturate(lA * 1.5) * (1.0 - smoothstep(2.0, 8.0, fw));
+    col = lerp(col, float3(0.92, 0.94, 0.97) * DTint, dm);
+    col *= 0.93 + 0.14 * saturate(lA * 1.5) * (1.0 - smoothstep(2.0, 8.0, fw));
 }
-return col;
+float lc = dot(col, float3(0.2126, 0.7152, 0.0722));
+return max(lerp(float3(lc, lc, lc), col, PaletteSat), 0.0);
 """
 
 FOLIAGE_HLSL = r"""
 float h1 = frac(R * 13.137 + 0.171);
-float3 c = h1 < 0.5 ? lerp(float3(0.20, 0.50, 0.18), float3(0.42, 0.70, 0.22), h1 * 2.0)
-                    : lerp(float3(0.42, 0.70, 0.22), float3(0.58, 0.78, 0.30), h1 * 2.0 - 1.0);
+float3 c = lerp(float3(0.28, 0.40, 0.20), float3(0.46, 0.56, 0.30), h1);
 float l = dot(TexC, float3(0.299, 0.587, 0.114));
-c *= 0.75 + 0.6 * saturate(l * 1.6);
-c *= 0.85 + 0.25 * saturate(VN.z * 0.5 + 0.5);
+c *= 0.80 + 0.45 * saturate(l * 1.6);
+c *= 0.88 + 0.18 * saturate(VN.z * 0.5 + 0.5);
 float3 tn = Tint / max(max(Tint.r, max(Tint.g, Tint.b)), 0.05);
 c = lerp(c, c * tn, 0.3);
-float bloom = (Blossom > 0.5 && frac(R * 7.77 + 0.31) > 0.82) ? 1.0 : 0.0;
-c = lerp(c, lerp(float3(0.96, 0.62, 0.76), float3(1.0, 0.82, 0.90), saturate(l * 1.5)), bloom);
-return float4(pow(saturate(c), 2.2), bloom);
+float bloom = (Blossom > 0.5 && frac(R * 7.77 + 0.31) > 1.0 - PinkFraction) ? 1.0 : 0.0;
+c = lerp(c, lerp(float3(0.90, 0.74, 0.80), float3(0.96, 0.86, 0.89), saturate(l * 1.5)), bloom);
+c = pow(saturate(c), 2.2);
+float lc = dot(c, float3(0.2126, 0.7152, 0.0722));
+return float4(max(lerp(float3(lc, lc, lc), c, PaletteSat), 0.0), bloom);
 """
 
 WATER_HLSL = r"""
 float3 V = normalize(CamPos - WP);
 float fres = pow(1.0 - saturate(abs(V.z)), 3.0);
-float3 col = lerp(float3(0.08, 0.32, 0.55), float3(0.70, 0.85, 0.97), fres * 0.8);
+float3 col = lerp(float3(0.22, 0.36, 0.46), float3(0.74, 0.81, 0.87), fres * 0.8);
 float2 p = WP.xy / 900.0;
 float w = sin(p.x * 3.1 + T * 0.6 + sin(p.y * 2.3 + T * 0.4) * 1.5) * sin(p.y * 2.7 - T * 0.5 + sin(p.x * 1.7) * 1.3);
 float fw = max(length(fwidth(WP)), 0.5);
-float hl = smoothstep(0.82, 0.86, w) * (1.0 - smoothstep(60.0, 200.0, fw));
-return pow(saturate(lerp(col, float3(0.92, 0.97, 1.0), hl * 0.8)), 2.2);
+float hl = smoothstep(0.84, 0.87, w) * (1.0 - smoothstep(40.0, 150.0, fw));
+return pow(saturate(lerp(col, float3(0.90, 0.94, 0.97), hl * 0.6)), 2.2);
 """
 
 SKY_HLSL = r"""
@@ -442,11 +466,12 @@ def build_surface(white, force):
         ("R", g.node("MaterialExpressionPerInstanceRandom")), ("ObjPos", g.node("MaterialExpressionObjectPositionWS")),
         ("Kind", g.sp("Kind", 0.0, "Anime")), ("Tint", g.mask(g.vp("Tint", (1, 1, 1), "Anime"), r=True, g=True, b=True)),
         ("UVm", g.node("MaterialExpressionTextureCoordinate")), ("UseUV", g.sp("UseUV", 0.0, "Anime")),
-        ("Tile", g.sp("Tile", 300.0, "Anime")), ("Tex", _texobj(g, "Base_D", white))])
+        ("Tile", g.sp("Tile", 300.0, "Anime")), ("Tex", _texobj(g, "Base_D", white)),
+        ("PaletteSat", g.sp("PaletteSat", 1.0, "Look"))])
     gloss = g.mask(c, a=True)
     g.out(g.mask(c, r=True, g=True, b=True), MP.MP_BASE_COLOR)
-    g.out(g.lerp(0.9, 0.18, gloss), MP.MP_ROUGHNESS)
-    g.out(g.lerp(0.3, 0.7, gloss), MP.MP_SPECULAR)
+    g.out(g.lerp(0.9, 0.3, gloss), MP.MP_ROUGHNESS)
+    g.out(g.lerp(0.3, 0.6, gloss), MP.MP_SPECULAR)
     g.out(0.0, MP.MP_METALLIC)
     return _finish(mat, g, path)
 
@@ -465,7 +490,8 @@ def build_ground(white, force):
         ("UseVC", g.sp("UseVC", 0.0, "Anime")), ("ATint", v3("A_Tint", (1, 1, 1))), ("BTint", v3("B_Tint", (1, 1, 1))),
         ("CTint", v3("C_Tint", (1, 1, 1))), ("DTint", v3("D_Tint", (1, 1, 1))),
         ("DHeight", g.sp("D_HeightStart", 1.0e7, "Anime")), ("ATile", g.sp("A_Tile", 400.0, "Anime")),
-        ("BTile", g.sp("B_Tile", 500.0, "Anime")), ("TexA", _texobj(g, "A_D", white)), ("TexB", _texobj(g, "B_D", white))])
+        ("BTile", g.sp("B_Tile", 500.0, "Anime")), ("TexA", _texobj(g, "A_D", white)), ("TexB", _texobj(g, "B_D", white)),
+        ("PaletteSat", g.sp("PaletteSat", 1.0, "Look"))])
     g.out(c, MP.MP_BASE_COLOR)
     g.out(0.92, MP.MP_ROUGHNESS)
     g.out(0.0, MP.MP_METALLIC)
@@ -489,10 +515,11 @@ def build_foliage(white, force):
     c = _custom(g, "FpvAnimeFoliage", FOLIAGE_HLSL, F4, [
         ("R", rnd), ("TexC", (d, "RGB")), ("VN", g.vertex_normal()),
         ("Tint", g.mask(g.vp("Tint", (1, 1, 1), "Anime"), r=True, g=True, b=True)),
-        ("Blossom", g.sp("Blossom", 1.0, "Anime"))])
+        ("Blossom", g.sp("Blossom", 1.0, "Anime")), ("PinkFraction", g.sp("PinkFraction", 0.08, "Look")),
+        ("PaletteSat", g.sp("PaletteSat", 1.0, "Look"))])
     rgb = g.mask(c, r=True, g=True, b=True)
     g.out(rgb, MP.MP_BASE_COLOR)
-    g.out(g.mul(g.mul(rgb, g.mask(c, a=True)), g.sp("BlossomGlow", 0.25, "Anime")), MP.MP_EMISSIVE_COLOR)
+    g.out(g.mul(g.mul(rgb, g.mask(c, a=True)), g.sp("BlossomGlow", 0.08, "Look")), MP.MP_EMISSIVE_COLOR)
     g.out(0.85, MP.MP_ROUGHNESS)
     g.out((alpha, "R"), MP.MP_OPACITY_MASK)
     # same wind as M_FpvFoliage (the parameters are copied from the original instance)
@@ -549,7 +576,7 @@ def build_sky(force):
 
 TREE_HLSL = r"""
 float h1 = frac(R * 13.137 + 0.171);
-bool pink = frac(R * 7.77 + 0.31) > 0.82;
+bool pink = frac(R * 7.77 + 0.31) > 1.0 - PinkFraction;
 float trunk = 1.0 - saturate(VC.r);
 float3 n = normalize(VN + float3(0.0, 0.0, 1e-4));
 float3 V = normalize(CamPos - WP);
@@ -563,12 +590,14 @@ float nc = frac(sin(dot(i + float2(0.0, 1.0), float2(127.1, 311.7))) * 43758.545
 float nd = frac(sin(dot(i + float2(1.0, 1.0), float2(127.1, 311.7))) * 43758.5453);
 float vn = lerp(lerp(na, nb, f.x), lerp(nc, nd, f.x), f.y);
 float clump = step(0.55, vn + n.z * 0.3);
-float3 c = lerp(lerp(float3(0.16, 0.46, 0.14), float3(0.30, 0.60, 0.16), h1),
-                lerp(float3(0.36, 0.66, 0.20), float3(0.52, 0.78, 0.26), h1), clump);
-if (pink) c = lerp(float3(0.94, 0.60, 0.74), float3(1.0, 0.82, 0.90), clump);
-c = lerp(c, float3(0.42, 0.30, 0.22), trunk);
-float rim = pow(1.0 - saturate(dot(n, V)), 3.0) * (1.0 - trunk) * (pink ? 1.4 : 1.0);
-return float4(pow(saturate(c), 2.2), rim);
+float3 c = lerp(lerp(float3(0.24, 0.36, 0.18), float3(0.32, 0.44, 0.22), h1),
+                lerp(float3(0.38, 0.48, 0.26), float3(0.48, 0.57, 0.31), h1), clump);
+if (pink) c = lerp(float3(0.88, 0.72, 0.78), float3(0.95, 0.85, 0.88), clump);
+c = lerp(c, float3(0.40, 0.32, 0.26), trunk);
+float rim = pow(1.0 - saturate(dot(n, V)), 3.0) * (1.0 - trunk);
+c = pow(saturate(c), 2.2);
+float lc = dot(c, float3(0.2126, 0.7152, 0.0722));
+return float4(max(lerp(float3(lc, lc, lc), c, PaletteSat), 0.0), rim);
 """
 
 TREE_MESH = f"{ROOT}/SM_FpvAnimeTree"
@@ -703,10 +732,11 @@ def build_tree(force):
         g = Graph(mat)
         c = _custom(g, "FpvAnimeTree", TREE_HLSL, F4, [
             ("R", g.node("MaterialExpressionPerInstanceRandom")), ("VC", g.node("MaterialExpressionVertexColor")),
-            ("VN", g.vertex_normal()), ("WP", g.world_pos()), ("CamPos", g.node("MaterialExpressionCameraPositionWS"))])
+            ("VN", g.vertex_normal()), ("WP", g.world_pos()), ("CamPos", g.node("MaterialExpressionCameraPositionWS")),
+            ("PinkFraction", g.sp("PinkFraction", 0.08, "Look")), ("PaletteSat", g.sp("PaletteSat", 1.0, "Look"))])
         rgb = g.mask(c, r=True, g=True, b=True)
         g.out(rgb, MP.MP_BASE_COLOR)
-        g.out(g.mul(g.mul(rgb, g.mask(c, a=True)), g.sp("RimGlow", 1.2, "Anime")), MP.MP_EMISSIVE_COLOR)
+        g.out(g.mul(g.mul(rgb, g.mask(c, a=True)), g.sp("RimGlow", 0.35, "Look")), MP.MP_EMISSIVE_COLOR)
         g.out(0.9, MP.MP_ROUGHNESS)
         g.out(0.0, MP.MP_METALLIC)
         ok = _finish(mat, g, path)

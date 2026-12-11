@@ -1,5 +1,18 @@
 # Anime render style
 
+v4 art direction: Initial D / Shinkai street reference - muted dusty pastels, realistic window spacing, pale
+curtain walls, grey asphalt / tile pavement, natural greens, 2-tone cel (lit / slightly cool shadow), thin dark
+warm-grey lines that thin out with distance. Saved settings from v1-v3 are migrated once to 2 bands / 1 px lines
+(`AnimeLook=4` in GameUserSettings.ini).
+
+Fast tuning (open the material, change the parameter default, save; PIE picks it up):
+- `PP_FpvToon` (group Toon): `LineDarkness` (line opacity), `LineColor`, `LineColorMix` (1 = pure LineColor,
+  0 = darkened surface colour), `ShadowTint`, `ShadowLevel`, `LitTint`, `Saturation`, `Vibrance`, `DistantLine`,
+  `FadeStart`/`FadeEnd`, `DepthThresh`. Note: `LineColor` is overridden at runtime by ToonLineColor (C++ default
+  0.035, 0.03, 0.028 or GameUserSettings.ini ToonLineColor=R,G,B).
+- `M_FpvAnimeSurface` / `M_FpvAnimeGround` / `M_FpvAnimeFoliage` / `M_FpvAnimeTree` (group Look): `PaletteSat`
+  (1 = authored palette, <1 dustier), `PinkFraction` (foliage + tree, 0.08), `BlossomGlow`, `RimGlow`.
+
 Settings -> DISPLAY -> **Render style = ANIME** (or **F8** in flight). Applies live, saved in `GameUserSettings.ini`
 (`[SentientFPV.Display]`: RenderStyle, ToonOutline, ToonLineWidth, ToonBands, optional ToonLineColor=R,G,B).
 

@@ -6,11 +6,12 @@ Screen-space only, so it works the same on every map.
 
 Per pixel, one Custom HLSL node:
   * cel shading: light = scene colour (exposure removed) / GBuffer diffuse albedo, snapped to 2-4 flat bands
-    (ShadowThresh / LitThresh, absolute luminance units for the anime 9 lux sun), recomposed as albedo x band light
-    with blue-violet shadows and a warm lit band; emissive / reflections the albedo cannot explain are kept; fades
+    (default 2; ShadowThresh / LitThresh in absolute luminance units for the anime 9 lux sun), recomposed as
+    albedo x band light (ShadowLevel x ShadowTint, slightly cool; LitTint); emissive / reflections the albedo cannot explain are kept; fades
     out with distance (CelFadeStart..CelFadeEnd cm) and skips the sky;
-  * outlines: second difference of depth (silhouettes, nearer side) + world-normal creases (close range only),
-    whole-pixel offsets so they never vanish, coloured as the darkened surface colour;
+  * outlines: second difference of inverse depth (silhouettes, nearer side; 0 on planes) + world-normal creases
+    (close range only), whole-pixel offsets, thin dark-neutral ink (LineColor, LineColorMix, LineDarkness),
+    full strength to FadeEnd then a faint DistantLine floor so a far city is not busy;
   * NaN / Inf / invalid depth guards (anything bad falls back to the untouched scene colour).
 Four SceneTexture nodes feed the Custom node so the renderer binds the input, depth, normals and diffuse colour.
 """
@@ -20,13 +21,13 @@ from . import ue
 from .materials import Graph, MEL
 
 PATH = "/Game/Rendering/PP_FpvToon"
-VERSION = 3
+VERSION = 4
 
 HLSL = r"""
-// FpvToon v3, blendable location "Scene Color After DOF": linear HDR, pre-exposed, before bloom / tonemapping.
-// Real cel shading: light = scene colour / GBuffer diffuse albedo (exposure removed), snapped to flat bands,
-// recomposed as albedo x band light (blue-violet shadows, warm lit band). Emissive / reflections the albedo
-// cannot explain are kept on top. Every fetch is clamped by SceneTextureFetch; NaN / Inf / sky are rejected.
+// FpvToon v4, blendable location "Scene Color After DOF": linear HDR, pre-exposed, before bloom / tonemapping.
+// Real cel shading: light = scene colour / GBuffer diffuse albedo (exposure removed), snapped to flat bands
+// (default 2: lit / cool shadow), recomposed as albedo x band light. Emissive / reflections the albedo cannot
+// explain are kept on top. Every fetch is clamped by SceneTextureFetch; NaN / Inf / sky are rejected.
 float3 sc = SceneTextureFetch(PPI_PostProcessInput0, float2(0.0, 0.0)).rgb;
 if (!all(isfinite(sc))) sc = float3(0.0, 0.0, 0.0);
 sc = max(sc, 0.0);
@@ -44,25 +45,24 @@ float s = max(Softness, 0.001);
 float b1 = smoothstep(-s, s, ll - log2(max(ShadowThresh, 1e-3)));
 float b2 = Bands > 2.5 ? smoothstep(-s, s, ll - log2(max(LitThresh, 1e-3))) : b1;
 float b3 = Bands > 3.5 ? smoothstep(-s, s, ll - log2(max(LitThresh * 1.8, 1e-3))) : 0.0;
-float3 Ls = ShadowLevel * float3(0.80, 0.82, 1.20);
-float3 Lm = MidLevel * float3(0.97, 0.97, 1.04);
-float3 Ll = LitLevel * float3(1.07, 1.0, 0.90);
+float3 Ls = ShadowLevel * ShadowTint;
+float3 Ll = LitLevel * LitTint;
+float3 Lm = lerp(Ls, Ll, 0.6);
 float3 L = Bands > 2.5 ? lerp(lerp(Ls, Lm, b1), Ll, b2) : lerp(Ls, Ll, b1);
-L = lerp(L, Ll * 1.18, b3);
+L = lerp(L, Ll * 1.15, b3);
 float3 cel = dif * L * (LitThresh * 1.2) * CelBright;   // absolute units: lit band ~ real sunlit level
-// what the albedo cannot explain: emissive, glass / specular highlights (kept, in pre-exposed units)
 float3 extra = max(sc - dif * min(light, LitThresh * 1.5) / max(invPre, 1e-8), 0.0) * invPre;
 float3 toon = cel + extra;
 float lt = dot(toon, lw);
 float chroma = max(toon.r, max(toon.g, toon.b)) - min(toon.r, min(toon.g, toon.b));
 toon = max(lerp(float3(lt, lt, lt), toon, Saturation + Vibrance * (1.0 - saturate(chroma / max(lt * 2.0, 1e-3)))), 0.0);
-// back to pre-exposed units so the tonemapper sees what it expects
 toon /= max(invPre, 1e-8);
 float celMix = (Ld > 0.004 ? 1.0 : 0.0) * (1.0 - smoothstep(CelFadeStart, CelFadeEnd, dC));
 float3 outc = lerp(sc, toon, celMix);
 
-// Outlines: whole-pixel offsets (never < 1 px, so they cannot vanish), wider up close.
-float w = max(1.0, floor(LineWidth * clamp(4000.0 / dC, 0.75, 1.6) + 0.5));
+// Outlines. Whole-pixel offsets (never < 1 px). Silhouettes from the second difference of INVERSE depth, which is
+// exactly 0 on any plane (plain depth is not, which drew lines on roads / roofs at grazing angles).
+float w = max(1.0, floor(LineWidth * clamp(3000.0 / dC, 0.75, 1.5) + 0.5));
 float dL = SceneTextureFetch(PPI_SceneDepth, float2(-w, 0.0)).r;
 float dR = SceneTextureFetch(PPI_SceneDepth, float2( w, 0.0)).r;
 float dU = SceneTextureFetch(PPI_SceneDepth, float2(0.0, -w)).r;
@@ -70,35 +70,36 @@ float dD = SceneTextureFetch(PPI_SceneDepth, float2(0.0,  w)).r;
 dL = isfinite(dL) ? max(dL, 1.0) : dC; dR = isfinite(dR) ? max(dR, 1.0) : dC;
 dU = isfinite(dU) ? max(dU, 1.0) : dC; dD = isfinite(dD) ? max(dD, 1.0) : dC;
 float dMin = max(min(min(dC, dL), min(min(dR, dU), dD)), 1.0);
-float relD = (abs(dL + dR - 2.0 * dC) + abs(dU + dD - 2.0 * dC)) / dMin;
-float edgeD = saturate((relD - DepthThresh) / max(DepthThresh * 0.5, 1e-4)) * step(dC, dMin * 1.02);
+float relD = dC * (abs(1.0 / dL + 1.0 / dR - 2.0 / dC) + abs(1.0 / dU + 1.0 / dD - 2.0 / dC));
+float edgeD = saturate((relD - DepthThresh) / max(DepthThresh, 1e-4)) * step(dC, dMin * 1.02);
 float3 nL = SceneTextureFetch(PPI_WorldNormal, float2(-w, 0.0)).xyz;
 float3 nR = SceneTextureFetch(PPI_WorldNormal, float2( w, 0.0)).xyz;
 float3 nU = SceneTextureFetch(PPI_WorldNormal, float2(0.0, -w)).xyz;
 float3 nD = SceneTextureFetch(PPI_WorldNormal, float2(0.0,  w)).xyz;
 float nDiff = length(nL - nR) + length(nU - nD);
 float edgeN = isfinite(nDiff) ? saturate((nDiff - NormalThresh) / 0.3) : 0.0;
-float fadeD = 1.0 - smoothstep(FadeStart, FadeEnd, dMin);
-float fadeN = 1.0 - smoothstep(FadeStart * 0.15, FadeStart * 0.6, dMin);
-float edge = saturate(max(edgeD * fadeD, edgeN * fadeN * NormalWeight)) * OutlineStrength;
-// ink = the surface colour, darkened and a bit more saturated, mixed with LineColor
-float li = dot(dif, lw);
-float3 ink = max(lerp(float3(li, li, li), dif, 1.3), 0.0) * InkDarken;
-ink = lerp(ink, LineColor * 0.25, LineColorMix) * LitThresh / max(invPre, 1e-8);
+// full lines up close, a faint DistantLine floor further out, nothing on the far skyline
+float fadeD = max(1.0 - smoothstep(FadeStart, FadeEnd, dMin), DistantLine * (1.0 - smoothstep(FadeEnd, FadeEnd * 4.0, dMin)));
+float fadeN = 1.0 - smoothstep(FadeStart * 0.2, FadeStart, dMin);
+float edge = saturate(max(edgeD * fadeD, edgeN * fadeN * NormalWeight)) * OutlineStrength * LineDarkness;
+// ink: dark neutral LineColor with a hint of the darkened surface colour (LineColorMix = 1 -> pure LineColor)
+float3 ink = lerp(dif * InkDarken, LineColor, LineColorMix) * LitThresh / max(invPre, 1e-8);
 float3 res = lerp(outc, ink, edge);
 return all(isfinite(res)) ? res : sc;
 """
 
 # (name, default) scalar parameters, in the order they become Custom inputs.
 SCALARS = [
-    ("OutlineStrength", 1.0), ("Bands", 3.0), ("LineWidth", 1.0), ("Saturation", 1.2), ("Vibrance", 0.3),
-    ("FadeStart", 30000.0), ("FadeEnd", 250000.0), ("DepthThresh", 0.02), ("NormalThresh", 0.45),
-    ("Softness", 0.06), ("SkyDepth", 6000000.0), ("NormalWeight", 0.6), ("InkDarken", 0.22),
-    ("LineColorMix", 0.2), ("LightScale", 1.0), ("ShadowThresh", 1.35), ("LitThresh", 2.3),
-    ("ShadowLevel", 0.5), ("MidLevel", 0.78), ("LitLevel", 1.0), ("CelBright", 1.0),
-    ("CelFadeStart", 60000.0), ("CelFadeEnd", 250000.0),
+    ("OutlineStrength", 1.0), ("Bands", 2.0), ("LineWidth", 1.0), ("Saturation", 1.0), ("Vibrance", 0.0),
+    ("FadeStart", 8000.0), ("FadeEnd", 60000.0), ("DepthThresh", 0.05), ("NormalThresh", 0.5),
+    ("Softness", 0.04), ("SkyDepth", 6000000.0), ("NormalWeight", 0.5), ("InkDarken", 0.3),
+    ("LineColorMix", 0.75), ("LightScale", 1.0), ("ShadowThresh", 1.35), ("LitThresh", 2.3),
+    ("ShadowLevel", 0.58), ("MidLevel", 0.8), ("LitLevel", 1.0), ("CelBright", 1.0),
+    ("CelFadeStart", 60000.0), ("CelFadeEnd", 250000.0), ("LineDarkness", 0.85), ("DistantLine", 0.3),
 ]
-LINE_COLOR = (0.06, 0.04, 0.12)
+# (name, default) vector parameters (linear), after the scalars.
+VECTORS = [("ShadowTint", (0.88, 0.92, 1.06)), ("LitTint", (1.02, 1.0, 0.97))]
+LINE_COLOR = (0.035, 0.03, 0.028)   # dark warm grey (sRGB ~0.2)
 
 
 def _material():
@@ -138,7 +139,7 @@ def build(force=False):
     custom.set_editor_property("code", HLSL)
     custom.set_editor_property("output_type", unreal.CustomMaterialOutputType.CMOT_FLOAT3)
 
-    names = [n for n, _ in SCALARS] + ["LineColor", "SceneColorRef", "DepthRef", "NormalRef", "DiffuseRef"]
+    names = [n for n, _ in SCALARS] + [n for n, _ in VECTORS] + ["LineColor", "SceneColorRef", "DepthRef", "NormalRef", "DiffuseRef"]
     inputs = []
     for nm in names:
         ci = unreal.CustomInput()
@@ -148,6 +149,8 @@ def build(force=False):
 
     for nm, default in SCALARS:
         g.link(g.sp(nm, default, "Toon"), custom, nm)
+    for nm, default in VECTORS:
+        g.link(g.mask(g.vp(nm, default, "Toon"), r=True, g=True, b=True), custom, nm)
     lc = g.vp("LineColor", LINE_COLOR, "Toon")
     g.link(g.mask(lc, r=True, g=True, b=True), custom, "LineColor")
 

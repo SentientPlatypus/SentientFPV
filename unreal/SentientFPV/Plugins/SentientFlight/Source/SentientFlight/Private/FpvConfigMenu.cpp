@@ -1574,7 +1574,7 @@ TSharedRef<SWidget> SFpvConfigMenu::BuildDisplayTab()
 		[Display]() { const UFpvDisplaySubsystem* D = Display(); return D ? D->GetToonLineWidth() : 0.8f; },
 		[Display](float V) { if (UFpvDisplaySubsystem* D = Display()) { D->SetToonLineWidth(V); } });
 	TSharedRef<SFpvValueField> BandsField = FpvField(200.0f, FpvNumSpec(2.0f, 4.0f, 1.0f, 0),
-		[Display]() { const UFpvDisplaySubsystem* D = Display(); return D ? static_cast<float>(D->GetToonBands()) : 3.0f; },
+		[Display]() { const UFpvDisplaySubsystem* D = Display(); return D ? static_cast<float>(D->GetToonBands()) : 2.0f; },
 		[Display](float V) { if (UFpvDisplaySubsystem* D = Display()) { D->SetToonBands(FMath::RoundToInt(V)); } });
 
 	auto ToonRow = [](const TCHAR* Label, const TSharedRef<SFpvValueField>& Field, const TCHAR* Hint) -> TSharedRef<SWidget>
