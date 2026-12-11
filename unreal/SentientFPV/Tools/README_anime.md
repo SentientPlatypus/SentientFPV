@@ -1,20 +1,37 @@
-# Anime / cartoon render style
+# Anime render style
 
-Settings -> DISPLAY -> **Render style = ANIME** (or **F8** in flight). Ink outlines (depth + world-normal edges, distance-aware
-width and fade) and cel shading (2-4 flat light bands, a little extra saturation, sky/haze left smooth). Screen-space post
-process: cost does not depend on instance counts, so it works on every map. Settings persist in `GameUserSettings.ini`
-(section `[SentientFPV.Display]`: RenderStyle, ToonOutline, ToonLineWidth, ToonBands, optional ToonLineColor=R,G,B) and apply live.
+Settings -> DISPLAY -> **Render style = ANIME** (or **F8** in flight). Applies live, saved in `GameUserSettings.ini`
+(`[SentientFPV.Display]`: RenderStyle, ToonOutline, ToonLineWidth, ToonBands, optional ToonLineColor=R,G,B).
 
-## One-time: generate the material (Content/ is not in git)
+What switches on:
+- **World restyle** (runtime, no map rebuild): every mesh slot whose material derives from the map masters
+  (M_FpvTriplanar / M_FpvProp / M_FpvTerrain(VC) / M_FpvFoliage / M_FpvWater) gets a dynamic instance of an anime master
+  from `/Game/Rendering/Anime`. Building kit materials become pastel procedural facades (palette per building via
+  PerInstanceRandom; window grid with frames, shutters, balconies, AC units, storefront awnings, cornices; roofs with
+  parapets, AC boxes, water tanks); glass towers get curtain walls; roads get blue-grey asphalt, lane lines and zebra
+  crossings; ground gets brick sidewalks / cel grass; foliage goes saturated green with some cherry-blossom trees.
+  Kind is picked from the kit material name (`fac_*`, `roof_*`, `road`, `*_glass`...).
+- **Sky / light**: a painted sky dome (gradient + cel cumulus) replaces the sky and volumetric clouds, the sun moves to
+  a warm afternoon (9 lux, 40 deg, 5300 K, crisp shadows), fog thins out, volumetric fog off. Night maps become day.
+- **Post-process** (`PP_FpvToon`): coloured ink outlines (darkened surface colour; silhouettes strong, creases weak and
+  close-range only), cel bands with blue-violet shadows / warm highlights, saturation + vibrance, soft glow, bloom.
+Switching back restores every original material, the sun, fog, clouds and sky.
+
+## One-time: generate the assets (Content/ is not in git)
+
+Close the editor first, then in PowerShell:
 
 ```powershell
 cd D:\Code\SentientFPV\unreal\SentientFPV
 $env:FPV_QUIT = "1"
-& "D:\Epic\UE_5.8\Engine\Binaries\Win64\UnrealEditor-Cmd.exe" "D:\Code\SentientFPV\unreal\SentientFPV\SentientFPV.uproject" -ExecutePythonScript="D:\Code\SentientFPV\unreal\SentientFPV\Tools\build_toon.py" -unattended -nosplash -stdout -FullStdOutLogOutput
+$env:FPV_ANIME_FORCE = "1"
+& "D:\Epic\UE_5.8\Engine\Binaries\Win64\UnrealEditor-Cmd.exe" "D:\Code\SentientFPV\unreal\SentientFPV\SentientFPV.uproject" -ExecutePythonScript="D:\Code\SentientFPV\unreal\SentientFPV\Tools\build_anime.py" -unattended -nosplash -stdout -FullStdOutLogOutput
+Remove-Item Env:FPV_QUIT
+Remove-Item Env:FPV_ANIME_FORCE
 ```
 
-Creates `/Game/Rendering/PP_FpvToon` (also created by `build_maps.py`). Log: `Saved\Logs\FpvBuildToon.log`.
-Force a rebuild: `$env:FPV_TOON_FORCE = "1"`. If the asset is missing the DISPLAY tab says so instead of failing.
+Log: `Saved\Logs\FpvBuildAnime.log` (look for "FAILED" and for shader errors mentioning FpvAnime / FpvToon).
+`build_toon.py` still works (same script). `build_maps.py` also builds these. Maps do NOT need rebuilding.
 
-Tuning on the asset (Material parameters): OutlineStrength, Bands, LineWidth, LineColor, Saturation, FadeStart/FadeEnd (cm,
-where lines fade out), DepthThresh, NormalThresh, Softness, SkyDepth.
+Tuning: PP_FpvToon parameters (LineWidth, NormalWeight, InkDarken, LineColorMix, HueShift, Saturation, Vibrance, Glow,
+FadeStart/FadeEnd...) and M_FpvAnimeSky (SkyBrightness, CloudCoverage) are material parameters.

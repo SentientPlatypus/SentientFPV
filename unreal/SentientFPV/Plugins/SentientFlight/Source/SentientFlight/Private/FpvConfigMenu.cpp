@@ -1571,7 +1571,7 @@ TSharedRef<SWidget> SFpvConfigMenu::BuildDisplayTab()
 		[Display]() { const UFpvDisplaySubsystem* D = Display(); return D ? D->GetToonOutline() : 1.0f; },
 		[Display](float V) { if (UFpvDisplaySubsystem* D = Display()) { D->SetToonOutline(V); } });
 	TSharedRef<SFpvValueField> LineWidthField = FpvField(200.0f, FpvNumSpec(0.5f, 3.0f, 0.1f, 1),
-		[Display]() { const UFpvDisplaySubsystem* D = Display(); return D ? D->GetToonLineWidth() : 1.0f; },
+		[Display]() { const UFpvDisplaySubsystem* D = Display(); return D ? D->GetToonLineWidth() : 0.8f; },
 		[Display](float V) { if (UFpvDisplaySubsystem* D = Display()) { D->SetToonLineWidth(V); } });
 	TSharedRef<SFpvValueField> BandsField = FpvField(200.0f, FpvNumSpec(2.0f, 4.0f, 1.0f, 0),
 		[Display]() { const UFpvDisplaySubsystem* D = Display(); return D ? static_cast<float>(D->GetToonBands()) : 3.0f; },
@@ -1625,7 +1625,7 @@ TSharedRef<SWidget> SFpvConfigMenu::BuildDisplayTab()
 				]
 				+ SVerticalBox::Slot().AutoHeight().Padding(FMargin(0.0f, 10.0f, 0.0f, 4.0f))
 				[
-					ToonRow(TEXT("Render style (F8)"), StyleField, TEXT("Anime: cel shading + ink outlines, screen-space, works on every map. Saved, applies live."))
+					ToonRow(TEXT("Render style (F8)"), StyleField, TEXT("Anime: painted sky, pastel buildings with windows, cel shading and ink outlines. Saved, applies live."))
 				]
 				+ SVerticalBox::Slot().AutoHeight().Padding(FMargin(0.0f, 4.0f))
 				[

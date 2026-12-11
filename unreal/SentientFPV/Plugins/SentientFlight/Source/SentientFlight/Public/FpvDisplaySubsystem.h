@@ -7,15 +7,25 @@
 class UGameViewportClient;
 class UMaterialInstanceDynamic;
 class APostProcessVolume;
+class AStaticMeshActor;
+class UMaterialInterface;
+class UMeshComponent;
+class USceneComponent;
+class UDirectionalLightComponent;
+class UExponentialHeightFogComponent;
+class USkyLightComponent;
 
 /**
  * In-game display controls (game / PIE worlds only):
  *   F6  cycles the graphics preset Low / Medium / High / Epic (engine scalability + screen percentage),
  *       saved to GameUserSettings.ini and re-applied on every map load. Default: High.
  *   F7  cycles the engine stats overlay: off -> stat fps -> + stat unit -> + stat unitgraph -> off.
- *   F8  toggles the render style Realistic / Anime (cel shading + ink outlines, screen-space post-process,
- *       material /Game/Rendering/PP_FpvToon built by Tools/build_toon.py). Style, outline strength, line width
- *       and shade bands are saved with the quality level and apply live.
+ *   F8  toggles the render style Realistic / Anime. Anime = post-process (/Game/Rendering/PP_FpvToon: coloured ink
+ *       outlines, hue-shifted cel bands, glow) + world restyle: every mesh slot using one of the map masters is
+ *       swapped to an anime master (/Game/Rendering/Anime: pastel procedural facades, roads with lane lines,
+ *       saturated foliage / ground / water), a painted sky dome replaces the sky and clouds, and the sun moves to
+ *       a warm afternoon. Everything is restored when switching back. Assets: Tools/build_anime.py.
+ *       Style, outline strength, line width and shade bands are saved with the quality level and apply live.
  * F1-F5 are taken by the engine's debug view modes in PIE (F1 = wireframe), hence F6/F7.
  */
 UCLASS()
@@ -51,6 +61,8 @@ public:
 	void SetToonBands(int32 Value);
 	/** Anime selected but /Game/Rendering/PP_FpvToon has not been generated (or failed to load). */
 	bool IsToonMaterialMissing() const;
+	/** Anime selected but the /Game/Rendering/Anime world materials have not been generated. */
+	bool IsAnimeWorldMissing() const { return RenderStyle == 1 && bAnimeMastersMissing; }
 	FString GetToonStatus() const;
 
 protected:
@@ -64,12 +76,19 @@ private:
 	bool EnsureToonObjects();
 	void ApplyToon();
 
+	// Anime world restyle (FpvDisplayAnime.cpp)
+	void ApplyAnimeWorld(bool bOn);
+	UMaterialInterface* AnimeMaterialFor(UMaterialInterface* Original);
+	UMaterialInterface* LoadAnimeMaster(int32 Index);
+	void SetAnimeLighting(bool bOn);
+	void SetAnimeSky(bool bOn);
+
 	int32 QualityLevel = 2;
 	float SmoothedFrameSeconds = 1.0f / 60.0f;
 
 	int32 RenderStyle = 0;
 	float ToonOutline = 1.0f;
-	float ToonLineWidth = 1.0f;
+	float ToonLineWidth = 0.8f;
 	int32 ToonBands = 3;
 	FLinearColor ToonLineColor = FLinearColor(0.015f, 0.012f, 0.03f);
 	bool bToonLoadFailed = false;
@@ -79,4 +98,46 @@ private:
 
 	UPROPERTY(Transient)
 	TObjectPtr<APostProcessVolume> ToonVolume;
+
+	bool bAnimeWorldOn = false;
+	bool bAnimeMastersMissing = false;
+
+	/** Original material -> anime replacement (null = leave as is). Keys also keep the originals alive. */
+	UPROPERTY(Transient)
+	TMap<TObjectPtr<UMaterialInterface>, TObjectPtr<UMaterialInterface>> AnimeMaterials;
+
+	/** Surface, Ground, Foliage, Water, Sky (null until loaded / when missing). */
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<UMaterialInterface>> AnimeMasters;
+
+	UPROPERTY(Transient)
+	TObjectPtr<AStaticMeshActor> AnimeSky;
+
+	struct FAnimeSlotSwap
+	{
+		TWeakObjectPtr<UMeshComponent> Component;
+		int32 Slot = 0;
+		TWeakObjectPtr<UMaterialInterface> Original;
+	};
+	TArray<FAnimeSlotSwap> AnimeSwaps;
+
+	struct FAnimeLightSave
+	{
+		bool bSaved = false;
+		TWeakObjectPtr<UDirectionalLightComponent> Sun;
+		FRotator SunRotation = FRotator::ZeroRotator;
+		float SunIntensity = 0.0f;
+		float SunTemperature = 6500.0f;
+		bool bSunUseTemperature = false;
+		float SunAngle = 0.5f;
+		float SunVolumetric = 1.0f;
+		TWeakObjectPtr<UExponentialHeightFogComponent> Fog;
+		float FogDensity = 0.0f;
+		FLinearColor FogColor = FLinearColor::White;
+		bool bVolumetricFog = false;
+		TWeakObjectPtr<USkyLightComponent> SkyLight;
+		float SkyLightIntensity = 1.0f;
+		TArray<TWeakObjectPtr<USceneComponent>> HiddenClouds;
+	};
+	FAnimeLightSave AnimeLight;
 };

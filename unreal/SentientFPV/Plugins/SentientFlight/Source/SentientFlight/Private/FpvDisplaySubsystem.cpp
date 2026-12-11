@@ -52,6 +52,13 @@ void UFpvDisplaySubsystem::OnWorldBeginPlay(UWorld& InWorld)
 	ToonMaterial = nullptr;
 	ToonVolume = nullptr;
 	bToonLoadFailed = false;
+	bAnimeWorldOn = false;
+	bAnimeMastersMissing = false;
+	AnimeMaterials.Reset();
+	AnimeMasters.Reset();
+	AnimeSwaps.Reset();
+	AnimeSky = nullptr;
+	AnimeLight = FAnimeLightSave();
 	LoadToonSettings();
 	ApplyToon();
 }
@@ -65,7 +72,7 @@ void UFpvDisplaySubsystem::LoadToonSettings()
 	int32 Style = 0;
 	int32 Bands = 3;
 	float Outline = 1.0f;
-	float Width = 1.0f;
+	float Width = 0.8f;
 	GConfig->GetInt(FpvDisplayIniSection, TEXT("RenderStyle"), Style, GGameUserSettingsIni);
 	GConfig->GetInt(FpvDisplayIniSection, TEXT("ToonBands"), Bands, GGameUserSettingsIni);
 	GConfig->GetFloat(FpvDisplayIniSection, TEXT("ToonOutline"), Outline, GGameUserSettingsIni);
@@ -143,6 +150,22 @@ bool UFpvDisplaySubsystem::EnsureToonObjects()
 		ToonVolume->BlendWeight = 0.0f;
 		ToonVolume->bEnabled = false;
 		ToonVolume->Settings.AddBlendable(ToonMaterial, 1.0f);
+
+		// Anime grade (only while the volume is weighted in): daylight exposure for the anime sun, bloom,
+		// saturation, blue-violet shadows and warm highlights.
+		FPostProcessSettings& S = ToonVolume->Settings;
+		S.bOverride_AutoExposureBias = true;
+		S.AutoExposureBias = 0.4f;
+		S.bOverride_BloomIntensity = true;
+		S.BloomIntensity = 0.9f;
+		S.bOverride_ColorSaturation = true;
+		S.ColorSaturation = FVector4(1.12, 1.12, 1.12, 1.0);
+		S.bOverride_ColorGainShadows = true;
+		S.ColorGainShadows = FVector4(0.92, 0.95, 1.08, 1.0);
+		S.bOverride_ColorGainHighlights = true;
+		S.ColorGainHighlights = FVector4(1.04, 1.0, 0.94, 1.0);
+		S.bOverride_VignetteIntensity = true;
+		S.VignetteIntensity = 0.2f;
 	}
 	return ToonMaterial && ToonVolume;
 }
@@ -152,6 +175,7 @@ void UFpvDisplaySubsystem::ApplyToon()
 	const bool bAnime = RenderStyle == 1;
 	if (bAnime && !EnsureToonObjects())
 	{
+		ApplyAnimeWorld(true); // the world restyle does not depend on the post-process material
 		return;
 	}
 	if (ToonMaterial)
@@ -166,12 +190,14 @@ void UFpvDisplaySubsystem::ApplyToon()
 		ToonVolume->BlendWeight = bAnime ? 1.0f : 0.0f;
 		ToonVolume->bEnabled = bAnime;
 	}
+	ApplyAnimeWorld(bAnime);
 }
 
 void UFpvDisplaySubsystem::SetRenderStyle(int32 Style)
 {
 	RenderStyle = FMath::Clamp(Style, 0, 1);
 	bToonLoadFailed = false; // retry the load after the user generated the material
+	bAnimeMastersMissing = false;
 	ApplyToon();
 	SaveToonSettings();
 }
@@ -199,18 +225,18 @@ void UFpvDisplaySubsystem::SetToonBands(int32 Value)
 
 bool UFpvDisplaySubsystem::IsToonMaterialMissing() const
 {
-	return RenderStyle == 1 && bToonLoadFailed;
+	return RenderStyle == 1 && (bToonLoadFailed || bAnimeMastersMissing);
 }
 
 FString UFpvDisplaySubsystem::GetToonStatus() const
 {
 	if (RenderStyle != 1)
 	{
-		return TEXT("Realistic. Anime = cel shading + ink outlines (F8 toggles).");
+		return TEXT("Realistic. Anime = painted sky, pastel facades, cel shading, ink outlines (F8 toggles).");
 	}
-	if (bToonLoadFailed)
+	if (bToonLoadFailed || bAnimeMastersMissing)
 	{
-		return TEXT("ANIME MATERIAL MISSING: generate /Game/Rendering/PP_FpvToon with Tools/build_toon.py (Tools/README_anime.md).");
+		return TEXT("ANIME ASSETS MISSING: run Tools/build_anime.py once in the editor (Tools/README_anime.md).");
 	}
 	return FString::Printf(TEXT("Anime: %d bands, outline %.0f%%, line width %.1f px."), ToonBands, ToonOutline * 100.0f, ToonLineWidth);
 }

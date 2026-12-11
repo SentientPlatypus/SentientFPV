@@ -22,15 +22,16 @@ from . import ue
 from .materials import Graph, MEL
 
 PATH = "/Game/Rendering/PP_FpvToon"
-VERSION = 1
+VERSION = 2
 
 HLSL = r"""
-// FpvToon: ink outlines + cel shading (post tonemap).
+// FpvToon v2: coloured ink outlines + hue-shifted cel shading + soft glow (post tonemap).
 float3 col = SceneTextureFetch(PPI_PostProcessInput0, float2(0.0, 0.0)).rgb;
 float dC = SceneTextureFetch(PPI_SceneDepth, float2(0.0, 0.0)).r;
+float3 lw = float3(0.2126, 0.7152, 0.0722);
 
-// Distance-aware width: full width inside ~30 m, thinning to 45% beyond ~65 m.
-float w = LineWidth * clamp(3000.0 / max(dC, 1.0), 0.45, 1.0);
+// Distance-aware width: full width inside ~25 m, thinning to half beyond ~50 m.
+float w = LineWidth * clamp(2500.0 / max(dC, 1.0), 0.5, 1.0);
 
 float dL = SceneTextureFetch(PPI_SceneDepth, float2(-w, 0.0)).r;
 float dR = SceneTextureFetch(PPI_SceneDepth, float2( w, 0.0)).r;
@@ -38,26 +39,30 @@ float dU = SceneTextureFetch(PPI_SceneDepth, float2(0.0, -w)).r;
 float dD = SceneTextureFetch(PPI_SceneDepth, float2(0.0,  w)).r;
 float dMin = max(min(min(dC, dL), min(min(dR, dU), dD)), 1.0);
 
-// Silhouettes: second difference ignores smooth slopes; draw on the nearer side only.
+// Silhouettes (strong): second difference of depth, drawn on the nearer side only.
 float relD = (abs(dL + dR - 2.0 * dC) + abs(dU + dD - 2.0 * dC)) / dMin;
 float edgeD = saturate((relD - DepthThresh) / max(DepthThresh * 2.0, 0.0001));
 edgeD *= step(dC, dMin * 1.02);
 
-// Creases: world normals either side of the pixel.
+// Creases (weaker, and only up close so dense far geometry stays clean).
 float3 nL = SceneTextureFetch(PPI_WorldNormal, float2(-w, 0.0)).xyz;
 float3 nR = SceneTextureFetch(PPI_WorldNormal, float2( w, 0.0)).xyz;
 float3 nU = SceneTextureFetch(PPI_WorldNormal, float2(0.0, -w)).xyz;
 float3 nD = SceneTextureFetch(PPI_WorldNormal, float2(0.0,  w)).xyz;
 float edgeN = saturate((length(nL - nR) + length(nU - nD) - NormalThresh) / 0.6);
 
-// Distance fades: creases die out first (dense far geometry), silhouettes last.
 float fadeD = 1.0 - smoothstep(FadeStart, FadeEnd, dMin);
-float fadeN = 1.0 - smoothstep(FadeStart * 0.3, FadeEnd * 0.4, dMin);
-float edge = saturate(max(edgeD * fadeD, edgeN * fadeN)) * OutlineStrength;
+float fadeN = 1.0 - smoothstep(FadeStart * 0.15, FadeEnd * 0.12, dMin);
+float edge = saturate(max(edgeD * fadeD, edgeN * fadeN * NormalWeight)) * OutlineStrength;
 
-// Cel shading: Bands flat luminance levels with soft steps at the band borders.
+// Soft glow: four wide taps of the bright parts.
+float3 g4 = SceneTextureFetch(PPI_PostProcessInput0, float2(-6.0, -3.0)).rgb + SceneTextureFetch(PPI_PostProcessInput0, float2(6.0, 3.0)).rgb
+          + SceneTextureFetch(PPI_PostProcessInput0, float2(3.0, -6.0)).rgb + SceneTextureFetch(PPI_PostProcessInput0, float2(-3.0, 6.0)).rgb;
+float3 glow = max(g4 * 0.25 - 0.72, 0.0) * Glow;
+
+// Cel shading: Bands flat luminance levels, soft steps at the borders.
 bool sky = dC > SkyDepth;
-float lum = dot(col, float3(0.2126, 0.7152, 0.0722));
+float lum = dot(col, lw);
 float n = clamp(Bands, 2.0, 4.0);
 float t = saturate(lum) * n;
 float level = 0.0;
@@ -66,26 +71,37 @@ level += smoothstep(2.0 - Softness, 2.0 + Softness, t);
 level += (n > 2.5) ? smoothstep(3.0 - Softness, 3.0 + Softness, t) : 0.0;
 level += (n > 3.5) ? smoothstep(4.0 - Softness, 4.0 + Softness, t) : 0.0;
 float lq = (level + 0.5) / n;
-// Keep dark scenes dark: never lift or crush by more than the ratio limits.
 float ratio = clamp(lq / max(lum, 0.02), 0.65, 1.6);
 float3 toon = col * ratio;
-float lumT = dot(toon, float3(0.2126, 0.7152, 0.0722));
-toon = lerp(float3(lumT, lumT, lumT), toon, Saturation);
+// Hue-shifted shading: shadow bands lean blue-violet, the lit band warm.
+float band01 = saturate(level / max(n - 1.0, 1.0));
+float3 shade = lerp(lerp(float3(1.0, 1.0, 1.0), float3(0.90, 0.92, 1.08), HueShift),
+                    lerp(float3(1.0, 1.0, 1.0), float3(1.05, 1.01, 0.94), HueShift), band01);
+toon *= shade;
+// Saturation + vibrance (boosts dull colours more than already-saturated ones).
+float lumT = dot(toon, lw);
+float chroma = max(toon.r, max(toon.g, toon.b)) - min(toon.r, min(toon.g, toon.b));
+toon = lerp(float3(lumT, lumT, lumT), toon, Saturation + Vibrance * (1.0 - saturate(chroma * 2.0)));
 
-// Fade cel shading out with distance so haze stays smooth; sky keeps its own gradient.
 float celMix = sky ? 0.0 : (1.0 - smoothstep(FadeEnd * 0.5, FadeEnd * 3.0, dC));
-float3 outc = lerp(col, toon, celMix);
-outc = lerp(outc, LineColor, edge);
-return outc;
+float3 outc = lerp(col, toon, celMix) + glow;
+
+// Coloured ink: the surface colour darkened and saturated, mixed with LineColor.
+float3 ink = col * InkDarken;
+float li = dot(ink, lw);
+ink = lerp(float3(li, li, li), ink, 1.5);
+ink = lerp(ink, LineColor, LineColorMix);
+return lerp(outc, ink, edge);
 """
 
 # (name, default) scalar parameters, in the order they become Custom inputs.
 SCALARS = [
-    ("OutlineStrength", 1.0), ("Bands", 3.0), ("LineWidth", 1.0), ("Saturation", 1.18),
-    ("FadeStart", 40000.0), ("FadeEnd", 450000.0), ("DepthThresh", 0.03), ("NormalThresh", 0.45),
-    ("Softness", 0.07), ("SkyDepth", 6000000.0),
+    ("OutlineStrength", 1.0), ("Bands", 3.0), ("LineWidth", 0.8), ("Saturation", 1.22),
+    ("FadeStart", 40000.0), ("FadeEnd", 450000.0), ("DepthThresh", 0.03), ("NormalThresh", 0.5),
+    ("Softness", 0.06), ("SkyDepth", 6000000.0), ("NormalWeight", 0.45), ("InkDarken", 0.35),
+    ("LineColorMix", 0.25), ("HueShift", 1.0), ("Vibrance", 0.35), ("Glow", 0.6),
 ]
-LINE_COLOR = (0.015, 0.012, 0.03)
+LINE_COLOR = (0.06, 0.04, 0.12)
 
 
 def _material():

@@ -21,8 +21,9 @@ def main():
     names = [n.strip() for n in (",".join(args) + "," + env).split(",") if n.strip()]
     ok = pipeline.run(names or None)
     try:
-        from fpvmaps import toon
-        toon.build()  # anime post-process material (skipped when already current)
+        from fpvmaps import anime, toon
+        toon.build()   # anime render style: post-process + world materials (skipped when already current)
+        anime.build()
     except Exception as e:  # never fail a map build over the optional render style
         print("SentientFPV build_maps: anime material not built: %s" % e)
     print("SentientFPV build_maps: " + ("OK" if ok else "FINISHED WITH ERRORS (see Saved/Logs/FpvBuildMaps.log)"))
