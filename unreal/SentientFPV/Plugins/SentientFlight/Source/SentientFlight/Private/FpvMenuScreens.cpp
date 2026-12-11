@@ -237,7 +237,7 @@ FReply SFpvMenuRoot::OnKeyDown(const FGeometry& MyGeometry, const FKeyEvent& InK
 	HeldKeys.Add(Key);
 
 	const bool bPauseBase = Stack.Num() == 1 && Stack[0] == EFpvMenuScreen::Pause;
-	const bool bBack = Key == EKeys::Escape || Key == EKeys::Gamepad_FaceButton_Right || Key == EKeys::Virtual_Back
+	const bool bBack = Key == EKeys::Escape || Key == EKeys::Gamepad_FaceButton_Right || Key == EKeys::Virtual_Gamepad_Back.GetVirtualKey()
 		|| (bPauseBase && (Key == EKeys::P || Key == EKeys::Gamepad_Special_Right));
 	if (bBack)
 	{

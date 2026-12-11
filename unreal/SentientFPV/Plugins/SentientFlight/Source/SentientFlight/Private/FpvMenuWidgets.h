@@ -51,12 +51,12 @@ namespace FpvMenuStyle
 
 inline bool FpvIsAcceptKey(const FKey& Key)
 {
-	return Key == EKeys::Enter || Key == EKeys::SpaceBar || Key == EKeys::Gamepad_FaceButton_Bottom || Key == EKeys::Virtual_Accept;
+	return Key == EKeys::Enter || Key == EKeys::SpaceBar || Key == EKeys::Gamepad_FaceButton_Bottom || Key == EKeys::Virtual_Gamepad_Accept.GetVirtualKey();
 }
 
 inline bool FpvIsBackKey(const FKey& Key)
 {
-	return Key == EKeys::Escape || Key == EKeys::Gamepad_FaceButton_Right || Key == EKeys::Virtual_Back;
+	return Key == EKeys::Escape || Key == EKeys::Gamepad_FaceButton_Right || Key == EKeys::Virtual_Gamepad_Back.GetVirtualKey();
 }
 
 inline FString FpvFormat(float Value, int32 Decimals)

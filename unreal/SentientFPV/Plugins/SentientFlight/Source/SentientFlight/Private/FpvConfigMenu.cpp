@@ -828,7 +828,7 @@ FReply SFpvConfigMenu::OnKeyDown(const FGeometry& MyGeometry, const FKeyEvent& I
 	const bool bText = IsTextEntryFocused();
 
 	if (Key == EKeys::Escape || Key == EKeys::Gamepad_Special_Right || Key == EKeys::Gamepad_Special_Left
-		|| Key == EKeys::Gamepad_FaceButton_Right || Key == EKeys::Virtual_Back || (!bText && Key == EKeys::P))
+		|| Key == EKeys::Gamepad_FaceButton_Right || Key == EKeys::Virtual_Gamepad_Back.GetVirtualKey() || (!bText && Key == EKeys::P))
 	{
 		Close();
 		return FReply::Handled();
