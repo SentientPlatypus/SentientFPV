@@ -1564,6 +1564,33 @@ TSharedRef<SWidget> SFpvConfigMenu::BuildDisplayTab()
 		[Display](float V) { if (UFpvDisplaySubsystem* D = Display()) { D->SetQualityLevel(FMath::RoundToInt(V)); } });
 	TabFirstFocus[TabDisplay] = QualityField;
 
+	TSharedRef<SFpvValueField> StyleField = FpvField(200.0f, FpvOptSpec({ TEXT("REALISTIC"), TEXT("ANIME") }),
+		[Display]() { const UFpvDisplaySubsystem* D = Display(); return D ? static_cast<float>(D->GetRenderStyle()) : 0.0f; },
+		[Display](float V) { if (UFpvDisplaySubsystem* D = Display()) { D->SetRenderStyle(FMath::RoundToInt(V)); } });
+	TSharedRef<SFpvValueField> OutlineField = FpvField(200.0f, FpvNumSpec(0.0f, 1.0f, 0.05f, 2),
+		[Display]() { const UFpvDisplaySubsystem* D = Display(); return D ? D->GetToonOutline() : 1.0f; },
+		[Display](float V) { if (UFpvDisplaySubsystem* D = Display()) { D->SetToonOutline(V); } });
+	TSharedRef<SFpvValueField> LineWidthField = FpvField(200.0f, FpvNumSpec(0.5f, 3.0f, 0.1f, 1),
+		[Display]() { const UFpvDisplaySubsystem* D = Display(); return D ? D->GetToonLineWidth() : 1.0f; },
+		[Display](float V) { if (UFpvDisplaySubsystem* D = Display()) { D->SetToonLineWidth(V); } });
+	TSharedRef<SFpvValueField> BandsField = FpvField(200.0f, FpvNumSpec(2.0f, 4.0f, 1.0f, 0),
+		[Display]() { const UFpvDisplaySubsystem* D = Display(); return D ? static_cast<float>(D->GetToonBands()) : 3.0f; },
+		[Display](float V) { if (UFpvDisplaySubsystem* D = Display()) { D->SetToonBands(FMath::RoundToInt(V)); } });
+
+	auto ToonRow = [](const TCHAR* Label, const TSharedRef<SFpvValueField>& Field, const TCHAR* Hint) -> TSharedRef<SWidget>
+	{
+		return SNew(SHorizontalBox)
+			+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(FMargin(0.0f, 0.0f, 16.0f, 0.0f))
+			[
+				SNew(SBox).WidthOverride(180.0f) [ FpvLabel(Label, 13, FpvMenuStyle::Text, true) ]
+			]
+			+ SHorizontalBox::Slot().AutoWidth() [ Field ]
+			+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(FMargin(16.0f, 0.0f, 0.0f, 0.0f))
+			[
+				FpvLabel(Hint, 11)
+			];
+	};
+
 	TSharedRef<SFpvButton> StatsButton = SNew(SFpvButton)
 		.Text(FText::FromString(TEXT("CYCLE FPS / STATS OVERLAY")))
 		.MinWidth(260.0f)
@@ -1595,6 +1622,38 @@ TSharedRef<SWidget> SFpvConfigMenu::BuildDisplayTab()
 						SNew(SBox).WidthOverride(180.0f) [ FpvLabel(TEXT("Stats overlay (F7)"), 13, FpvMenuStyle::Text, true) ]
 					]
 					+ SHorizontalBox::Slot().AutoWidth() [ StatsButton ]
+				]
+				+ SVerticalBox::Slot().AutoHeight().Padding(FMargin(0.0f, 10.0f, 0.0f, 4.0f))
+				[
+					ToonRow(TEXT("Render style (F8)"), StyleField, TEXT("Anime: cel shading + ink outlines, screen-space, works on every map. Saved, applies live."))
+				]
+				+ SVerticalBox::Slot().AutoHeight().Padding(FMargin(0.0f, 4.0f))
+				[
+					ToonRow(TEXT("Outline strength"), OutlineField, TEXT("0 = no ink lines. Lines fade out over long distances so far-away cities stay clean."))
+				]
+				+ SVerticalBox::Slot().AutoHeight().Padding(FMargin(0.0f, 4.0f))
+				[
+					ToonRow(TEXT("Outline width"), LineWidthField, TEXT("Pixels at close range; thins with distance."))
+				]
+				+ SVerticalBox::Slot().AutoHeight().Padding(FMargin(0.0f, 4.0f))
+				[
+					ToonRow(TEXT("Shade bands"), BandsField, TEXT("Flat light levels (2-4)."))
+				]
+				+ SVerticalBox::Slot().AutoHeight().Padding(FMargin(0.0f, 4.0f, 0.0f, 0.0f))
+				[
+					SNew(STextBlock)
+					.Text_Lambda([Display]()
+					{
+						const UFpvDisplaySubsystem* D = Display();
+						return FText::FromString(D ? D->GetToonStatus() : FString(TEXT("-")));
+					})
+					.ColorAndOpacity_Lambda([Display]()
+					{
+						const UFpvDisplaySubsystem* D = Display();
+						return (D && D->IsToonMaterialMissing()) ? FSlateColor(FLinearColor(1.0f, 0.45f, 0.2f)) : FSlateColor(FpvMenuStyle::Dim);
+					})
+					.Font(FpvMenuStyle::Font(11))
+					.AutoWrapText(true)
 				]
 				+ SVerticalBox::Slot().AutoHeight().Padding(FMargin(0.0f, 14.0f, 0.0f, 0.0f))
 				[

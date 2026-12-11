@@ -20,6 +20,11 @@ def main():
     env = os.environ.get("FPV_MAPS", "")
     names = [n.strip() for n in (",".join(args) + "," + env).split(",") if n.strip()]
     ok = pipeline.run(names or None)
+    try:
+        from fpvmaps import toon
+        toon.build()  # anime post-process material (skipped when already current)
+    except Exception as e:  # never fail a map build over the optional render style
+        print("SentientFPV build_maps: anime material not built: %s" % e)
     print("SentientFPV build_maps: " + ("OK" if ok else "FINISHED WITH ERRORS (see Saved/Logs/FpvBuildMaps.log)"))
     if os.environ.get("FPV_QUIT", "") == "1":
         import unreal
