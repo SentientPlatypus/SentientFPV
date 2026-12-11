@@ -58,6 +58,9 @@ void UFpvDisplaySubsystem::OnWorldBeginPlay(UWorld& InWorld)
 	AnimeMasters.Reset();
 	AnimeSwaps.Reset();
 	AnimeSky = nullptr;
+	AnimeTreeMesh = nullptr;
+	AnimeTreeCache.Reset();
+	AnimeTreeSwaps.Reset();
 	AnimeLight = FAnimeLightSave();
 	LoadToonSettings();
 	ApplyToon();
@@ -151,21 +154,22 @@ bool UFpvDisplaySubsystem::EnsureToonObjects()
 		ToonVolume->bEnabled = false;
 		ToonVolume->Settings.AddBlendable(ToonMaterial, 1.0f);
 
-		// Anime grade (only while the volume is weighted in): daylight exposure for the anime sun, bloom,
-		// saturation, blue-violet shadows and warm highlights.
+		// Anime grade (only while the volume is weighted in). The cel pass (PP_FpvToon) does the saturation and the
+		// blue-violet shadows; here: exposure one stop under v2 (whites were blowing out), moderate bloom, and no
+		// Lumen reflections - the anime glass reflects the painted sky through the sky light instead, and Lumen
+		// screen-traced reflections on glossy glass were the black flashes when turning fast (off-screen /
+		// disoccluded rays falling back to a surface cache that small city instances are excluded from).
 		FPostProcessSettings& S = ToonVolume->Settings;
 		S.bOverride_AutoExposureBias = true;
-		S.AutoExposureBias = 0.4f;
+		S.AutoExposureBias = -0.6f;
 		S.bOverride_BloomIntensity = true;
-		S.BloomIntensity = 0.9f;
+		S.BloomIntensity = 0.6f;
 		S.bOverride_ColorSaturation = true;
-		S.ColorSaturation = FVector4(1.12, 1.12, 1.12, 1.0);
-		S.bOverride_ColorGainShadows = true;
-		S.ColorGainShadows = FVector4(0.92, 0.95, 1.08, 1.0);
-		S.bOverride_ColorGainHighlights = true;
-		S.ColorGainHighlights = FVector4(1.04, 1.0, 0.94, 1.0);
+		S.ColorSaturation = FVector4(1.05, 1.05, 1.05, 1.0);
 		S.bOverride_VignetteIntensity = true;
 		S.VignetteIntensity = 0.2f;
+		S.bOverride_ReflectionMethod = true;
+		S.ReflectionMethod = EReflectionMethod::None;
 	}
 	return ToonMaterial && ToonVolume;
 }

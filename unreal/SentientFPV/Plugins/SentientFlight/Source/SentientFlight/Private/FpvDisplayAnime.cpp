@@ -3,6 +3,7 @@
 
 #include "FpvDisplaySubsystem.h"
 #include "Components/DirectionalLightComponent.h"
+#include "Components/InstancedStaticMeshComponent.h"
 #include "Components/ExponentialHeightFogComponent.h"
 #include "Components/MeshComponent.h"
 #include "Components/SkyLightComponent.h"
@@ -15,6 +16,8 @@
 #include "Materials/Material.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Misc/PackageName.h"
+
+static const FName FpvAnimeTreeTag(TEXT("FpvAnimeTree"));
 
 namespace
 {
@@ -204,6 +207,7 @@ void UFpvDisplaySubsystem::ApplyAnimeWorld(bool bOn)
 			}
 		}
 		AnimeSwaps.Reset();
+		const int32 Trees = SetAnimeTrees(true);   // before the material swap so hidden originals are skipped
 		int32 Components = 0;
 		for (TActorIterator<AActor> It(World); It; ++It)
 		{
@@ -215,6 +219,10 @@ void UFpvDisplaySubsystem::ApplyAnimeWorld(bool bOn)
 			TInlineComponentArray<UMeshComponent*> Meshes(Actor);
 			for (UMeshComponent* Comp : Meshes)
 			{
+				if (!Comp->IsVisible() || Comp->ComponentHasTag(FpvAnimeTreeTag))
+				{
+					continue;
+				}
 				bool bTouched = false;
 				const int32 Num = Comp->GetNumMaterials();
 				for (int32 Slot = 0; Slot < Num; ++Slot)
@@ -237,7 +245,8 @@ void UFpvDisplaySubsystem::ApplyAnimeWorld(bool bOn)
 		}
 		SetAnimeLighting(true);
 		SetAnimeSky(true);
-		UE_LOG(LogTemp, Log, TEXT("FPV display: anime world on (%d slots on %d components restyled)"), AnimeSwaps.Num(), Components);
+		UE_LOG(LogTemp, Log, TEXT("FPV display: anime world on (%d slots on %d components restyled, %d tree components swapped)"),
+			AnimeSwaps.Num(), Components, Trees);
 	}
 	else
 	{
@@ -250,6 +259,7 @@ void UFpvDisplaySubsystem::ApplyAnimeWorld(bool bOn)
 			}
 		}
 		AnimeSwaps.Reset();
+		SetAnimeTrees(false);
 		SetAnimeSky(false);
 		SetAnimeLighting(false);
 		UE_LOG(LogTemp, Log, TEXT("FPV display: anime world off"));
@@ -317,7 +327,7 @@ void UFpvDisplaySubsystem::SetAnimeLighting(bool bOn)
 			Sun->SetIntensity(FpvAnimeSunLux);
 			Sun->SetUseTemperature(true);
 			Sun->SetTemperature(FpvAnimeSunTemperature);
-			Sun->SetLightSourceAngle(0.6f);           // crisp shadow edges
+			Sun->SetLightSourceAngle(0.25f);          // hard shadow edges
 			Sun->SetVolumetricScatteringIntensity(0.5f);
 		}
 		if (UExponentialHeightFogComponent* Fog = L.Fog.Get())
@@ -332,7 +342,7 @@ void UFpvDisplaySubsystem::SetAnimeLighting(bool bOn)
 		if (USkyLightComponent* Sky = L.SkyLight.Get())
 		{
 			L.SkyLightIntensity = Sky->Intensity;
-			Sky->SetIntensity(FMath::Max(L.SkyLightIntensity, 1.2f));
+			Sky->SetIntensity(0.7f);                  // less fill: shadows read as a clear cel band
 		}
 		L.bSaved = true;
 	}
@@ -403,7 +413,8 @@ void UFpvDisplaySubsystem::SetAnimeSky(bool bOn)
 				const float Radius = FMath::Max(Mesh->GetBounds().SphereRadius, 1.0f);
 				AnimeSky->SetActorScale3D(FVector(FpvAnimeSkyRadius / Radius));
 				UMaterialInstanceDynamic* SkyMid = UMaterialInstanceDynamic::Create(SkyMat, this);
-				SkyMid->SetScalarParameterValue(TEXT("SkyBrightness"), FpvAnimeSunLux * 0.33f);
+				// x2 compensates the -1 EV exposure change, so the sky looks the same as in v2
+				SkyMid->SetScalarParameterValue(TEXT("SkyBrightness"), FpvAnimeSunLux * 0.66f);
 				for (int32 Slot = 0; Slot < C->GetNumMaterials(); ++Slot)
 				{
 					C->SetMaterial(Slot, SkyMid);
@@ -431,4 +442,145 @@ void UFpvDisplaySubsystem::SetAnimeSky(bool bOn)
 			}
 		}
 	}
+}
+
+bool UFpvDisplaySubsystem::IsAnimeTreeSource(const UInstancedStaticMeshComponent* Comp) const
+{
+	const UStaticMesh* Mesh = Comp ? Comp->GetStaticMesh() : nullptr;
+	if (!Mesh || Comp->GetInstanceCount() == 0 || Comp->ComponentHasTag(FpvAnimeTreeTag))
+	{
+		return false;
+	}
+	const FString MeshPath = Mesh->GetPathName().ToLower();
+	if (MeshPath.Contains(TEXT("palm")))
+	{
+		return false; // palms are generated meshes with kit materials; they get the anime surface material instead
+	}
+	const FBox Box = Mesh->GetBoundingBox();
+	if (Box.GetSize().Z < 300.0f)
+	{
+		return false; // grass, bushes, ferns: keep (they get the anime foliage material)
+	}
+	bool bFoliage = MeshPath.Contains(TEXT("tree"));
+	for (int32 Slot = 0; Slot < Comp->GetNumMaterials() && !bFoliage; ++Slot)
+	{
+		const UMaterialInterface* M = Comp->GetMaterial(Slot);
+		const UMaterial* Base = M ? M->GetMaterial() : nullptr;
+		bFoliage = Base && Base->GetName() == TEXT("M_FpvFoliage");
+	}
+	return bFoliage;
+}
+
+int32 UFpvDisplaySubsystem::SetAnimeTrees(bool bOn)
+{
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return 0;
+	}
+	if (!bOn)
+	{
+		for (const FAnimeTreeSwap& Swap : AnimeTreeSwaps)
+		{
+			if (UInstancedStaticMeshComponent* Rep = Swap.Replacement.Get())
+			{
+				Rep->SetVisibility(false);
+			}
+			if (UInstancedStaticMeshComponent* Orig = Swap.Original.Get())
+			{
+				Orig->SetVisibility(Swap.bOriginalWasVisible);
+			}
+		}
+		AnimeTreeSwaps.Reset();
+		return 0;
+	}
+
+	if (!AnimeTreeMesh)
+	{
+		const TCHAR* Package = TEXT("/Game/Rendering/Anime/SM_FpvAnimeTree");
+		if (FPackageName::DoesPackageExist(Package))
+		{
+			AnimeTreeMesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Game/Rendering/Anime/SM_FpvAnimeTree.SM_FpvAnimeTree"));
+		}
+		if (!AnimeTreeMesh)
+		{
+			UE_LOG(LogTemp, Warning, TEXT("FPV display: %s missing - run Tools/build_anime.py"), Package);
+			bAnimeMastersMissing = true;
+			return 0;
+		}
+	}
+	const FBox TreeBox = AnimeTreeMesh->GetBoundingBox();
+	const float TreeH = FMath::Max(TreeBox.GetSize().Z, 1.0f);
+	const float TreeR = FMath::Max(0.5f * FMath::Max(TreeBox.GetSize().X, TreeBox.GetSize().Y), 1.0f);
+
+	TArray<UInstancedStaticMeshComponent*> Sources;
+	for (TActorIterator<AActor> It(World); It; ++It)
+	{
+		TInlineComponentArray<UInstancedStaticMeshComponent*> Comps(*It);
+		for (UInstancedStaticMeshComponent* Comp : Comps)
+		{
+			if (Comp->IsVisible() && IsAnimeTreeSource(Comp))
+			{
+				Sources.Add(Comp);
+			}
+		}
+	}
+
+	TArray<FAnimeTreeSwap> NewSwaps;
+	for (UInstancedStaticMeshComponent* Orig : Sources)
+	{
+		UInstancedStaticMeshComponent* Rep = nullptr;
+		if (const TObjectPtr<UInstancedStaticMeshComponent>* Cached = AnimeTreeCache.Find(Orig))
+		{
+			Rep = Cached->Get();
+		}
+		if (!Rep)
+		{
+			AActor* Owner = Orig->GetOwner();
+			const FBox SrcBox = Orig->GetStaticMesh()->GetBoundingBox();
+			const float SrcH = FMath::Max(SrcBox.GetSize().Z, 1.0f);
+			const float SrcR = FMath::Max(0.5f * FMath::Max(SrcBox.GetSize().X, SrcBox.GetSize().Y), 1.0f);
+			// Fit the stylized tree into the original model's bounds (crown a bit fuller than a bare tree).
+			const float Sxy = FMath::Clamp(SrcR / TreeR, 0.25f, 4.0f) * 1.1f;
+			const FTransform Fit(FQuat::Identity, FVector(0.0, 0.0, SrcBox.Min.Z), FVector(Sxy, Sxy, SrcH / TreeH));
+
+			Rep = NewObject<UInstancedStaticMeshComponent>(Owner ? static_cast<UObject*>(Owner) : static_cast<UObject*>(this), NAME_None, RF_Transient);
+			Rep->ComponentTags.Add(FpvAnimeTreeTag);
+			Rep->SetMobility(EComponentMobility::Movable); // runtime-added instances; VSM still caches unmoving pages
+			Rep->SetStaticMesh(AnimeTreeMesh);
+			Rep->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+			Rep->SetCastShadow(Orig->CastShadow);
+			Rep->bAffectDistanceFieldLighting = false;
+			Rep->SetCullDistances(Orig->InstanceStartCullDistance, Orig->InstanceEndCullDistance);
+			Rep->SetWorldTransform(FTransform::Identity);
+			Rep->RegisterComponentWithWorld(World);
+			if (Owner)
+			{
+				Owner->AddInstanceComponent(Rep);
+			}
+
+			const int32 Count = Orig->GetInstanceCount();
+			TArray<FTransform> Xforms;
+			Xforms.Reserve(Count);
+			for (int32 i = 0; i < Count; ++i)
+			{
+				FTransform T;
+				if (Orig->GetInstanceTransform(i, T, true))
+				{
+					Xforms.Add(Fit * T);
+				}
+			}
+			Rep->AddInstances(Xforms, false, true, false);
+			AnimeTreeCache.Add(Orig, Rep);
+		}
+		FAnimeTreeSwap Swap;
+		Swap.Original = Orig;
+		Swap.Replacement = Rep;
+		Swap.bOriginalWasVisible = Orig->IsVisible();
+		Orig->SetVisibility(false);
+		Rep->SetVisibility(true);
+		NewSwaps.Add(Swap);
+	}
+	AnimeTreeSwaps = MoveTemp(NewSwaps);
+	return AnimeTreeSwaps.Num();
 }

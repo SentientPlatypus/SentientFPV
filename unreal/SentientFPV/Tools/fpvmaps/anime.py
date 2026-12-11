@@ -26,7 +26,7 @@ from . import ue
 from .materials import Graph, MEL, MP
 
 ROOT = "/Game/Rendering/Anime"
-VERSION = 1
+VERSION = 2
 WHITE = "/Engine/EngineResources/WhiteSquareTexture"
 
 SURFACE_HLSL = r"""
@@ -94,41 +94,43 @@ if ((Kind > 0.5 && Kind < 1.5) || (Kind > 4.5 && Kind < 5.5))
         float u = dot(WP.xy, t.xy);
         float floorH = tower ? 380.0 : lerp(300.0, 360.0, h2);
         float bay = tower ? 160.0 : lerp(280.0, 420.0, h3);
-        float detail = 1.0 - smoothstep(floorH * 0.06, floorH * 0.16, fw);
+        float detail = 1.0 - smoothstep(floorH * 0.12, floorH * 0.35, fw);
         if (tower)
         {
-            float3 glass = h1 < 0.45 ? float3(0.55, 0.72, 0.86) : (h1 < 0.75 ? float3(0.52, 0.78, 0.80) : float3(0.66, 0.76, 0.92));
-            glass = lerp(glass * 0.8, glass * 1.12 + 0.05, saturate(hz / max(H, 1.0)));
+            float3 glass = h1 < 0.45 ? float3(0.22, 0.42, 0.68) : (h1 < 0.75 ? float3(0.20, 0.50, 0.56) : float3(0.32, 0.42, 0.70));
+            glass = lerp(glass * 0.75, glass * 1.3 + 0.1, saturate(hz / max(H, 1.0)));
             float2 cg = float2(u / bay, hz / floorH);
             float2 ff = frac(cg) * float2(bay, floorH);
             float ph = frac(sin(dot(floor(cg), float2(7.13, 157.1)) + rr * 17.0) * 43758.5453);
             glass *= 0.93 + 0.14 * ph;
             float diag = frac((u + hz * 1.3) / 2400.0 + h4);
-            glass += 0.16 * step(diag, 0.08);
+            glass += 0.12 * step(diag, 0.04);
             float mull = 1.0 - smoothstep(-aa, aa, min(min(ff.x, bay - ff.x), min(ff.y, floorH - ff.y)) - 5.0);
             float spandrel = 1.0 - smoothstep(-aa, aa, ff.y - 55.0);
-            float3 frameC = float3(0.82, 0.85, 0.88);
-            c = lerp(glass, frameC * 0.72, spandrel * detail);
+            float3 frameC = float3(0.20, 0.22, 0.26);
+            c = lerp(glass, float3(0.32, 0.36, 0.42), spandrel * detail);
             c = lerp(c, frameC, mull * detail);
             gloss = 1.0 - spandrel * detail;
         }
         else
         {
-            float pk = floor(h1 * 8.0);
-            float3 wall = pk < 1.0 ? float3(0.96, 0.90, 0.76) :      // cream
-                          pk < 2.0 ? float3(0.70, 0.88, 0.78) :      // mint
-                          pk < 3.0 ? float3(0.95, 0.68, 0.58) :      // salmon
-                          pk < 4.0 ? float3(0.66, 0.80, 0.92) :      // sky blue
-                          pk < 5.0 ? float3(0.74, 0.40, 0.31) :      // brick
-                          pk < 6.0 ? float3(0.95, 0.95, 0.93) :      // white
-                          pk < 7.0 ? float3(0.97, 0.88, 0.60) :      // butter
-                                     float3(0.82, 0.79, 0.90);       // lavender grey
-            wall = lerp(wall, saturate(tn * 0.9), 0.18) * (0.93 + 0.12 * h4);
+            float pk = floor(h1 * 10.0);   // palettes are sRGB, converted to linear at the end
+            float3 wall = pk < 1.0 ? float3(0.95, 0.83, 0.62) :      // cream
+                          pk < 2.0 ? float3(0.55, 0.84, 0.68) :      // mint
+                          pk < 3.0 ? float3(0.94, 0.58, 0.48) :      // salmon
+                          pk < 4.0 ? float3(0.52, 0.72, 0.92) :      // sky blue
+                          pk < 5.0 ? float3(0.70, 0.33, 0.24) :      // brick
+                          pk < 6.0 ? float3(0.93, 0.93, 0.90) :      // white
+                          pk < 7.0 ? float3(0.97, 0.82, 0.42) :      // butter
+                          pk < 8.0 ? float3(0.70, 0.64, 0.88) :      // lavender
+                          pk < 9.0 ? float3(0.38, 0.66, 0.70) :      // teal
+                                     float3(0.84, 0.50, 0.32);       // terracotta
+            wall = lerp(wall, saturate(tn * 0.9), 0.12) * (0.86 + 0.16 * h4);
             float style = floor(frac(rr * 5.17 + 0.3) * 4.0);   // 0 punched, 1 shutters, 2 ribbon, 3 balconies
             if (H > 4500.0 && style > 2.5) style = 0.0;
             float ribbon = (style > 1.5 && style < 2.5) ? 1.0 : 0.0;
             float ground = H > 800.0 ? 430.0 : 0.0;
-            float3 farC = lerp(wall, float3(0.55, 0.66, 0.78), 0.2);
+            float3 farC = lerp(wall, float3(0.22, 0.32, 0.50), 0.3);
             float3 col = wall;
             if (hz < ground)
             {
@@ -150,16 +152,16 @@ if ((Kind > 0.5 && Kind < 1.5) || (Kind > 4.5 && Kind < 5.5))
                 float2 fc = frac(cg) * float2(bay, floorH);
                 float ch = frac(sin(dot(floor(cg), float2(12.9898, 78.233)) + rr * 43.0) * 43758.5453);
                 float2 wc = float2(bay * 0.5, floorH * 0.5);
-                float2 whs = ribbon > 0.5 ? float2(bay * 0.5 - 6.0, floorH * 0.24) : float2(bay * lerp(0.15, 0.21, h2), floorH * 0.23);
+                float2 whs = ribbon > 0.5 ? float2(bay * 0.5 - 6.0, floorH * 0.24) : float2(bay * lerp(0.17, 0.23, h2), floorH * 0.26);
                 float2 dw = abs(fc - wc) - whs;
                 float sdw = max(dw.x, dw.y);
                 float win = 1.0 - smoothstep(-aa, aa, sdw);
                 float frm = saturate((1.0 - smoothstep(-aa, aa, sdw - 9.0)) - win);
                 float gy = saturate((fc.y - (wc.y - whs.y)) / (2.0 * whs.y));
-                float3 glass = lerp(float3(0.36, 0.48, 0.62), float3(0.80, 0.89, 0.96), gy);
-                glass += 0.12 * step(frac((fc.x + fc.y) / 220.0 + ch), 0.07);
+                float3 glass = lerp(float3(0.10, 0.22, 0.45), float3(0.45, 0.68, 0.92), gy);
+                glass += 0.22 * step(frac((fc.x + fc.y) / 220.0 + ch), 0.06);
                 if (ch > 0.78) glass = lerp(glass, float3(0.95, 0.90, 0.78), step(gy, 0.55));
-                float3 frameC = h4 > 0.5 ? float3(0.95, 0.95, 0.93) : wall * 0.62;
+                float3 frameC = h4 > 0.7 ? float3(0.93, 0.93, 0.91) : float3(0.24, 0.22, 0.24);
                 float3 w2 = wall * (1.0 - 0.10 * (1.0 - smoothstep(-aa, aa, fc.y - 7.0)));
                 if (style > 0.5 && style < 1.5)
                 {
@@ -197,7 +199,7 @@ if ((Kind > 0.5 && Kind < 1.5) || (Kind > 4.5 && Kind < 5.5))
 }
 else if (Kind > 1.5 && Kind < 2.5)
 {
-    float3 asphalt = float3(0.36, 0.37, 0.42) * (0.95 + 0.1 * h1);
+    float3 asphalt = float3(0.30, 0.31, 0.36) * (0.95 + 0.1 * h1);
     c = asphalt;
     if (top)
     {
@@ -217,8 +219,8 @@ else if (Kind > 1.5 && Kind < 2.5)
             float zz = smoothstep(150.0 - aa, 150.0 + aa, endD) * (1.0 - smoothstep(450.0 - aa, 450.0 + aa, endD));
             m = max(m, zz * step(frac(across / 90.0), 0.5) * step(abs(across), wid * 0.5 - 60.0) * step(1800.0, len));
         }
-        m *= 1.0 - smoothstep(15.0, 40.0, fw);
-        c = lerp(asphalt, float3(0.93, 0.93, 0.90), m);
+        m *= 1.0 - smoothstep(25.0, 60.0, fw);
+        c = lerp(asphalt, float3(0.97, 0.97, 0.95), m);
     }
     else
     {
@@ -227,8 +229,8 @@ else if (Kind > 1.5 && Kind < 2.5)
 }
 else if (Kind > 2.5 && Kind < 3.5)
 {
-    float3 rp = h1 < 0.25 ? float3(0.78, 0.40, 0.30) : (h1 < 0.45 ? float3(0.30, 0.55, 0.58) : (h1 < 0.65 ? float3(0.40, 0.45, 0.58) : (h1 < 0.85 ? float3(0.45, 0.45, 0.47) : float3(0.40, 0.58, 0.42))));
-    c = lerp(rp, saturate(tn * 0.8), 0.35);
+    float3 rp = h1 < 0.25 ? float3(0.80, 0.35, 0.25) : (h1 < 0.45 ? float3(0.20, 0.55, 0.58) : (h1 < 0.65 ? float3(0.30, 0.40, 0.70) : (h1 < 0.85 ? float3(0.42, 0.42, 0.46) : float3(0.32, 0.58, 0.34))));
+    c = lerp(rp, saturate(tn * 0.8), 0.12);
     c *= 0.93 + 0.07 * step(0.5, frac(dot(WP.xy, float2(0.7071, 0.7071)) / 40.0)) * (1.0 - smoothstep(10.0, 30.0, fw));
 }
 else if (Kind > 3.5 && Kind < 4.5)
@@ -247,6 +249,7 @@ else
     float lf = dot(flat, float3(0.299, 0.587, 0.114));
     c = pow(saturate(lerp(float3(lf, lf, lf), flat, 1.35)), 0.85);
 }
+if (Kind > 0.5) c = pow(saturate(c), 2.2);   // procedural palettes are authored in sRGB
 return float4(c, gloss);
 """
 
@@ -273,19 +276,22 @@ float3 grass = lerp(float3(0.30, 0.60, 0.22), float3(0.46, 0.72, 0.26), step(0.5
 float3 col;
 if (UseVC > 0.5)
 {
-    float2 bq = WP.xy / float2(24.0, 12.0);
+    // warm brick / tan pavers (40 x 20 cm running bond), averaged out when they get sub-pixel
+    float2 bq = WP.xy / float2(40.0, 20.0);
     bq.x += 0.5 * step(0.5, frac(bq.y * 0.5));
-    float2 bf = frac(bq) * float2(24.0, 12.0);
-    float mortar = 1.0 - smoothstep(-aa, aa, min(min(bf.x, 24.0 - bf.x), min(bf.y, 12.0 - bf.y)) - 1.2);
+    float2 bf = frac(bq) * float2(40.0, 20.0);
+    float mortar = 1.0 - smoothstep(-aa, aa, min(min(bf.x, 40.0 - bf.x), min(bf.y, 20.0 - bf.y)) - 1.5);
     float bh = frac(sin(dot(floor(bq), float2(12.9898, 78.233))) * 43758.5453);
-    float near = 1.0 - smoothstep(1.5, 4.0, fw);
-    float3 pave = float3(0.80, 0.74, 0.67) * (0.94 + 0.08 * bh * near);
-    pave = lerp(pave, float3(0.90, 0.88, 0.84), mortar * near);
+    float near = 1.0 - smoothstep(4.0, 12.0, fw);
+    float3 brick = lerp(float3(0.80, 0.60, 0.46), float3(0.70, 0.42, 0.32), step(0.6, bh));
+    float3 pave = lerp(float3(0.77, 0.57, 0.44), lerp(brick, float3(0.86, 0.79, 0.70), mortar), near);
     float g = saturate(1.0 - VC.r);
     float s = saturate(1.0 - VC.g);
     float d = saturate(1.0 - VC.b);
-    col = lerp(pave, lerp(grass, float3(0.80, 0.70, 0.44), saturate(d * 2.0)), saturate(g + d));
-    col = lerp(col, float3(0.94, 0.85, 0.64), s);
+    float3 grassV = lerp(float3(0.30, 0.62, 0.16), float3(0.45, 0.74, 0.22), step(0.55, vn));
+    col = lerp(pave, lerp(grassV, float3(0.78, 0.68, 0.38), saturate(d * 2.0)), saturate(g + d));
+    col = lerp(col, float3(0.94, 0.84, 0.60), s);
+    col = pow(saturate(col), 2.2);   // sRGB palette -> linear
 }
 else
 {
@@ -313,8 +319,8 @@ c *= 0.85 + 0.25 * saturate(VN.z * 0.5 + 0.5);
 float3 tn = Tint / max(max(Tint.r, max(Tint.g, Tint.b)), 0.05);
 c = lerp(c, c * tn, 0.3);
 float bloom = (Blossom > 0.5 && frac(R * 7.77 + 0.31) > 0.82) ? 1.0 : 0.0;
-c = lerp(c, lerp(float3(0.98, 0.70, 0.80), float3(1.0, 0.86, 0.92), saturate(l * 1.5)), bloom);
-return float4(c, bloom);
+c = lerp(c, lerp(float3(0.96, 0.62, 0.76), float3(1.0, 0.82, 0.90), saturate(l * 1.5)), bloom);
+return float4(pow(saturate(c), 2.2), bloom);
 """
 
 WATER_HLSL = r"""
@@ -325,7 +331,7 @@ float2 p = WP.xy / 900.0;
 float w = sin(p.x * 3.1 + T * 0.6 + sin(p.y * 2.3 + T * 0.4) * 1.5) * sin(p.y * 2.7 - T * 0.5 + sin(p.x * 1.7) * 1.3);
 float fw = max(length(fwidth(WP)), 0.5);
 float hl = smoothstep(0.82, 0.86, w) * (1.0 - smoothstep(60.0, 200.0, fw));
-return lerp(col, float3(0.92, 0.97, 1.0), hl * 0.8);
+return pow(saturate(lerp(col, float3(0.92, 0.97, 1.0), hl * 0.8)), 2.2);
 """
 
 SKY_HLSL = r"""
@@ -539,6 +545,174 @@ def build_sky(force):
     return _finish(mat, g, path)
 
 
+# ----------------------------------------------------------------------------- stylized trees
+
+TREE_HLSL = r"""
+float h1 = frac(R * 13.137 + 0.171);
+bool pink = frac(R * 7.77 + 0.31) > 0.82;
+float trunk = 1.0 - saturate(VC.r);
+float3 n = normalize(VN + float3(0.0, 0.0, 1e-4));
+float3 V = normalize(CamPos - WP);
+float2 p = WP.xy / 170.0 + WP.z / 240.0;
+float2 i = floor(p);
+float2 f = frac(p);
+f = f * f * (3.0 - 2.0 * f);
+float na = frac(sin(dot(i, float2(127.1, 311.7))) * 43758.5453);
+float nb = frac(sin(dot(i + float2(1.0, 0.0), float2(127.1, 311.7))) * 43758.5453);
+float nc = frac(sin(dot(i + float2(0.0, 1.0), float2(127.1, 311.7))) * 43758.5453);
+float nd = frac(sin(dot(i + float2(1.0, 1.0), float2(127.1, 311.7))) * 43758.5453);
+float vn = lerp(lerp(na, nb, f.x), lerp(nc, nd, f.x), f.y);
+float clump = step(0.55, vn + n.z * 0.3);
+float3 c = lerp(lerp(float3(0.16, 0.46, 0.14), float3(0.30, 0.60, 0.16), h1),
+                lerp(float3(0.36, 0.66, 0.20), float3(0.52, 0.78, 0.26), h1), clump);
+if (pink) c = lerp(float3(0.94, 0.60, 0.74), float3(1.0, 0.82, 0.90), clump);
+c = lerp(c, float3(0.42, 0.30, 0.22), trunk);
+float rim = pow(1.0 - saturate(dot(n, V)), 3.0) * (1.0 - trunk) * (pink ? 1.4 : 1.0);
+return float4(pow(saturate(c), 2.2), rim);
+"""
+
+TREE_MESH = f"{ROOT}/SM_FpvAnimeTree"
+TREE_MESH_VERSION = "atree1"
+
+
+def _tree_geometry():
+    """Unreal cm, base at the origin: trunk cylinder (colour R=0) + 7-lump canopy (R=1) whose normals are bent
+    toward the canopy centre so it shades as one soft blob. ~1100 cm tall, ~410 cm canopy radius."""
+    import math
+    V, N, C, T = [], [], [], []
+
+    def tri(a, b, c, outward_hint):
+        ax, ay, az = V[a]; bx, by, bz = V[b]; cx, cy, cz = V[c]
+        ux, uy, uz = bx - ax, by - ay, bz - az
+        wx, wy, wz = cx - ax, cy - ay, cz - az
+        nx, ny, nz = uy * wz - uz * wy, uz * wx - ux * wz, ux * wy - uy * wx
+        mx, my, mz = (ax + bx + cx) / 3 - outward_hint[0], (ay + by + cy) / 3 - outward_hint[1], (az + bz + cz) / 3 - outward_hint[2]
+        T.append((a, b, c) if nx * mx + ny * my + nz * mz >= 0 else (a, c, b))
+
+    # trunk
+    seg, r0, r1, h = 8, 34.0, 22.0, 640.0
+    base = len(V)
+    for k in range(seg):
+        a = 2 * math.pi * k / seg
+        for z, r in ((0.0, r0), (h, r1)):
+            V.append((r * math.cos(a), r * math.sin(a), z))
+            N.append((math.cos(a), math.sin(a), 0.0))
+            C.append((0.0, 0.0, 0.0, 1.0))
+    for k in range(seg):
+        a0, a1 = base + 2 * k, base + 2 * ((k + 1) % seg)
+        tri(a0, a1, a1 + 1, (0.0, 0.0, V[a0][2]))
+        tri(a0, a1 + 1, a0 + 1, (0.0, 0.0, V[a0][2]))
+
+    centre = (0.0, 0.0, 720.0)
+    lumps = [((0.0, 0.0, 720.0), 300.0), ((10.0, 30.0, 930.0), 200.0)]
+    for k in range(5):
+        a = 2 * math.pi * k / 5 + 0.4
+        lumps.append(((215.0 * math.cos(a), 215.0 * math.sin(a), 640.0 + 60.0 * (k % 2)), 190.0 + 15.0 * (k % 3)))
+    su, sv = 12, 8
+    for (cx, cy, cz), r in lumps:
+        base = len(V)
+        for j in range(sv + 1):
+            th = math.pi * j / sv
+            for k in range(su):
+                ph = 2 * math.pi * k / su
+                lx, ly, lz = math.sin(th) * math.cos(ph), math.sin(th) * math.sin(ph), math.cos(th)
+                px, py, pz = cx + r * lx, cy + r * ly, cz + r * lz * 0.85
+                dx, dy, dz = px - centre[0], py - centre[1], pz - centre[2]
+                dl = max(math.sqrt(dx * dx + dy * dy + dz * dz), 1e-3)
+                nx, ny, nz = 0.35 * lx + 0.65 * dx / dl, 0.35 * ly + 0.65 * dy / dl, 0.35 * lz + 0.65 * dz / dl
+                nl = max(math.sqrt(nx * nx + ny * ny + nz * nz), 1e-6)
+                V.append((px, py, pz))
+                N.append((nx / nl, ny / nl, nz / nl))
+                C.append((1.0, 1.0, 1.0, 1.0))
+        for j in range(sv):
+            for k in range(su):
+                a = base + j * su + k
+                b = base + j * su + (k + 1) % su
+                c2 = a + su
+                d = b + su
+                if j > 0:
+                    tri(a, b, d, (cx, cy, cz))
+                if j < sv - 1:
+                    tri(a, d, c2, (cx, cy, cz))
+    return V, N, C, T
+
+
+def build_tree_mesh(material, force):
+    """Static mesh for the anime tree swap; imported through glTF like every generated mesh in the repo."""
+    import os
+    from . import assets, geom
+    mesh = ue.load(TREE_MESH)
+    if mesh is not None and ue.version_ok(mesh, TREE_MESH_VERSION) and not force:
+        return True
+    project = str(unreal.Paths.project_dir())
+    work = os.path.join(project, "Intermediate", "FpvMaps")
+    os.makedirs(work, exist_ok=True)
+    axis = assets.calibrate_axes(work)
+    folder = f"{ROOT}/Trees"
+    for m in ue.find_assets(folder, unreal.StaticMesh):
+        ue.delete(m.get_path_name().split(".")[0])
+    V, N, C, T = _tree_geometry()
+    P, NN, UV, I, COL = [], [], [], [], []
+    for (x, y, z) in V:
+        P.extend(axis.to_gltf(x, y, z))
+    for (x, y, z) in N:
+        NN.extend(axis.dir_to_gltf(x, y, z))
+    for _ in V:
+        UV.extend((0.0, 0.0))
+    for c in C:
+        COL.extend(c)
+    flip = axis.flips_handedness()
+    for a, b, c in T:
+        I.extend((a, c, b) if flip else (a, b, c))
+    glb = os.path.join(work, "generated", "anime", "SM_FpvAnimeTree.glb")
+    os.makedirs(os.path.dirname(glb), exist_ok=True)
+    geom.write_glb(glb, P, NN, UV, I, "SM_FpvAnimeTree", colors=COL)
+    imported, _ = assets.import_mesh_file(glb, folder)
+    if imported is None:
+        ue.error("anime tree mesh import failed")
+        return False
+    # keep a stable path for the game: move it to /Game/Rendering/Anime/SM_FpvAnimeTree
+    if ue.load(TREE_MESH) is not None:
+        ue.delete(TREE_MESH)
+    try:
+        unreal.EditorAssetLibrary.rename_asset(imported.get_path_name().split(".")[0], TREE_MESH)
+    except Exception as e:
+        ue.error(f"could not move the tree mesh to {TREE_MESH}: {e}")
+        return False
+    mesh = ue.load(TREE_MESH)
+    if mesh is None:
+        return False
+    assets.enable_nanite(mesh)
+    assets.no_collision(mesh)
+    try:
+        mesh.set_material(0, material)
+    except Exception as e:
+        ue.warn(f"tree mesh set_material failed: {e}")
+    ue.stamp(mesh, TREE_MESH_VERSION)
+    ue.save(mesh)
+    ue.log(f"anime tree mesh {TREE_MESH}: {len(V)} verts, {len(T)} tris")
+    return True
+
+
+def build_tree(force):
+    path = f"{ROOT}/M_FpvAnimeTree"
+    mat, fresh = _material(path)
+    ok = True
+    if fresh or force:
+        _usage(mat)
+        g = Graph(mat)
+        c = _custom(g, "FpvAnimeTree", TREE_HLSL, F4, [
+            ("R", g.node("MaterialExpressionPerInstanceRandom")), ("VC", g.node("MaterialExpressionVertexColor")),
+            ("VN", g.vertex_normal()), ("WP", g.world_pos()), ("CamPos", g.node("MaterialExpressionCameraPositionWS"))])
+        rgb = g.mask(c, r=True, g=True, b=True)
+        g.out(rgb, MP.MP_BASE_COLOR)
+        g.out(g.mul(g.mul(rgb, g.mask(c, a=True)), g.sp("RimGlow", 1.2, "Anime")), MP.MP_EMISSIVE_COLOR)
+        g.out(0.9, MP.MP_ROUGHNESS)
+        g.out(0.0, MP.MP_METALLIC)
+        ok = _finish(mat, g, path)
+    return build_tree_mesh(ue.load(path), force or fresh) and ok
+
+
 def build(force=False):
     white = ue.load(WHITE)
     if white is None:
@@ -547,7 +721,7 @@ def build(force=False):
     ok = True
     for label, fn in (("surface", lambda: build_surface(white, force)), ("ground", lambda: build_ground(white, force)),
                       ("foliage", lambda: build_foliage(white, force)), ("water", lambda: build_water(force)),
-                      ("sky", lambda: build_sky(force))):
+                      ("sky", lambda: build_sky(force)), ("tree", lambda: build_tree(force))):
         try:
             ok &= bool(fn())
         except Exception:

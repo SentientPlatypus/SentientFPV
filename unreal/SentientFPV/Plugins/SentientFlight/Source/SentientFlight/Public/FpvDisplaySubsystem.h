@@ -14,6 +14,8 @@ class USceneComponent;
 class UDirectionalLightComponent;
 class UExponentialHeightFogComponent;
 class USkyLightComponent;
+class UInstancedStaticMeshComponent;
+class UStaticMesh;
 
 /**
  * In-game display controls (game / PIE worlds only):
@@ -82,6 +84,10 @@ private:
 	UMaterialInterface* LoadAnimeMaster(int32 Index);
 	void SetAnimeLighting(bool bOn);
 	void SetAnimeSky(bool bOn);
+	/** Hides tall foliage ISMs (the realistic, often bare, tree models) and shows stylized round-canopy trees with the
+	 *  same instance transforms (built once per component, kept for re-toggling). Returns how many were swapped. */
+	int32 SetAnimeTrees(bool bOn);
+	bool IsAnimeTreeSource(const UInstancedStaticMeshComponent* Comp) const;
 
 	int32 QualityLevel = 2;
 	float SmoothedFrameSeconds = 1.0f / 60.0f;
@@ -112,6 +118,21 @@ private:
 
 	UPROPERTY(Transient)
 	TObjectPtr<AStaticMeshActor> AnimeSky;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UStaticMesh> AnimeTreeMesh;
+
+	/** Original tree ISM -> its stylized replacement (built once, kept for re-toggling; tagged FpvAnimeTree). */
+	UPROPERTY(Transient)
+	TMap<TObjectPtr<UInstancedStaticMeshComponent>, TObjectPtr<UInstancedStaticMeshComponent>> AnimeTreeCache;
+
+	struct FAnimeTreeSwap
+	{
+		TWeakObjectPtr<UInstancedStaticMeshComponent> Original;
+		TWeakObjectPtr<UInstancedStaticMeshComponent> Replacement;
+		bool bOriginalWasVisible = true;
+	};
+	TArray<FAnimeTreeSwap> AnimeTreeSwaps;
 
 	struct FAnimeSlotSwap
 	{
