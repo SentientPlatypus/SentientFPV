@@ -20,12 +20,14 @@ COLORS = {
     "red_paint": (220, 70, 40), "white_paint": (235, 235, 235), "gold": (230, 180, 70), "zebra": (240, 240, 240),
     "white_steel": (215, 222, 230), "stone_white": (230, 225, 215), "hull": (235, 235, 235), "hull_green": (40, 110, 70),
     "tree_trunk": (110, 70, 110), "wheel": (225, 228, 235), "skydeck": (200, 205, 210),
+    "fac_black": (38, 40, 46), "fac_wood": (150, 140, 120), "roof_dark": (58, 60, 64), "steel_green": (95, 120, 105),
+    "rust": (125, 70, 45),
 }
 GLOW = {"lamp": (255, 200, 120), "aviation": (255, 30, 20), "torch": (255, 200, 80), "neon_pink": (255, 40, 160),
         "neon_cyan": (40, 230, 255), "neon_yellow": (255, 230, 60), "neon_green": (80, 255, 120), "neon_red": (255, 50, 40),
         "neon_blue": (60, 100, 255), "screen_a": (120, 200, 255), "screen_b": (255, 150, 220), "pool": (80, 200, 255),
         "flame": (255, 190, 60), "capsule": (240, 245, 255), "tree_glow": (200, 80, 255), "deck_light": (255, 230, 180),
-        "ferry_light": (255, 235, 200)}
+        "ferry_light": (255, 235, 200), "clock": (255, 245, 220)}
 
 BUILDERS = {"NewYork": "build_newyork", "Jakarta": "build_jakarta", "Singapore": "build_singapore",
             "Tokyo": "build_tokyo", "Seattle": "build_seattle"}

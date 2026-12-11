@@ -1322,6 +1322,12 @@ def sea_details(city):
 
 
 def build_seattle():
+    """Seattle lives in seattle.py (lidar heights, 1 m DEM, detailed landmarks); the older 10 km version is below."""
+    import seattle
+    return seattle.build()
+
+
+def build_seattle_v1():
     t0 = time.time()
     c = City("Seattle", 47.6150, -122.3450, 5000.0, os.path.join(RAW, "seattle"), seed=1962)
     c.terrain_rough = True

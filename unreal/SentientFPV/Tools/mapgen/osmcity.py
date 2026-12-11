@@ -230,16 +230,19 @@ MAT_TEX = {
     "white_steel": "painted_concrete", "stone_white": "concrete_tile_facade", "hull": "painted_concrete",
     "hull_green": "painted_concrete", "tree_trunk": "rusty_painted_metal", "wheel": "painted_concrete",
     "skydeck": "painted_concrete", "dome": "metal_plate", "palm_trunk": "palm_tree_bark", "frond": "leafy_grass",
+    "fac_black": "metal_plate", "fac_wood": "beige_wall_001", "roof_dark": "clay_roof_tiles",
+    "steel_green": "rusty_painted_metal", "rust": "rusty_metal_02",
 }
 DEM_CREDIT = {
     "NewYork": "Elevation: USGS 3D Elevation Program (3DEP) 1/3 arc-second, public domain",
-    "Seattle": "Elevation: USGS 3D Elevation Program (3DEP) 1/3 arc-second, public domain",
+    "Seattle": "Elevation, building and bridge heights: USGS 3D Elevation Program (3DEP) 1 m lidar DEM and lidar point "
+               "cloud WA_KingCo_1_2021, public domain",
     "*": "Elevation: Copernicus DEM GLO-30 (c) DLR e.V. 2010-2014 and (c) Airbus Defence and Space GmbH 2014-2018, "
          "provided under COPERNICUS by the European Union and ESA; all rights reserved",
 }
 GLOW_IDS = {"lamp", "aviation", "torch", "flame", "pool", "capsule", "tree_glow", "deck_light", "ferry_light",
             "neon_pink", "neon_cyan", "neon_yellow", "neon_green", "neon_red", "neon_blue", "screen_a", "screen_b",
-            "win_warm", "win_cool"}
+            "win_warm", "win_cool", "clock"}
 
 
 
@@ -924,7 +927,8 @@ class City:
     def build_transport(self, road_mat="road", deck_mat="deck", barrier_mat="deck", pillar_mat="pillar",
                         rail_mat="rail", lamp=None, lamp_classes=("primary", "trunk"), deck_lamp=None, lamp_step=55.0,
                         elev_h=6.5, water_clear=14.0, min_bridge=45.0, road_scale=1.0, ground_roads=True,
-                        deck_step=36.0, parapets=True, pier_every=2):
+                        deck_step=36.0, parapets=True, pier_every=2, deck_z=None):
+        """deck_z(way, resampled_xy) -> measured deck-top elevations (nan = unknown) or None, e.g. from lidar."""
         f = self.f
         ways = []
         for c, t in f["roads"]:
@@ -984,6 +988,11 @@ class City:
                 g = np.maximum(self.ground(cc[:, 0], cc[:, 1]), 0.0)
                 gz = np.interp(ss, s_orig, np.maximum(g_orig, 0.0))
                 z = np.maximum(gz, g * 0 + gz) + h
+                if deck_z is not None:
+                    zz = deck_z(wy, cc)
+                    if zz is not None:
+                        zz = np.asarray(zz, float)
+                        z = np.where(np.isfinite(zz), zz, z)
                 # smooth so ramps read as ramps
                 if len(z) > 3:
                     z = np.convolve(np.pad(z, 1, mode="edge"), [0.25, 0.5, 0.25], mode="valid")

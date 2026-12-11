@@ -322,16 +322,24 @@ _OSM_MATS = {
     "dome": ("metal_plate", 250, (0.5, 0.6, 0.65), 0.0, 0.8, 0.0),
     "palm_trunk": ("palm_tree_bark", 120, (0.9, 0.82, 0.7), 0.0, 0.0, 0.2),
     "frond": ("leafy_grass", 90, (0.55, 0.75, 0.38), 0.0, 0.0, 0.0),
+    "fac_black": ("metal_plate", 400, (0.10, 0.10, 0.12), 0.0, 1.0, 0.0),
+    "fac_wood": ("beige_wall_001", 300, (0.78, 0.74, 0.66), 0.0, 0.0, 0.35),
+    "roof_dark": ("clay_roof_tiles", 220, (0.30, 0.31, 0.33), 0.0, 0.0, 0.3),
+    "steel_green": ("rusty_painted_metal", 200, (0.32, 0.48, 0.40), 0.0, 0.7, 0.15),
+    "rust": ("rusty_metal_02", 200, (0.75, 0.42, 0.26), 0.0, 0.9, 0.2),
 }
 OSM_CITY_KIT = {f"{t}@{k}": (tile, tint, moss, metal, dirt) for k, (t, tile, tint, moss, metal, dirt) in _OSM_MATS.items()}
+# optional 6th kit element: RoughnessScale on the triplanar master (< 1 reads as wet)
 
 
-def _osm_city(data, terrain, water, sun, sky, fog, clouds, post, glow, kit_scale=None, backdrop=None):
+def _osm_city(data, terrain, water, sun, sky, fog, clouds, post, glow, kit_scale=None, backdrop=None, rough=None):
     kit = dict(OSM_CITY_KIT)
     for k, tint in (kit_scale or {}).items():   # per-city tint overrides: id -> tint
         key = f"{_OSM_MATS[k][0]}@{k}"
-        tile, _, moss, metal, dirt = kit[key]
-        kit[key] = (tile, tint, moss, metal, dirt)
+        kit[key] = (kit[key][0], tint) + tuple(kit[key][2:])
+    for k, r in (rough or {}).items():          # per-city roughness scale: id -> RoughnessScale
+        key = f"{_OSM_MATS[k][0]}@{k}"
+        kit[key] = tuple(kit[key][:5]) + (r,)
     cfg = {"data": data, "tiles": 8, "terrain": terrain, "water": water, "sun": sun, "sky": sky, "fog": fog,
            "clouds": clouds, "post": post, "kit": kit, "glow": glow,
            "palm": {"bark": "palm_tree_bark", "leaf": "leafy_grass", "bark_tint": (0.88, 0.8, 0.68),
@@ -405,18 +413,23 @@ MAPS.update({
              neon_yellow=((1.0, 0.85, 0.1), 30.0), neon_green=((0.2, 1.0, 0.3), 30.0),
              neon_red=((1.0, 0.1, 0.05), 35.0), neon_blue=((0.15, 0.3, 1.0), 35.0)),
         backdrop={"texture": "snow_02", "tile": 9000.0, "tint": (0.8, 0.84, 0.95)}),
-    # overcast Pacific Northwest daylight; Rainier on the horizon to the SE
+    # moody Pacific Northwest overcast with a low sun breaking through from the SW (late-afternoon sun breaks over
+    # the Olympics), wet streets (low roughness on asphalt / decks / piers), Rainier and the Olympics on the horizon
     "Seattle": _osm_city(
-        "seattle.json", _osm_terrain(b_tint=(0.6, 0.85, 0.5)), {"color": (0.03, 0.06, 0.07)},
-        {"pitch": -35.0, "yaw": 150.0, "lux": 3.5, "temperature": 6800.0, "source_angle": 8.0, "volumetric": 0.6},
-        {"skylight": 1.4, "mie_scale": 0.02, "mie_anisotropy": 0.6},
-        {"density": 0.022, "falloff": 0.12, "start_m": 150, "volumetric": True, "scattering": 0.5,
-         "extinction": 0.6, "albedo": (200, 205, 210), "z_m": 0.0},
-        {"bottom_km": 1.2, "height_km": 3.0},
-        {"exposure_bias": 0.5, "bloom": 0.6, "saturation": 0.92, "contrast": 1.02, "white_temp": 6800,
-         "vignette": 0.35, "tint": (0.97, 0.99, 1.02), "motion_blur": 0.15},
-        dict(_GLOW_BASE, ferry_light=((1.0, 0.9, 0.7), 10.0)),
-        backdrop={"texture": "snow_02", "tile": 9000.0, "tint": (0.9, 0.93, 1.0)}),
+        "seattle.json", _osm_terrain(a_tint=(0.70, 0.71, 0.73), b_tint=(0.42, 0.62, 0.36)),
+        {"color": (0.025, 0.05, 0.06)},
+        {"pitch": -16.0, "yaw": 235.0, "lux": 6.0, "temperature": 5600.0, "source_angle": 4.0, "volumetric": 1.2},
+        {"skylight": 1.2, "mie_scale": 0.03, "mie_anisotropy": 0.75},
+        {"density": 0.03, "falloff": 0.1, "start_m": 120, "volumetric": True, "scattering": 0.8,
+         "extinction": 0.7, "albedo": (196, 202, 210), "z_m": 0.0},
+        {"bottom_km": 0.9, "height_km": 2.4},
+        {"exposure_bias": 0.4, "bloom": 0.7, "saturation": 0.9, "contrast": 1.05, "white_temp": 6500,
+         "vignette": 0.38, "tint": (0.96, 0.99, 1.03), "motion_blur": 0.15},
+        dict(_GLOW_BASE, ferry_light=((1.0, 0.9, 0.7), 10.0), neon_red=((1.0, 0.1, 0.05), 35.0),
+             clock=((1.0, 0.95, 0.85), 12.0)),
+        backdrop={"texture": "snow_02", "tile": 9000.0, "tint": (0.86, 0.9, 0.98)},
+        rough={"road": 0.35, "deck": 0.5, "pier": 0.45, "rail": 0.6, "fac_glass": 0.6, "fac_black": 0.5,
+               "roof_grey": 0.6, "roof_dark": 0.6}),
 })
 
 

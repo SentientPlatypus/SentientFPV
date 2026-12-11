@@ -17,7 +17,7 @@ Seven hand-designed FreeFly maps plus real-city maps from open data, built insid
 | - | **Jakarta** (`/Game/Maps/Jakarta`) | Real central Jakarta from Copernicus GLO-30 + OpenStreetMap, hazy late-afternoon sun, 9 km | A 115 m obelisk with a gold flame on the big square (dive gate), the Thamrin / Sudirman tower corridor and SCBD, the roundabout fountain, toll-road flyovers on pillars, dense clay / tin kampung roofscape, canals, palms; ~20 gates |
 | - | **Singapore** (`/Game/Maps/Singapore`) | Real Marina Bay / CBD from Copernicus GLO-30 + OpenStreetMap, blue hour, 8 km | Three-tower hotel with a sky deck and pool, glowing steel "supertree" grove, a giant observation wheel, glass domes, the reservoir bay, river bridges, CBD towers; ~19 gates |
 | - | **Tokyo** (`/Game/Maps/Tokyo`) | Real central Tokyo (Shinjuku to the river towers) from Copernicus GLO-30 + OpenStreetMap, night, 12 km | A red / white 333 m lattice tower, a 634 m broadcast tower, stacked elevated expressways, the scramble crossing, Shinjuku / Shibuya towers, generic neon signs (no real brands), the palace moat, the bay; Fuji-shaped backdrop on the horizon; ~20 gates |
-| - | **Seattle** (`/Game/Maps/Seattle`) | Real Seattle from USGS 3DEP + OpenStreetMap, overcast, 10 km | A 184 m needle tower with a saucer (between the legs, under the saucer), downtown towers, the Elliott Bay waterfront with piers and two ferries, Lake Union, the elevated I-5, evergreen hills; Rainier-shaped backdrop to the SE; ~20 gates |
+| - | **Seattle** (`/Game/Maps/Seattle`) | Real Seattle, 11 km: USGS 3DEP 1 m lidar DEM, 75k OSM buildings at lidar-measured heights (King County 2021 point cloud, stepped towers), overcast with low sun breaks, wet streets | Spawn at Kerry Park facing the skyline. Space Needle (184 m, saucer + halo), Columbia Center (284 m stepped black tower), Smith Tower, 1201 Third, Rainier Square, Great Wheel, piers, Colman Dock + ferries, PUBLIC MARKET clock sign, arena saddle roof, monorail Westlake to Seattle Center, both stadiums, Harbor Island / T-5 container cranes at their OSM positions, Aurora + I-5 Ship Canal (two decks) + West Seattle bridges at lidar deck heights, Gas Works towers, Lake Union, Elliott Bay; Rainier and Olympics backdrops; 29 gates |
 
 The game starts in **Alpine** (`GameDefaultMap` / `EditorStartupMap` in `Config/DefaultEngine.ini`).
 
@@ -195,11 +195,17 @@ generator written before `realcity.py` landed and tuned for dense cores at 1:1 s
 - `fpvmaps/maps_config.py`: `OSM_CITY_KIT` maps the generator's material ids to `texture@id` kit materials; per-city
   lighting (NewYork / Singapore blue hour, Jakarta hazy late sun, Tokyo night, Seattle overcast).
 
+Seattle has its own module, `Tools/mapgen/seattle.py` (called by `osmcities.build_seattle`): 1 m 3DEP DEM
+(`osmcity_fetch.py seattle`), lidar heights from `lidar_heights.py seattle` (streams ~2.5 GB of the public
+WA_KingCo_1_2021 EPT, needs `pip install "laspy[lazrs]"`, writes `lidar_*.npy` to `$FPV_CITY_RAW/seattle`), all
+landmarks from real dimensions, and optional real CC-BY models from `Tools/landmark_models/` (see its README).
+
 Regenerate on the box (`pip install numpy scipy shapely pillow rasterio`):
 
 ```bash
 cd /workspace/SentientFPV/unreal/SentientFPV/Tools/mapgen
 python3 osmcity_fetch.py newyork jakarta singapore tokyo seattle
+python3 lidar_heights.py seattle
 python3 osmcities_main.py --only NewYork,Jakarta,Singapore,Tokyo,Seattle --preview /workspace/fpv-maps-preview
 ```
 

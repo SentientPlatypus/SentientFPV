@@ -360,7 +360,8 @@ def build_scatter(ctx, name, layout):
 def _kit_materials(ctx, name, cfg):
     mis = {}
     moss = ctx.textures.get(cfg.get("moss_texture", ""), None)
-    for set_id, (tile, tint, moss_amt, metal, dirt) in cfg.get("kit", {}).items():
+    for set_id, spec in cfg.get("kit", {}).items():
+        tile, tint, moss_amt, metal, dirt = spec[:5]
         t = ctx.textures[set_id]
         tex = {"Base_D": t["color"], "Base_N": t["normal"], "Base_ARM": t["masks"]}
         if moss:

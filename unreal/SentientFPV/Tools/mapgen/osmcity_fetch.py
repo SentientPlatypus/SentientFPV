@@ -18,7 +18,7 @@ CITIES = {  # name: (lat, lon, half_m, building tile m)
     "jakarta": (-6.2000, 106.8220, 4500, 1800),
     "singapore": (1.2850, 103.8550, 4000, 2000),
     "tokyo": (35.6840, 139.7490, 6000, 1500),
-    "seattle": (47.6150, -122.3450, 5000, 2500),
+    "seattle": (47.6120, -122.3420, 5500, 2500),   # Kerry Park / Queen Anne to the port and West Seattle bridge
 }
 MARGIN = 250.0
 
@@ -68,6 +68,9 @@ FEAT = """[out:json][timeout:900][maxsize:2000000000][bbox:{b}];
  way["amenity"="ferry_terminal"];
  way["route"="ferry"];
  node["natural"="tree"];
+ node["man_made"="crane"]; way["man_made"="crane"];
+ node["tourism"="viewpoint"];
+ way["aerialway"];
  way["place"="island"]; relation["place"="island"];
 );
 out tags geom qt;"""
@@ -157,16 +160,72 @@ def sample(urlfn, lat0, lon0, half, n):
             print(f"  tile {la},{lo}: {a.shape} res {tr.a*3600:.2f}\" range {np.nanmin(a):.1f}..{np.nanmax(a):.1f}", flush=True)
     return Z
 
+IS3DEP = ("https://elevation.nationalmap.gov/arcgis/rest/services/3DEPElevation/ImageServer/exportImage?"
+          "bbox={w},{s},{e},{n}&bboxSR=4326&imageSR=4326&size={px},{py}&format=tiff&pixelType=F32"
+          "&noDataInterpretation=esriNoDataMatchAny&interpolation=RSP_BilinearInterpolation&f=image")
+
+
+def sample_3dep_is(lat0, lon0, half, n, res_m=2.5, chunk=1000):
+    """USGS 3DEP seamless DEM from the 3DEP ImageServer at its best resolution (Seattle: the 1 m lidar DEMs from the
+    2016 / 2021 King County lidar), fetched as geographic chunks at ~res_m and resampled onto the local n x n grid
+    (x east, y south). Public domain."""
+    import io
+    import numpy as np
+    import rasterio
+    from scipy.ndimage import map_coordinates
+    k = 111320.0
+    dlat, dlon = (half + 60) / k, (half + 60) / (k * math.cos(math.radians(lat0)))
+    s, w, nn, e = lat0 - dlat, lon0 - dlon, lat0 + dlat, lon0 + dlon
+    # the ImageServer keeps square pixels in degrees (it widens the bbox otherwise): chunk widths follow the aspect
+    py_ = int(math.ceil(2 * (half + 60) / res_m))
+    nc = int(math.ceil(py_ / chunk))
+    cw_px = int(round(chunk * (e - w) / (nn - s)))
+    full = np.full((nc * chunk, nc * cw_px), np.nan, np.float32)
+    for i in range(nc):          # rows from north
+        for j in range(nc):
+            cs, cn = nn - (nn - s) * (i + 1) / nc, nn - (nn - s) * i / nc
+            cw, ce = w + (e - w) * j / nc, w + (e - w) * (j + 1) / nc
+            url = IS3DEP.format(w=cw, s=cs, e=ce, n=cn, px=cw_px, py=chunk)
+            for attempt in range(6):
+                try:
+                    req = urllib.request.Request(url, headers={"User-Agent": "SentientFPV-mapgen/1.0"})
+                    body = urllib.request.urlopen(req, timeout=300).read()
+                    with rasterio.open(io.BytesIO(body)) as ds:
+                        a = ds.read(1).astype(np.float32)
+                        if a.shape != (chunk, cw_px):
+                            raise RuntimeError(f"chunk shape {a.shape}")
+                        if ds.nodata is not None:
+                            a[a == ds.nodata] = np.nan
+                    break
+                except Exception as ex:  # noqa: BLE001
+                    print(f"  retry chunk {i},{j}: {str(ex)[:120]}", flush=True)
+                    time.sleep(10 + 10 * attempt)
+            else:
+                raise SystemExit("3DEP ImageServer failed")
+            a[a < -500] = np.nan
+            full[i * chunk:(i + 1) * chunk, j * cw_px:(j + 1) * cw_px] = a
+            print(f"  3dep chunk {i},{j}: {np.nanmin(a):.1f}..{np.nanmax(a):.1f}", flush=True)
+    c = np.linspace(-half, half, n)
+    X, Y = np.meshgrid(c, c)
+    LAT = lat0 - Y / k
+    LON = lon0 + X / (k * math.cos(math.radians(lat0)))
+    row = (nn - LAT) / (nn - s) * full.shape[0] - 0.5
+    col = (LON - w) / (e - w) * full.shape[1] - 0.5
+    return map_coordinates(np.nan_to_num(full, nan=0.0), [row, col], order=1, mode="nearest").astype(np.float32)
+
+
 DEM_CITIES = {
     "newyork": (40.7300, -73.9950, 5000, usgs_url),
     "jakarta": (-6.2000, 106.8220, 4500, cop_url),
     "singapore": (1.2850, 103.8550, 4000, cop_url),
     "tokyo": (35.6840, 139.7490, 6000, cop_url),
-    "seattle": (47.6150, -122.3450, 5000, usgs_url),
+    "seattle": (47.6120, -122.3420, 5500, "3dep_1m"),
 }
+DEM_N = {"seattle": 4097}   # 2.8 m samples of the 1 m lidar DEM (default 1025)
 BACKDROPS = {  # name: lat, lon, half_m, n
     "rainier": (46.8529, -121.7604, 14000, 513, usgs_url),
     "fuji": (35.3606, 138.7274, 16000, 513, cop_url),
+    "olympics": (47.72, -123.25, 28000, 513, usgs_url),   # Olympic Mountains skyline west of Seattle
 }
 
 def fetch_dem(names):
@@ -178,7 +237,8 @@ def fetch_dem(names):
         p = os.path.join(d, "dem.npy")
         if os.path.exists(p): continue
         print(name, flush=True)
-        Z = sample(fn, lat, lon, half + 250.0, 1025)
+        n = DEM_N.get(name, 1025)
+        Z = sample_3dep_is(lat, lon, half + 250.0, n) if fn == "3dep_1m" else sample(fn, lat, lon, half + 250.0, n)
         np.save(p, Z)
         print(f"  {name}: {np.nanmin(Z):.1f}..{np.nanmax(Z):.1f}", flush=True)
     for name, (lat, lon, half, n, fn) in BACKDROPS.items():

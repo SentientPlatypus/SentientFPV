@@ -131,7 +131,9 @@ def primitives(ctx):
 
 def kit_materials(ctx, name, cfg):
     mis = {}
-    for key, (tile, tint, moss_amt, metal, dirt) in cfg.get("kit", {}).items():
+    for key, spec in cfg.get("kit", {}).items():
+        tile, tint, moss_amt, metal, dirt = spec[:5]
+        rough = spec[5] if len(spec) > 5 else 1.0
         t = ctx.textures.get(texture_id(key))
         if t is None:
             ue.warn(f"{name}: kit texture {key} missing")
@@ -139,7 +141,8 @@ def kit_materials(ctx, name, cfg):
         safe = key.replace("@", "_")
         mis[key] = materials.instance(f"{ROOT}/Maps/{name}/MI_{name}_{safe}", ctx.masters["triplanar"],
                                       {"Base_D": t["color"], "Base_N": t["normal"], "Base_ARM": t["masks"]},
-                                      {"Tile": tile, "MossAmount": 0.0, "MetallicScale": metal, "DirtAmount": dirt},
+                                      {"Tile": tile, "MossAmount": 0.0, "MetallicScale": metal, "DirtAmount": dirt,
+                                       "RoughnessScale": rough},
                                       {"Tint": tint})
     for gid, (rgb, intensity) in cfg.get("glow", {}).items():
         mis[gid] = materials.instance(f"{ROOT}/Maps/{name}/MI_{name}_{gid}", ctx.masters["gate"], {},
@@ -179,6 +182,11 @@ def _component_settings(actor, cls, rules, glow):
 
 def build_structures(ctx, name, cfg, layout):
     from .levels import _xf, scatter_actor
+    from . import osmextras
+    models = osmextras.available_models(ctx, layout)
+    if models:
+        nb, nc = osmextras.strip_replaced(layout, models)
+        ue.log(f"{name}: {len(models)} real landmark models replace {nb} boxes / {nc} cylinders")
     prims = primitives(ctx)
     mis = kit_materials(ctx, name, cfg)
     names = layout.get("box_materials")
@@ -224,6 +232,8 @@ def build_structures(ctx, name, cfg, layout):
             scatter_actor(prims["Sphere"], xfs, f"rc_sph_{mat.replace('@', '_')}", "Structures/big", mis.get(mat))
         task.enter_progress_frame(1, "palms")
         build_palms(ctx, name, cfg, layout)
+    if models:
+        osmextras.build_models(ctx, name, models)
     ue.log(f"{name}: {n_box} boxes in {len(groups)} groups, {len(layout.get('cylinders', []))} cylinders, "
            f"{len(layout.get('spheres', []))} spheres, {len(layout.get('palms', []))} palms")
 
