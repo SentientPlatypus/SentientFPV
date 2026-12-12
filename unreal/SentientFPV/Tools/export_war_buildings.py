@@ -64,6 +64,81 @@ NOT_BUILDING = ("asphalt", "deck", "pillar", "rail", "pole", "pier", "road", "fw
                 "sign", "ride", "wheel", "hull", "frond", "skydeck", "red_paint", "zebra", "gold", "insul")
 
 
+MIN_SIDE = 5.0          # m; narrower slivers (sheds, 4 m row-house splits) stay map blocks
+FACADE_KEYS = ("@fac_", "stone_white", "granite", "@house", "@office", "@tower", "@industrial", "@parking", "stucco",
+               "brick", "beige_wall", "concrete_panels", "facade")
+
+
+def is_facade(m):
+    return any(k in m for k in FACADE_KEYS) and not any(k in m for k in NOT_BUILDING) and not any(g in m for g in GLOWISH)
+
+
+def fix_floaters(X, Y, Z, SX, SY, SZ, YAW, mat, pitch, roll, gz, G, L, road_tree, road_geoms, verbose=True):
+    """Elevated building parts that hang over nothing (OSM building:part with min_height whose lower parts were dropped
+    or only partly covered by their rectangles, LiDAR setback tiers wider than the tier below): extended down to the
+    roof below them / the ground, or removed when that column would stand in a road. Rewrites Z / SZ in place.
+    Returns [(box index, 'E'|'X', new z, new sz)]."""
+    from shapely.ops import unary_union
+    n = len(X)
+    bot = Z - SZ / 2
+    top = Z + SZ / 2
+    alive = np.ones(n, bool)
+    sidx = [i for i in range(n) if SZ[i] > 0.25 and not any(g in mat[i] for g in GLOWISH) and abs(pitch[i]) < 5 and abs(roll[i]) < 5]
+    spolys = [obb(X[i], Y[i], SX[i] / 2, SY[i] / 2, YAW[i]) for i in sidx]
+    for cy_ in L.get("cylinders", []):
+        if abs(cy_[5]) < 5:
+            sidx.append(-1)
+            spolys.append(Point(cy_[0], cy_[1]).buffer(cy_[3], 12))
+    cz = {len(sidx) - len(L.get("cylinders", [])) + k: (cy_[2] - cy_[4] / 2, cy_[2] + cy_[4] / 2) for k, cy_ in enumerate(L.get("cylinders", [])) if abs(cy_[5]) < 5}
+    tree = STRtree(spolys)
+    def zr(k):
+        j = sidx[k]
+        return (bot[j], top[j]) if j >= 0 else cz.get(k, (0.0, 0.0))
+    pos = {j: k for k, j in enumerate(sidx) if j >= 0}
+    fixes = []
+    done = set()
+    for it in range(3):
+        new = 0
+        cand = [j for j in range(n) if alive[j] and j not in done and is_facade(mat[j]) and SZ[j] > 2.5 and SX[j] * SY[j] >= 12.0
+                and bot[j] >= gz[j] + 3.0 and abs(pitch[j]) < 1 and abs(roll[j]) < 1]
+        for j in cand:
+            P = spolys[pos[j]]
+            sup, below = [], []
+            for k in tree.query(P, predicate="intersects"):
+                jj = sidx[k]
+                if jj == j or (jj >= 0 and not alive[jj]):
+                    continue
+                b_, t_ = zr(k)
+                if t_ >= bot[j] - 1.5 and b_ < bot[j] - 0.5:
+                    sup.append(spolys[k])
+                elif t_ < bot[j] - 1.5:
+                    below.append((t_, spolys[k]))
+            un = P.difference(unary_union(sup)) if sup else P
+            if un.area <= max(8.0, 0.25 * P.area):
+                continue
+            done.add(j)
+            new += 1
+            over_road = any(road_geoms[k].intersection(un).area > 2.0 for k in road_tree.query(un, predicate="intersects"))
+            if over_road:
+                alive[j] = False
+                fixes.append((j, "X", Z[j], SZ[j]))
+                continue
+            under = [t_ for t_, q in below if q.intersection(un).area > 0.25 * un.area]
+            cs = list(P.exterior.coords)[:4]
+            nb = max(under) if under else min(G(x, y) for x, y in cs + [(X[j], Y[j])]) - 0.4
+            nb = min(nb, bot[j])
+            SZ[j] = top[j] - nb
+            Z[j] = (top[j] + nb) / 2
+            bot[j] = nb
+            fixes.append((j, "E", Z[j], SZ[j]))
+        if not new:
+            break
+    if verbose:
+        ne = sum(1 for f in fixes if f[1] == "E")
+        print(f"  floating building parts: {len(fixes)} fixed ({ne} extended down to the roof / ground below, {len(fixes) - ne} removed over roads)")
+    return fixes
+
+
 class Ground:
     def __init__(self, layout):
         n = layout["grid"]
@@ -170,7 +245,8 @@ def real_layout(c, ents, rooms):
         cx_, cy_ = p.centroid.x, p.centroid.y
         if abs(cx_ - c["x"]) > hx + hy or abs(cy_ - c["y"]) > hx + hy:
             continue
-        pts = [to_local(x, y, c["x"], c["y"], yaw) for x, y in p.exterior.coords]
+        ring = p.exterior if hasattr(p, "exterior") else max(p.geoms, key=lambda g: g.area).exterior
+        pts = [to_local(x, y, c["x"], c["y"], yaw) for x, y in ring.coords]
         xs, ys = [q[0] for q in pts], [q[1] for q in pts]
         x0, x1 = max(min(xs), -hx), min(max(xs), hx)
         y0, y1 = max(min(ys), -hy), min(max(ys), hy)
@@ -329,7 +405,7 @@ def export(map_name, verbose=True):
     boxes = L["boxes"]
     mat = [names[b[7]] if names is not None and isinstance(b[7], int) else b[7] for b in boxes]
     B = np.array([b[:7] for b in boxes], float)
-    X, Y, Z, SX, SY, SZ, YAW = B.T
+    X, Y, Z, SX, SY, SZ, YAW = [np.array(v) for v in B.T]
     pitch = np.array([(b[8] if len(b) > 8 else 0.0) for b in boxes])
     roll = np.array([(b[9] if len(b) > 9 else 0.0) for b in boxes])
     sp = L["spawn"]
@@ -343,79 +419,103 @@ def export(map_name, verbose=True):
         m = mat[i]
         return SZ[i] > 2.5 and not any(g in m for g in GLOWISH) and abs(pitch[i]) < 1 and abs(roll[i]) < 1
 
-    # structures standing on the ground (for overlap / neighbour tests)
     gz = np.array([G(x, y) for x, y in zip(X, Y)])
+    Z0_orig = Z.copy()
+    fixups = fix_floaters(X, Y, Z, SX, SY, SZ, YAW, mat, pitch, roll, gz, G, L, road_tree, road_geoms, verbose)
+    alive = np.ones(len(boxes), bool)
+    for j, kind, nz, nsz in fixups:
+        if kind == "X":
+            alive[j] = False
+    # (fix_floaters already rewrote Z / SZ of the extended boxes)
     bottom = Z - SZ / 2
     top = Z + SZ / 2
-    struct_idx = [i for i in range(len(boxes)) if solid(i) and top[i] > gz[i] + 3.0 and bottom[i] < gz[i] + 4.0
+    # structures standing on the ground (for overlap / neighbour tests)
+    struct_idx = [i for i in range(len(boxes)) if alive[i] and solid(i) and top[i] > gz[i] + 3.0 and bottom[i] < gz[i] + 4.0
                   and not any(k in mat[i] for k in ("asphalt", "road", "fwy"))]
     struct_polys = [obb(X[i], Y[i], SX[i] / 2, SY[i] / 2, YAW[i]) for i in struct_idx]
     struct_tree = STRtree(struct_polys)
-    # elevated structure (tower parts on podiums, skybridges, decks, setbacks): anything this big hanging inside a
-    # candidate's volume means it is not a simple block
-    air_idx = [i for i in range(len(boxes)) if solid(i) and SX[i] * SY[i] >= 12.0 and bottom[i] >= gz[i] + 4.0]
+    struct_pos = {j: k for k, j in enumerate(struct_idx)}
+    # elevated structure (tower tiers, skybridges, decks) reaching into a candidate's volume
+    air_idx = [i for i in range(len(boxes)) if alive[i] and solid(i) and SX[i] * SY[i] >= 6.0 and bottom[i] >= gz[i] + 4.0]
     air_polys = [obb(X[i], Y[i], SX[i] / 2, SY[i] / 2, YAW[i]) for i in air_idx]
     air_tree = STRtree(air_polys)
     model_xy = [(m["loc"][0], m["loc"][1]) for m in L.get("models", [])]
-    all_polys = None
 
     dist_sp = np.hypot(X - sx0, Y - sy0)
-    cand = np.where((SZ >= 5.0) & (SX >= 12.0) & (SY >= 12.0) & (SX <= 120.0) & (SY <= 120.0) &
-                    (dist_sp > 20.0) & (dist_sp < 6000.0) & (np.abs(pitch) < 0.5) & (np.abs(roll) < 0.5))[0]
+    cand = np.where(alive & (SZ >= 3.0) & (SX >= MIN_SIDE) & (SY >= MIN_SIDE) & (SX <= 260.0) & (SY <= 260.0) &
+                    (np.abs(pitch) < 0.5) & (np.abs(roll) < 0.5))[0]
+    cand = [i for i in cand if is_facade(mat[i])]
+    rej_soft = {}
+    is_cand = np.zeros(len(boxes), bool)
+    is_cand[cand] = True
     out = []
     rej = {}
     for i in cand:
         m = mat[i]
-        if any(k in m for k in NOT_BUILDING) or any(g in m for g in GLOWISH):
-            rej["material"] = rej.get("material", 0) + 1
-            continue
-        hx, hy, yaw = SX[i] / 2, SY[i] / 2, YAW[i]
-        poly = obb(X[i], Y[i], hx, hy, yaw)
-        corners = list(poly.exterior.coords)[:4]
+        hx0, hy0, yaw = SX[i] / 2, SY[i] / 2, YAW[i]
+        poly0 = obb(X[i], Y[i], hx0, hy0, yaw)
+        corners = list(poly0.exterior.coords)[:4]
         gs = [G(cx, cy) for cx, cy in corners] + [G(X[i], Y[i])]
         g_lo, g_hi = min(gs), max(gs)
         H = top[i] - g_hi
-        if g_hi - g_lo > 1.5:
-            rej["slope"] = rej.get("slope", 0) + 1
+        if bottom[i] > g_lo + 1.0 or H < 3.0 or H > 700.0:
+            rej["elevated/low"] = rej.get("elevated/low", 0) + 1
             continue
-        if bottom[i] > g_lo + 0.6 or H < 5.0 or H > 140.0:
-            rej["height"] = rej.get("height", 0) + 1
+        if any(math.hypot(X[i] - mx, Y[i] - my) < 45.0 + max(hx0, hy0) for mx, my in model_xy):
+            rej["landmark-model"] = rej.get("landmark-model", 0) + 1
             continue
-        # nothing overlapping (merged blocks, stepped towers, neighbours sharing the footprint)
-        bad = False
-        for k in struct_tree.query(poly, predicate="intersects"):
+        # Overlaps: the smaller of two touching / overlapping blocks yields - its footprint is cut back (local
+        # axis-aligned) until it clears every neighbour it overlaps by more than a sliver; elevated parts reaching into
+        # the volume (tiers / bridges) cut it the same way. Never two converted buildings in the same space.
+        x0, x1, y0, y1 = -hx0, hx0, -hy0, hy0
+        area0 = SX[i] * SY[i]
+        blockers = []
+        for k in struct_tree.query(poly0, predicate="intersects"):
             j = struct_idx[k]
             if j == i:
                 continue
-            ia = poly.intersection(struct_polys[k]).area
-            if ia > 1.0:
-                bad = True
+            if is_cand[j] and (SX[j] * SY[j] < area0 or (SX[j] * SY[j] == area0 and j > i)):
+                continue                    # it yields to us
+            inter = poly0.intersection(struct_polys[k])
+            if inter.area > 0.3:
+                blockers.append(inter)
+        for k in air_tree.query(poly0, predicate="intersects"):
+            j = air_idx[k]
+            if j != i and bottom[j] < top[i] - 1.0 and top[j] > g_lo + 2.5:
+                inter = poly0.intersection(air_polys[k])
+                if inter.area > 0.3:
+                    blockers.append(inter)
+        cut_ok = True
+        for inter in sorted(blockers, key=lambda q: -q.area):
+            pts = [to_local(px, py, X[i], Y[i], yaw) for px, py in (inter.exterior.coords if inter.geom_type == "Polygon" else inter.convex_hull.exterior.coords)]
+            ix0, ix1 = min(p[0] for p in pts), max(p[0] for p in pts)
+            iy0, iy1 = min(p[1] for p in pts), max(p[1] for p in pts)
+            if ix1 <= x0 + 0.05 or ix0 >= x1 - 0.05 or iy1 <= y0 + 0.05 or iy0 >= y1 - 0.05:
+                continue                    # already cleared by an earlier cut
+            opts = []
+            if ix0 - 0.3 > x0: opts.append(((x1 - (ix0 - 0.3)) * (y1 - y0), "x1", ix0 - 0.3))
+            if ix1 + 0.3 < x1: opts.append((((ix1 + 0.3) - x0) * (y1 - y0), "x0", ix1 + 0.3))
+            if iy0 - 0.3 > y0: opts.append(((y1 - (iy0 - 0.3)) * (x1 - x0), "y1", iy0 - 0.3))
+            if iy1 + 0.3 < y1: opts.append((((iy1 + 0.3) - y0) * (x1 - x0), "y0", iy1 + 0.3))
+            if not opts:
+                cut_ok = False
                 break
-        if not bad:
-            for k in air_tree.query(poly, predicate="intersects"):
-                j = air_idx[k]
-                if j != i and bottom[j] < top[i] - 1.0 and top[j] > g_lo + 2.5 and poly.intersection(air_polys[k]).area > 1.0:
-                    bad = True
-                    break
-        if not bad and any(math.hypot(X[i] - mx, Y[i] - my) < 90.0 + max(hx, hy) for mx, my in model_xy):
-            bad = True
-        if bad:
+            _, side, v = min(opts)
+            if side == "x0": x0 = v
+            elif side == "x1": x1 = v
+            elif side == "y0": y0 = v
+            else: y1 = v
+        if not cut_ok or x1 - x0 < MIN_SIDE or y1 - y0 < MIN_SIDE or (x1 - x0) * (y1 - y0) < 0.45 * area0:
             rej["overlap"] = rej.get("overlap", 0) + 1
             continue
-        # stacked boxes above the roof bigger than roof clutter (setbacks / spires) -> not a simple block
-        near = np.where((np.abs(X - X[i]) < hx + hy) & (np.abs(Y - Y[i]) < hx + hy) & (bottom > top[i] - 1.0))[0]
-        stacked = False
-        for j in near:
-            if j == i:
-                continue
-            lx, ly = to_local(X[j], Y[j], X[i], Y[i], yaw)
-            if abs(lx) < hx and abs(ly) < hy and SX[j] * SY[j] > 0.3 * SX[i] * SY[i] and SZ[j] > 3.0 and not any(g in mat[j] for g in GLOWISH):
-                stacked = True
-                break
-        if stacked:
-            rej["stacked"] = rej.get("stacked", 0) + 1
-            continue
-        # sides: open (no neighbour within 3.5 m) and road-facing (drivable road within 22 m)
+        lcx, lcy = (x0 + x1) / 2, (y0 + y1) / 2
+        c_, s_ = math.cos(math.radians(yaw)), math.sin(math.radians(yaw))
+        cx_, cy_ = X[i] + lcx * c_ - lcy * s_, Y[i] + lcx * s_ + lcy * c_
+        hx, hy = (x1 - x0) / 2, (y1 - y0) / 2
+        poly = obb(cx_, cy_, hx, hy, yaw)
+        shrunk = (x1 - x0) * (y1 - y0) < area0 - 0.5
+        # stacked boxes above the roof bigger than roof clutter (setbacks / spires) sit on our roof: fine
+        # sides: window-able (no neighbour within 1 m), entrance-able (3.5 m clear) and road-facing
         sides = {}
         for s, (ux, uy, half_len, depth_off) in {1: (0, -1, hx, hy), 2: (0, 1, hx, hy), 4: (-1, 0, hy, hx), 8: (1, 0, hy, hx)}.items():
             def strip(d0, d1, inset):
@@ -426,39 +526,44 @@ def export(map_name, verbose=True):
                         ly_ = -ly_
                     if uy == 0 and ux < 0:
                         lx_ = -lx_
-                    c, s_ = math.cos(math.radians(yaw)), math.sin(math.radians(yaw))
-                    pts.append((X[i] + lx_ * c - ly_ * s_, Y[i] + lx_ * s_ + ly_ * c))
+                    pts.append((cx_ + lx_ * c_ - ly_ * s_, cy_ + lx_ * s_ + ly_ * c_))
                 return Polygon(pts)
-            near_strip = strip(0.15, 3.5, 0.8)
-            neighbours = [k for k in struct_tree.query(near_strip, predicate="intersects") if struct_idx[k] != i]
-            road_strip = strip(0.0, 22.0, min(3.0, half_len * 0.3))
+            def blocked(d1):
+                st = strip(0.15, d1, min(0.8, half_len * 0.2))
+                return any(struct_idx[k] != i and struct_polys[k].intersection(st).area > 0.2 for k in struct_tree.query(st, predicate="intersects"))
+            win_ok = not blocked(1.0)
+            ent_ok = win_ok and not blocked(3.5)
+            road_strip = strip(0.0, 60.0, min(3.0, half_len * 0.3))
             rd = road_tree.query(road_strip, predicate="intersects")
             dist = None
             if len(rd):
                 face = strip(0.0, 0.05, min(3.0, half_len * 0.3))
                 dist = min(face.distance(road_geoms[k]) for k in rd)
-            sides[s] = (len(neighbours) == 0, dist)
-        open_mask = sum(s for s, (ok, _) in sides.items() if ok)
-        facing = [(d, s) for s, (ok, d) in sides.items() if ok and d is not None and d > 0.05]
+            sides[s] = (win_ok, ent_ok, dist)
+        open_mask = sum(s for s, (w, _, _) in sides.items() if w)
+        facing = sorted([(d if d is not None else 999.0, s) for s, (w, e, d) in sides.items() if e])
         if not facing:
-            rej["no-street"] = rej.get("no-street", 0) + 1
-            continue
-        d_road, ent = min(facing)
+            facing = sorted([(d if d is not None else 999.0, s) for s, (w, e, d) in sides.items() if w])
+        if not facing:
+            facing = sorted([(d if d is not None else 999.0, s) for s, (w, e, d) in sides.items()])
+            rej_soft["enclosed"] = rej_soft.get("enclosed", 0) + 1
+        d_road, ent = facing[0]
+        open_mask |= ent
         # archetype
-        area = SX[i] * SY[i]
+        area = 4 * hx * hy
         arch = None
         name = "-"
         osm_t = None
         if osm is not None:
             tree, polys, tags = osm
             best, best_iou = None, 0.0
-            for k in tree.query(poly, predicate="intersects"):
+            for k in tree.query(poly0, predicate="intersects"):
                 q = polys[k]
                 try:
-                    inter = poly.intersection(q).area
+                    inter = poly0.intersection(q).area
                 except Exception:
                     continue
-                iou = inter / max(poly.union(q).area, 1e-6)
+                iou = inter / max(poly0.union(q).area, 1e-6)
                 if iou > best_iou:
                     best, best_iou = k, iou
             if best is not None and best_iou > 0.55:
@@ -467,39 +572,31 @@ def export(map_name, verbose=True):
                 if arch is not None:
                     name = clean_name(osm_t)
         if arch is None:
-            # every building is enterable now: untagged / residential ones get a size-plausible archetype
             arch = heuristic(m, H, area, f"{map_name}{i}")
         a, tag = arch
-        # Warehouse: needs room for racking + a rollup door; office / apartment: at least 3 storeys
-        if a == "Warehouse" and (min(SX[i], SY[i]) < 18.0 or H > 22.0):
+        if a == "Warehouse" and (min(2 * hx, 2 * hy) < 18.0 or H > 22.0):
             a, tag = ("Office" if H > 14 else "Shop"), tag + "~"
-        if a == "Mall" and (min(SX[i], SY[i]) < 26.0 or H < 8.0):
+        if a == "Mall" and (min(2 * hx, 2 * hy) < 26.0 or H < 8.0):
             a, tag = "Shop", tag + "~"
         if a == "Mall" and H > 45.0:
             a, tag = "Office", tag + "~"
         if a == "Office" and H < 7.0:
             a, tag = "Shop", tag + "~"
         if a == "Apartment" and H < 6.0:
-            rej["low-apartment"] = rej.get("low-apartment", 0) + 1
-            continue
+            a, tag = "Shop", tag + "~"
         if a in RETAIL and H > 30.0:
             a, tag = "Office", tag + "~"
-        if a not in ("Mall", "Warehouse") and max(SX[i], SY[i]) > 90.0:
-            rej["too-big"] = rej.get("too-big", 0) + 1
-            continue
         # rotate so local -Y faces the entrance side
         ryaw = {1: 0.0, 2: 180.0, 4: -90.0, 8: 90.0}[ent]
         bx, by = (hx, hy) if ent in (1, 2) else (hy, hx)
         remap = {1: {1: 1, 2: 2, 4: 4, 8: 8}, 2: {1: 2, 2: 1, 4: 8, 8: 4},
                  4: {4: 1, 8: 2, 2: 4, 1: 8}, 8: {8: 1, 4: 2, 1: 4, 2: 8}}[ent]
         mask2 = sum(remap[s] for s in (1, 2, 4, 8) if open_mask & s)
-        branded = osm_t is not None and any(any(m in " ".join(str(osm_t.get(k, "")) for k in ("brand", "name", "name:en")).lower() for m in b[0]) for b in BRANDS)
-        score = 1.0 + (3.0 if branded else 0.0) + (2.0 if not tag.startswith("heuristic") else 0.0) + (1.0 if name != "-" else 0.0)             + (1.0 if d_road < 10.0 else 0.0) - dist_sp[i] / 1300.0 + (1.0 if a == "Mall" else 0.0)
-        if H > 40:
-            score += 1.5
-        out.append({"i": int(i), "arch": a, "tag": tag, "x": X[i], "y": Y[i], "yaw": (yaw + ryaw + 180.0) % 360.0 - 180.0,
-                    "hx": bx, "hy": by, "g": g_hi, "glo": g_lo, "top": top[i], "mask": mask2, "score": score, "H": H, "mat": m,
-                    "road": d_road, "poly": poly, "open_raw": open_mask, "name": name, "area": area, "osm_t": osm_t})
+        out.append({"i": int(i), "arch": a, "tag": tag, "x": cx_, "y": cy_, "yaw": (yaw + ryaw + 180.0) % 360.0 - 180.0,
+                    "hx": bx, "hy": by, "g": g_hi, "glo": g_lo, "top": top[i], "mask": mask2, "H": H, "mat": m,
+                    "road": d_road, "poly": poly, "name": name, "area": area, "osm_t": osm_t, "shrunk": shrunk})
+        if shrunk:
+            rej_soft["shrunk"] = rej_soft.get("shrunk", 0) + 1
     # every usable building is listed; the game streams the nearest ones in around the drone
     out.sort(key=lambda c: math.hypot(c["x"] - sx0, c["y"] - sy0))
     picked = out
@@ -509,12 +606,24 @@ def export(map_name, verbose=True):
     # removal sets: every layout box / cylinder / sphere that belongs to the block (facade strips, roofs, tanks)
     cyl = L.get("cylinders", [])
     sph = L.get("spheres", [])
+    grid = {}
+    for j in range(len(boxes)):
+        grid.setdefault((int(math.floor(X[j] / 40)), int(math.floor(Y[j] / 40))), []).append(j)
+    cgrid = {}
+    for k, cy_ in enumerate(cyl):
+        cgrid.setdefault((int(math.floor(cy_[0] / 40)), int(math.floor(cy_[1] / 40))), []).append(k)
+    sgrid = {}
+    for k, s_ in enumerate(sph):
+        sgrid.setdefault((int(math.floor(s_[0] / 40)), int(math.floor(s_[1] / 40))), []).append(k)
     for c in picked:
         i = c["i"]
         hx0, hy0, yaw0 = SX[i] / 2, SY[i] / 2, YAW[i]
         exp = 1.2
         rem = []
-        cand_j = np.where((np.abs(X - X[i]) < hx0 + hy0 + 3) & (np.abs(Y - Y[i]) < hx0 + hy0 + 3))[0]
+        rr0 = hx0 + hy0 + 3
+        cand_j = [j for gx in range(int(math.floor((X[i] - rr0) / 40)), int(math.floor((X[i] + rr0) / 40)) + 1)
+                  for gy in range(int(math.floor((Y[i] - rr0) / 40)), int(math.floor((Y[i] + rr0) / 40)) + 1)
+                  for j in grid.get((gx, gy), ()) if alive[j] and abs(X[j] - X[i]) < rr0 and abs(Y[j] - Y[i]) < rr0]
         for j in cand_j:
             lx, ly = to_local(X[j], Y[j], X[i], Y[i], yaw0)
             if abs(lx) > hx0 + exp or abs(ly) > hy0 + exp:
@@ -527,12 +636,14 @@ def export(map_name, verbose=True):
             if j != i and (abs(lx) + min(rr, max(SX[j], SY[j]) / 2) > hx0 + 2.0 + max(SX[j], SY[j]) / 2 or rr > max(hx0, hy0) * 1.6):
                 continue
             rem.append((X[j], Y[j], Z[j]))
-        for cy_ in cyl:
+        cells = [(gx, gy) for gx in range(int(math.floor((X[i] - rr0) / 40)), int(math.floor((X[i] + rr0) / 40)) + 1)
+                 for gy in range(int(math.floor((Y[i] - rr0) / 40)), int(math.floor((Y[i] + rr0) / 40)) + 1)]
+        for cy_ in (cyl[k] for cell in cells for k in cgrid.get(cell, ())):
             x, y, z, r = cy_[0], cy_[1], cy_[2], cy_[3]
             lx, ly = to_local(x, y, X[i], Y[i], yaw0)
             if abs(lx) <= hx0 + exp and abs(ly) <= hy0 + exp and c["glo"] - 4 < z < top[i] + 30 and r < max(hx0, hy0):
                 rem.append((x, y, z))
-        for s_ in sph:
+        for s_ in (sph[k] for cell in cells for k in sgrid.get(cell, ())):
             x, y, z, r = s_[0], s_[1], s_[2], s_[3]
             lx, ly = to_local(x, y, X[i], Y[i], yaw0)
             if abs(lx) <= hx0 + exp and abs(ly) <= hy0 + exp and c["glo"] - 4 < z < top[i] + 30:
@@ -551,21 +662,29 @@ def export(map_name, verbose=True):
     os.makedirs(OUT, exist_ok=True)
     path = os.path.join(OUT, f"Buildings_{map_name}.txt")
     with open(path, "w") as f:
-        f.write("FPVBUILDINGS 1\n")
+        f.write("FPVBUILDINGS 2\n")
         f.write(f"B {len(picked)}\n")
         for c in picked:
             f.write(f"{c['arch']} {round(c['x'] * 100)} {round(c['y'] * 100)} {c['yaw']:.2f} {round(c['hx'] * 100)} {round(c['hy'] * 100)} "
-                    f"{round(c['g'] * 100)} {round(c['top'] * 100)} {c['mask']} {c['tag'].replace(' ', '_')} {c['name']} {' '.join(c['theme'])}\n")
+                    f"{round(c['g'] * 100)} {round(c['top'] * 100)} {c['mask']} {c['tag'].replace(' ', '_')} {c['name']} {' '.join(c['theme'])} "
+                    f"{round(c['glo'] * 100)} {round(X[c['i']] * 100)} {round(Y[c['i']] * 100)} {round(bottom[c['i']] * 100)} {round(SZ[c['i']] * 100)}\n")
             f.write(f"R {len(c['rem'])}\n")
             for x, y, z in c["rem"]:
-                f.write(f"{round(x * 100, 1)} {round(y * 100, 1)} {round(z * 100, 1)}\n")
+                f.write(f"{round(x * 100)} {round(y * 100)} {round(z * 100)}\n")
             if c["ent"]:
                 f.write("E " + " ".join(str(v) for v in [len(c["ent"])] + c["ent"]) + "\n")
             if c["rooms"]:
                 f.write(f"I {len(c['rooms'])}\n")
                 for lv, kind, x0, y0, x1, y1 in c["rooms"]:
                     f.write(f"{lv} {kind} {x0} {y0} {x1} {y1}\n")
+    with open(os.path.join(OUT, f"Fixups_{map_name}.txt"), "w") as f:
+        f.write("FPVFIXUPS 1\n")
+        f.write(f"N {len(fixups)}\n")
+        for j, kind, nz, nsz in fixups:
+            # original instance centre (cm) -> new centre z / height (cm), or X = remove
+            f.write(f"{kind} {round(X[j] * 100, 1)} {round(Y[j] * 100, 1)} {round(Z0_orig[j] * 100, 1)} {round(nz * 100, 1)} {round(nsz * 100, 1)}\n")
     if verbose:
+        print(f"  {map_name}: soft notes {rej_soft}")
         summ = ", ".join(f"{a} {count[a]}" for a in ARCH)
         print(f"  {map_name}: real OSM entrances / indoor rooms on {n_real} of {len(picked)} picks ({len(ents)} entrance nodes, {len(irooms)} indoor polys in city)")
         print(f"  {map_name}: {len(cand)} candidates -> {len(out)} usable (rejects {rej}) -> picked {len(picked)}: {summ}")

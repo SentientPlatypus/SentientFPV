@@ -524,6 +524,10 @@ private:
 		TArray<FRemovedInst> Removed;
 		TArray<FHiddenMesh> Hidden;
 		bool bBad = false;
+		/** v2: lowest ground under the footprint, and the map block (painted facade) this record replaces: centre
+		 * x / y, bottom z and height (cm). Dynamic = created at runtime for a map block the exporter did not list. */
+		float Glo = 0.0f, Ox = 0.0f, Oy = 0.0f, OBot = 0.0f, OSz = 0.0f;
+		bool bDynamic = false;
 	};
 	TArray<FRealRec> RealRecs;
 	FString RealRecsMap;
@@ -537,13 +541,37 @@ private:
 	AFpvWarBuilding* ActivateReal(int32 Idx);
 	void DeactivateReal(int32 Idx);
 	int32 ReKillReal(int32 Idx);
-	int32 StreamRealBuildings(const FVector& Around, int32 MaxSwaps);
+	int32 StreamRealBuildings(const FVector& Around, int32 MaxSwaps, const FVector& Vel = FVector::ZeroVector);
+	/** 100 m spatial hash over RealRecs (record centres). */
+	TMap<FIntPoint, TArray<int32>> RecGrid;
+	void GridAdd(int32 Idx);
+	void GatherRecs(const FVector& P, float R, TArray<int32>& Out) const;
+	TSet<int32> LiveRecs;
+	float FpsAvg = 60.0f;
+	int32 StreamCap() const { return FpsAvg >= 50.0f ? 10 : (FpsAvg >= 40.0f ? 8 : 6); }
+	/** Floating building:part boxes of the base map fixed (extended to their support / removed), from Fixups_<Map>.txt. */
+	FString FixupsMap;
+	int32 FixupsListed = 0, FixupsApplied = 0;
+	void ApplyMapFixups();
+	bool IsMapIsm(const UInstancedStaticMeshComponent* Ic) const;
+	/** Listed record whose map blocks include this instance, or a dynamic record made for it (INDEX_NONE if the
+	 * instance is not a ground-standing building block). */
+	int32 RecordForInstance(UInstancedStaticMeshComponent* Ism, int32 Item, bool bMakeDynamic);
+	int32 DynamicMade = 0, HitConverts = 0;
+	uint64 LastConvertFrame = 0;
 	int32 RealRecordOf(const AFpvWarBuilding* B) const;
+public:
+	/** Blade hit on a map building that is not an enterable twin yet: convert it on the spot (true = retry the sweep). */
+	bool ConvertAtHit(const FHitResult& Hit);
+	int32 GetFixupsApplied() const { return FixupsApplied; }
+private:
 	int32 LiveRealCount() const;
 	/** Map parts still inside a live real building's volume (overlap) or hanging off it (floating leftovers). */
 	void AuditRealBuildings(int32& OutOverlap, int32& OutFloating, int32 MaxLog);
 	// -FpvWarShot: screenshot tour of the live real buildings (street view + window close-up), then exit.
 	bool bShotMode = false;
+	bool bShotAt = false;
+	FVector ShotCenter = FVector::ZeroVector;
 	int32 ShotStep = 0;
 	float ShotTimer = 0.0f;
 	TWeakObjectPtr<class ACameraActor> ShotCam;

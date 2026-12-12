@@ -127,3 +127,27 @@ Shop, Warehouse.
 - Entrances: open recess, glowing jambs + lintel, warm lobby spill light, lamp over the door, lit canopy.
 - `-FpvWarShot`: rendered camera tour (street / window close-up / entrance for 6 buildings) saved as `Saved/Screenshots/WindowsEditor/FpvShot_<Map>_<nn>_<TYPE>_<k>.png`, then exits.
 - Selftest adds `no-overlap`, `no-floating`, `fly-stowed-blocked`, `fly-blade-through` (live FpvDronePawn physics at 20 m/s) and `streaming` (fly 0.4-2.2 km and back: far side streams in, home set restored, map+removed instance count conserved, peak live <= K+3, 0 overlap/floating at both ends).
+
+## Dec 12 2026: floaters, full coverage, painted-grid windows
+
+- **Floating boxes (NY "building inside a building")**: the base maps contain elevated OSM `building:part` /
+  LiDAR tier boxes that hang over nothing (NY: 711, e.g. a 68 x 20 x 10 m tan stone band 60 m up the side of a
+  204 m tower east of Battery Park, only 16 % of it over the tower). `export_war_buildings.py` now finds every
+  elevated facade box with > max(8 m², 25 %) unsupported area and either extends it down to the roof below / the
+  ground or (over a road) removes it; the list is written to `Content/WarData/Fixups_<Map>.txt` and applied to the
+  map ISMs once per map at runtime (`AFpvWarDirector::ApplyMapFixups`, matched by instance centre within 6 cm).
+- **Coverage**: candidates are no longer rejected for slope (a plinth goes down to the lowest ground + 2 m), missing
+  street, size, or overlap (the smaller block is shrunk to clear its neighbour). `FPVBUILDINGS 2` records carry the
+  lowest ground and the original map block (centre, bottom, height). NY 3,571 -> 82,622 enterable records.
+- **Runtime**: records live in a 100 m grid; streaming ranks by where the quad will be in 0.6–3 s (velocity
+  lookahead), keeps 10 live at >= 50 fps (8 at >= 40, else 6), and the block straight ahead is a must-have. Any
+  unlisted ground-standing facade block ahead or hit with the blade out gets a dynamic record and converts on the
+  spot (`ConvertAtHit`, the sweep retries against the real panes). Elevated parts or blocks overlapping another
+  building are refused.
+- **Windows where the painted ones are**: the anime facade hash is now a pure function of the instance position
+  (`anime.py` v8; rebuild with `FPV_ANIME_FORCE=1`), so C++ reproduces the storey height, bay pitch, world-aligned
+  phase, window size, one-storey shop band and wall colour (`AnimeWindowGrid`). The twin's storeys use that
+  storey height and every pane sits on the painted grid (curtain walls: one pane per three panels).
+- Selftests added: `floaters`, `coverage` (>= 85 % of ground-standing blocks within 300 m), `convert-on-hit`,
+  `lookahead`, `window-grid` (0 off-grid panes).
+- Screenshots at a spot: `-FpvWar -FpvWarShot -FpvWarShotAt=-1431,3126` (map metres) adds 4 skyline views.

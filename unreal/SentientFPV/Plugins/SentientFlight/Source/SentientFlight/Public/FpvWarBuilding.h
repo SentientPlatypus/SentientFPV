@@ -99,6 +99,17 @@ struct FFpvWarBuildingSpec
 	TArray<int32> RealRoomLevel;
 	/** EntranceX came from real OSM entrance nodes. */
 	bool bRealEntrances = false;
+	/** Window grid of the painted (anime) facade of the map block this building replaces: real breakable windows go
+	 * exactly where the painted ones were (same storey height, bay pitch, world-aligned phase, window size). */
+	bool bWinGrid = false;
+	bool bWinCurtain = false;          // glass tower curtain wall: full-height panes between mullions
+	float WinFloorH = 350.0f;
+	float WinBay = 350.0f;
+	float WinHalfW = 100.0f;
+	float WinHalfH = 95.0f;
+	float WinGround = 0.0f;            // painted shop band (one storey) above the map box bottom; 0 = none
+	float WinZ0 = 0.0f;                // local z of the map box bottom (painted grid origin) relative to the ground floor
+	FLinearColor WallColor = FLinearColor(0, 0, 0, 0);   // painted wall colour (alpha 0 = archetype style)
 };
 
 /**

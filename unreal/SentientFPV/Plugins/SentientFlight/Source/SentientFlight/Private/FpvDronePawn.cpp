@@ -1280,6 +1280,7 @@ bool AFpvDronePawn::SweepWithGlass(const FVector& From, const FVector& To, FVect
 	}
 	FCollisionQueryParams QueryParams(SCENE_QUERY_STAT(FpvDroneSweep), false, this);
 	const FCollisionShape Shape = FCollisionShape::MakeSphere(CollisionRadius);
+	bool bConverted = false;
 	for (int32 Pass = 0; Pass < 5; ++Pass)
 	{
 		OutHit = FHitResult();
@@ -1315,6 +1316,19 @@ bool AFpvDronePawn::SweepWithGlass(const FVector& From, const FVector& To, FVect
 				}
 				QueryParams.AddIgnoredComponent(OutHit.GetComponent());
 				continue;
+			}
+			// A map building that is not an enterable twin yet (painted windows): convert it on the spot and sweep
+			// again against the real walls / panes.
+			if (!bConverted)
+			{
+				if (AFpvWarDirector* Dir = WarDirector.Get())
+				{
+					if (Dir->ConvertAtHit(OutHit))
+					{
+						bConverted = true;
+						continue;
+					}
+				}
 			}
 		}
 		return OutHit.bBlockingHit;

@@ -801,11 +801,17 @@ void AFpvWarBuilding::BuildSpec(const FFpvWarKit& Kit, const FFpvWarBuildingSpec
 		NumFloors = Usable < 900.0f ? 1 : FMath::Clamp(FMath::RoundToInt(Usable / 560.0f), 2, 5);
 		FloorH = FMath::Clamp(Usable / NumFloors, 420.0f, 800.0f);
 	}
+	else if (Spec.bWinGrid)
+	{
+		// Same storeys as the painted facade (rows start at the map box bottom, WinZ0 below / above our ground floor).
+		FloorH = Spec.WinFloorH;
+		NumFloors = FMath::Clamp(FMath::FloorToInt((Spec.Height - 60.0f) / FloorH), 1, 160);
+	}
 	else
 	{
-		NumFloors = FMath::Clamp(FMath::FloorToInt(Usable / 370.0f), 1, 34);
+		NumFloors = FMath::Clamp(FMath::FloorToInt(Usable / 370.0f), 1, 160);
 		FloorH = Usable / NumFloors;
-		while (FloorH > 560.0f && NumFloors < 34)
+		while (FloorH > 560.0f && NumFloors < 160)
 		{
 			++NumFloors;
 			FloorH = Usable / NumFloors;
@@ -814,8 +820,8 @@ void AFpvWarBuilding::BuildSpec(const FFpvWarKit& Kit, const FFpvWarBuildingSpec
 	}
 	WallT = 28.0f;
 	Half = Spec.Half - FVector2D(WallT * 0.5f, WallT * 0.5f);
-	Half.X = FMath::Max(Half.X, 520.0f);
-	Half.Y = FMath::Max(Half.Y, 520.0f);
+	Half.X = FMath::Max(Half.X, 240.0f);
+	Half.Y = FMath::Max(Half.Y, 240.0f);
 	const float X0 = -Half.X, X1 = Half.X, Y0 = -Half.Y, Y1 = Half.Y;
 	const float RoofZ = NumFloors * FloorH;
 	EntrH = bMall ? FMath::Min(FloorH - 70.0f, 450.0f) : (bWare ? FMath::Min(FloorH - 120.0f, 480.0f) : FMath::Clamp(FloorH - 70.0f, 250.0f, 310.0f));
@@ -882,7 +888,7 @@ void AFpvWarBuilding::BuildSpec(const FFpvWarKit& Kit, const FFpvWarBuildingSpec
 	const int32 Style = R.RandRange(0, 2);
 	{
 		// Plain shell: the map's facade textures paint windows everywhere, which read as (solid) openings.
-		Exterior = MakeIsm(Kit.Cube, Kit.Lit, Style == 1 ? BrickDark : (Style == 2 ? GlassFrame : ConcreteDark), true, false, 0.0f);
+		Exterior = MakeIsm(Kit.Cube, Kit.Lit, Spec.WallColor.A > 0.0f ? Spec.WallColor : (Style == 1 ? BrickDark : (Style == 2 ? GlassFrame : ConcreteDark)), true, false, 0.0f);
 	}
 	Walls = MakeIsm(Kit.Cube, Kit.Lit, WallCol, true, false, 0.0f);
 	Slabs = MakeIsm(Kit.Cube, Kit.Lit, UpperCol, true, false, 0.0f);
@@ -962,6 +968,7 @@ void AFpvWarBuilding::BuildSpec(const FFpvWarKit& Kit, const FFpvWarBuildingSpec
 		Openings.Add(O);
 		return Openings.Num() - 1;
 	};
+	bool bPaneFrames = true;
 	auto Pane = [&](int32 Op)
 	{
 		const FFpvWarOpening& O = Openings[Op];
@@ -969,6 +976,10 @@ void AFpvWarBuilding::BuildSpec(const FFpvWarKit& Kit, const FFpvWarBuildingSpec
 		const FVector Sz = bAlongX ? FVector(O.Width - 6.0f, 4.0f, O.Height - 6.0f) : FVector(4.0f, O.Width - 6.0f, O.Height - 6.0f);
 		Box(GlassPanes, O.Center, Sz);
 		PaneOpening.Add(Op);
+		if (!bPaneFrames)
+		{
+			return;
+		}
 		// Thin mullion frame around the pane (outside the opening).
 		const FVector Out = O.Normal * (WallT * 0.5f + 3.0f);
 		const FVector Along = bAlongX ? FVector(1, 0, 0) : FVector(0, 1, 0);
@@ -995,6 +1006,52 @@ void AFpvWarBuilding::BuildSpec(const FFpvWarKit& Kit, const FFpvWarBuildingSpec
 		}
 		return Out;
 	};
+	// Painted-grid window centres along a side: world-aligned u = dot(P.xy, t), t = (-n.y, n.x) for the outward
+	// normal n (exactly what M_FpvAnimeSurface does), panes centred at u = (k + 0.5) * Pitch.
+	const FTransform ActorXf = GetActorTransform();
+	auto GridCenters = [&](bool bAlongX, float Fixed, const FVector& Nl, float Len, float Pitch, float HalfW)
+	{
+		TArray<float> Out;
+		const FVector Nw = ActorXf.TransformVectorNoScale(Nl);
+		const FVector2D Tw = FVector2D(-Nw.Y, Nw.X).GetSafeNormal();
+		const FVector P0 = ActorXf.TransformPosition(bAlongX ? FVector(0, Fixed, 0) : FVector(Fixed, 0, 0));
+		const FVector Aw = ActorXf.TransformVectorNoScale(bAlongX ? FVector(1, 0, 0) : FVector(0, 1, 0));
+		const float U0 = static_cast<float>(P0.X * Tw.X + P0.Y * Tw.Y);
+		const float Sg = static_cast<float>(Aw.X * Tw.X + Aw.Y * Tw.Y) >= 0.0f ? 1.0f : -1.0f;
+		const float Lim = Len * 0.5f - HalfW - 40.0f;
+		if (Lim < 0.0f || Pitch < 50.0f)
+		{
+			return Out;
+		}
+		const int32 K0 = FMath::FloorToInt((FMath::Min(U0 - Lim, U0 + Lim)) / Pitch) - 1;
+		const int32 K1 = FMath::CeilToInt((FMath::Max(U0 - Lim, U0 + Lim)) / Pitch) + 1;
+		for (int32 K = K0; K <= K1; ++K)
+		{
+			const float S = ((K + 0.5f) * Pitch - U0) * Sg;
+			if (FMath::Abs(S) <= Lim)
+			{
+				Out.Add(S);
+			}
+		}
+		Out.Sort();
+		return Out;
+	};
+	const bool bGrid = Spec.bWinGrid && !bMall && !bWare;
+	if (bGrid)
+	{
+		// Doors go in a painted storefront / window slot of the -Y facade.
+		const float SlotP = Spec.bWinCurtain ? Spec.WinBay * 3.0f : (Spec.WinGround > 0.0f ? Spec.WinBay * 1.5f : Spec.WinBay);
+		TArray<float> Slots = GridCenters(true, -Half.Y, FVector(0, -1, 0), Half.X * 2.0f, SlotP, EntW * 0.5f + 80.0f);
+		for (float& E : Entr)
+		{
+			float Best = E, BestD = 1.0e9f;
+			for (float Sx : Slots)
+			{
+				if (FMath::Abs(Sx - E) < BestD) { BestD = FMath::Abs(Sx - E); Best = Sx; }
+			}
+			E = Best;
+		}
+	}
 	const bool bOpenS = (Spec.OpenMask & 1) != 0;
 	const bool bOpenN = (Spec.OpenMask & 2) != 0;
 	const bool bOpenW = (Spec.OpenMask & 4) != 0;
@@ -1040,6 +1097,81 @@ void AFpvWarBuilding::BuildSpec(const FFpvWarKit& Kit, const FFpvWarBuildingSpec
 				Pane(AddOpening(EFpvWarOpeningKind::Window, F, Ctr, N, WinW, WinZ1 - WinZ0, true));
 			}
 		};
+		if (bGrid)
+		{
+			// Painted grid: this storey's row (or the shop band / curtain wall), every slot along every open side.
+			bPaneFrames = IsDetailFloor(F) || NumFloors <= 6;
+			float Pitch = Spec.WinBay, HW = Spec.WinHalfW, Zb = 0.0f, Zt = 0.0f;
+			if (Spec.bWinCurtain)
+			{
+				const int32 J = FMath::RoundToInt((Z0 + FloorH * 0.5f - Spec.WinZ0) / Spec.WinFloorH - 0.566f);
+				const float Zc = Spec.WinZ0 + Spec.WinFloorH * (J + 0.566f);
+				Zb = Zc - 165.0f; Zt = Zc + 165.0f;
+				// one real pane per three painted panels (mullion to mullion): same look, a third of the instances
+				Pitch = Spec.WinBay * 3.0f;
+				HW = Pitch * 0.5f - 3.0f;
+			}
+			else if (bGround && Spec.WinGround > 0.0f)
+			{
+				Pitch = Spec.WinBay * 1.5f;
+				HW = Pitch * 0.4f - 4.0f;
+				Zb = Spec.WinZ0 + 40.0f; Zt = Spec.WinZ0 + 290.0f;
+			}
+			else
+			{
+				const float Base = Spec.WinZ0 + Spec.WinGround;
+				const int32 J = FMath::RoundToInt((Z0 + FloorH * 0.5f - Base) / Spec.WinFloorH - 0.52f);
+				const float Zc = Base + Spec.WinFloorH * (J + 0.52f);
+				Zb = Zc - Spec.WinHalfH; Zt = Zc + Spec.WinHalfH;
+			}
+			Zb = FMath::Max(Zb, Z0 + (bGround ? 35.0f : 25.0f));
+			Zt = FMath::Min(Zt, Z0 + FloorH - (bGround ? 40.0f : 30.0f));
+			if (bGround)
+			{
+				Zt = FMath::Min(Zt, EntrH - 10.0f);
+			}
+			auto GridSide = [&](TArray<FGap>& Band, bool bAlongX, float Fixed, const FVector& N, float Len, bool bDoors)
+			{
+				if (Zt - Zb < 60.0f)
+				{
+					return;
+				}
+				for (float C : GridCenters(bAlongX, Fixed, N, Len, Pitch, HW))
+				{
+					bool bSkip = false;
+					if (bDoors)
+					{
+						for (int32 k = 0; k < Entr.Num(); ++k)
+						{
+							bSkip |= FMath::Abs(C - Entr[k]) < (k == 0 ? EntW : FMath::Min(EntW, 280.0f)) * 0.5f + HW + 30.0f;
+						}
+					}
+					if (bSkip)
+					{
+						continue;
+					}
+					FGap G; G.C = C; G.W = HW * 2.0f; G.Z0 = Zb; G.Z1 = Zt;
+					Band.Add(G);
+					const FVector Ctr = bAlongX ? FVector(C, Fixed, (Zb + Zt) * 0.5f) : FVector(Fixed, C, (Zb + Zt) * 0.5f);
+					Pane(AddOpening(EFpvWarOpeningKind::Window, F, Ctr, N, HW * 2.0f, Zt - Zb, true));
+				}
+			};
+			if (bGround)
+			{
+				for (int32 k = 0; k < Entr.Num(); ++k)
+				{
+					const float W = k == 0 ? EntW : FMath::Min(EntW, 280.0f);
+					FGap G; G.C = Entr[k]; G.W = W; G.Z0 = 0.0f; G.Z1 = EntrH;
+					SouthBand[F].Add(G);
+					AddOpening(EFpvWarOpeningKind::Entrance, 0, FVector(Entr[k], Y0, EntrH * 0.5f), FVector(0, -1, 0), W, EntrH, false);
+				}
+			}
+			if (bOpenS || bGround) { GridSide(SouthBand[F], true, Y0, FVector(0, -1, 0), X1 - X0, bGround); }
+			if (bOpenN) { GridSide(NorthBand[F], true, Y1, FVector(0, 1, 0), X1 - X0, false); }
+			if (bOpenW) { GridSide(WestBand[F], false, X0, FVector(-1, 0, 0), Y1 - Y0, false); }
+			if (bOpenE) { GridSide(EastBand[F], false, X1, FVector(1, 0, 0), Y1 - Y0, false); }
+			continue;
+		}
 		if (bGround)
 		{
 			for (int32 k = 0; k < Entr.Num(); ++k)
@@ -1259,10 +1391,12 @@ void AFpvWarBuilding::BuildSpec(const FFpvWarKit& Kit, const FFpvWarBuildingSpec
 			Box(Trim, FVector(X1 + WallT * 0.5f + 3.0f, 0, Za), FVector(6.0f, Half.Y * 2.0f + WallT, 18.0f));
 		}
 	}
-	Box(Exterior, FVector(0, Y0, RoofZ + 65.0f), FVector(Half.X * 2 + WallT, WallT, 100.0f));
-	Box(Exterior, FVector(0, Y1, RoofZ + 65.0f), FVector(Half.X * 2 + WallT, WallT, 100.0f));
-	Box(Exterior, FVector(X0, 0, RoofZ + 65.0f), FVector(WallT, Half.Y * 2 - WallT, 100.0f));
-	Box(Exterior, FVector(X1, 0, RoofZ + 65.0f), FVector(WallT, Half.Y * 2 - WallT, 100.0f));
+	// parapet up to the map block's roof line (no visible step when the twin streams in)
+	const float ParH = FMath::Clamp(Spec.Height - RoofZ - 15.0f, 100.0f, 700.0f);
+	Box(Exterior, FVector(0, Y0, RoofZ + 15.0f + ParH * 0.5f), FVector(Half.X * 2 + WallT, WallT, ParH));
+	Box(Exterior, FVector(0, Y1, RoofZ + 15.0f + ParH * 0.5f), FVector(Half.X * 2 + WallT, WallT, ParH));
+	Box(Exterior, FVector(X0, 0, RoofZ + 15.0f + ParH * 0.5f), FVector(WallT, Half.Y * 2 - WallT, ParH));
+	Box(Exterior, FVector(X1, 0, RoofZ + 15.0f + ParH * 0.5f), FVector(WallT, Half.Y * 2 - WallT, ParH));
 
 	// ---- interiors
 	for (int32 F = 0; F < NumFloors; ++F)

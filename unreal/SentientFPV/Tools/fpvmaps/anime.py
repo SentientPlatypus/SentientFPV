@@ -8,6 +8,7 @@ the painted sky dome, and moves the sun to a warm afternoon. Switching back rest
 So no map rebuild is needed, and the anime masters are cheaper than the realistic ones (one texture fetch, no
 normal maps).
 
+v8: facade hash from the instance position only and a one-storey shop band (War Mode window alignment).
 v6: ground pavement and road markings use the same filtered patterns, readable to ~2 km.
 v5: light, airy street pastels (between v2 and v4 brightness), realistic window proportions (floors ~3.3-3.7 m,
 bays 3-4 m) drawn with box-filtered periodic pulses, so windows stay visible out to ~1.5-2 km and converge to their
@@ -35,7 +36,7 @@ from . import ue
 from .materials import Graph, MEL, MP
 
 ROOT = "/Game/Rendering/Anime"
-VERSION = 7
+VERSION = 8
 WHITE = "/Engine/EngineResources/WhiteSquareTexture"
 
 SURFACE_HLSL = r"""
@@ -67,7 +68,11 @@ float2 uvw = (an.z > max(an.x, an.y)) ? WP.xy : ((an.x > an.y) ? WP.yz : WP.xz);
 float2 uv = UseUV > 0.5 ? UVm : uvw / max(Tile, 1.0);
 float3 tex = Texture2DSample(Tex, TexSampler, uv).rgb;
 
-float rr = frac(R + frac(sin(dot(ObjPos.xy, float2(0.0137, 0.0191))) * 43758.5453));
+// v8: deterministic per-building hash from the instance position (10 cm cells, exact integer arithmetic), so War Mode
+// can rebuild the same window grid in C++ (AFpvWarBuilding real windows line up with the painted ones).
+float2 hq = floor(ObjPos.xy * 0.1 + 0.05);
+float ha = fmod(abs(hq.x * 7.0 + hq.y * 13.0), 4093.0);
+float rr = frac(ha / 4093.0 + 0.5 * R * 0.0);
 float h1 = frac(rr * 13.137 + 0.171);
 float h2 = frac(rr * 71.93 + 0.413);
 float h3 = frac(rr * 191.71 + 0.737);
@@ -151,7 +156,7 @@ if ((Kind > 0.5 && Kind < 1.5) || (Kind > 4.5 && Kind < 5.5))
             if (tall && style > 2.5) style = 0.0;
             float ribbon = (style > 1.5 && style < 2.5) ? 1.0 : 0.0;
             float2 whs = ribbon > 0.5 ? float2(bay * 0.5 - 14.0, floorH * 0.22) : float2(bay * lerp(0.26, 0.33, h2), floorH * lerp(0.26, 0.30, h4));
-            float ground = H > 800.0 ? 430.0 : 0.0;
+            float ground = H > 800.0 ? floorH : 0.0;   // v8: the shop band is exactly one storey
             float3 avgGlass = float3(0.56, 0.62, 0.69);
             float3 col = wall;
             if (hz < ground)
