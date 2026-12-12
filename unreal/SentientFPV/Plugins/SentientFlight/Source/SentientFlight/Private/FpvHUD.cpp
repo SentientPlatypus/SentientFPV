@@ -570,6 +570,13 @@ void AFpvHUD::DrawWar(const AFpvWarDirector* War)
 		Mult > 1.0f ? FLinearColor(1.0f, 0.82f, 0.25f, 1.0f) : FLinearColor(0.95f, 0.95f, 0.95f, 1.0f));
 	DrawRunText(FString::Printf(TEXT("KILLS %d      CHAIN %d      BEST %s"), War->GetKills(), War->GetStreak(),
 		*FText::AsNumber(War->GetPersonalBest()).ToString()), Cx, Top + 110.0f * S, 1.0f * S, FLinearColor(0.75f, 0.8f, 0.82f, 1.0f));
+	{
+		const EFpvWarCrowd Level = War->GetCrowdLevel();
+		const FLinearColor CrowdCol = Level == EFpvWarCrowd::Packed ? WarAmber : (Level == EFpvWarCrowd::Heavy ? FLinearColor(1.0f, 0.85f, 0.55f, 1.0f) : FLinearColor(0.62f, 0.72f, 0.76f, 1.0f));
+		DrawRunText(War->GetCrowdSetting() == EFpvWarCrowd::Varying
+			? FString::Printf(TEXT("CROWD: %s   (VARYING)"), AFpvWarDirector::CrowdName(Level))
+			: FString::Printf(TEXT("CROWD: %s"), AFpvWarDirector::CrowdName(Level)), Cx, Top + 134.0f * S, 0.85f * S, CrowdCol);
+	}
 
 	// Civilian proximity warning.
 	const float Civ = War->GetNearestCivilianM();
@@ -687,6 +694,33 @@ void AFpvHUD::DrawWarMarkers(const AFpvWarDirector* War, float S)
 		DrawRunLine(Scr + FVector2D(R, -R * 1.6f), Scr + FVector2D(0.0f, -R * 0.6f), C, 2.0f * S);
 	}
 
+	// Indoor target, drone outside: chevron on the nearest open doorway / balcony / skylight.
+	FVector EntryP;
+	FString EntryLabel;
+	if (War->GetEntryHint(EntryP, EntryLabel))
+	{
+		const FLinearColor EntryCol(0.35f, 0.95f, 1.0f, 0.85f + 0.15f * (0.5f + 0.5f * FMath::Sin(Now * 5.0f)));
+		const FVector Local = CamRot.UnrotateVector(EntryP - CamLoc);
+		FVector2D Scr;
+		const float Em = static_cast<float>(Local.Size()) / 100.0f;
+		const FString Text = FString::Printf(TEXT("%s   %.0f m"), *EntryLabel, Em);
+		if (Local.X > 50.0 && PC->ProjectWorldLocationToScreen(EntryP, Scr, false)
+			&& Scr.X > 0.0 && Scr.X < Canvas->ClipX && Scr.Y > 0.0 && Scr.Y < Canvas->ClipY)
+		{
+			const float R = 11.0f * S;
+			const float Bob = 4.0f * S * FMath::Sin(Now * 4.0f);
+			for (int32 k = 0; k < 2; ++k)
+			{
+				const FVector2D Tip = Scr + FVector2D(0.0f, -10.0f * S - k * 9.0f * S + Bob);
+				DrawRunLine(Tip + FVector2D(-R, -R), Tip, FLinearColor(0, 0, 0, 0.7f), 5.0f * S);
+				DrawRunLine(Tip + FVector2D(R, -R), Tip, FLinearColor(0, 0, 0, 0.7f), 5.0f * S);
+				DrawRunLine(Tip + FVector2D(-R, -R), Tip, EntryCol, 2.4f * S);
+				DrawRunLine(Tip + FVector2D(R, -R), Tip, EntryCol, 2.4f * S);
+			}
+			DrawRunText(Text, static_cast<float>(Scr.X), static_cast<float>(Scr.Y) - 52.0f * S + Bob, 0.9f * S, EntryCol);
+		}
+	}
+
 	FVector Center, Extent;
 	FQuat Rot;
 	EFpvWarKind Kind = EFpvWarKind::Person;
@@ -695,7 +729,10 @@ void AFpvHUD::DrawWarMarkers(const AFpvWarDirector* War, float S)
 		return;
 	}
 	const float DistM = static_cast<float>(FVector::Dist(Center, CamLoc)) / 100.0f;
-	const FString Label = FString::Printf(TEXT("TARGET: %s   %.0f m"), AFpvWarDirector::KindName(Kind), DistM);
+	int32 IndoorFloor = 0;
+	const FString Label = War->IsTargetIndoor(IndoorFloor)
+		? FString::Printf(TEXT("TARGET: %s (INDOOR · %dF)   %.0f m"), AFpvWarDirector::KindName(Kind), IndoorFloor + 1, DistM)
+		: FString::Printf(TEXT("TARGET: %s   %.0f m"), AFpvWarDirector::KindName(Kind), DistM);
 	const float Pulse = 0.5f + 0.5f * FMath::Sin(Now * 6.0f);
 	FLinearColor Col = WarRed;
 	Col.A = 0.85f + 0.15f * Pulse;

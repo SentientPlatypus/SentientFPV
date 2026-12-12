@@ -608,6 +608,26 @@ TSharedRef<SWidget> SFpvMenuRoot::BuildPause()
 	if (bWarMode)
 	{
 		AddMode(Item(TEXT("NEW CONTRACT"), TEXT("Fresh target, crowd and timer (same as Reset)"), Restart, WarAccent));
+		const AFpvWarDirector* WarDir = PausePawn ? PausePawn->GetWarDirector() : nullptr;
+		const EFpvWarCrowd Crowd = WarDir ? WarDir->GetCrowdSetting() : AFpvWarDirector::LoadCrowdSetting();
+		const FString CrowdSub = Crowd == EFpvWarCrowd::Varying
+			? FString::Printf(TEXT("Rolls / escalates per target (now %s). Click: LIGHT / MODERATE / HEAVY / PACKED"), WarDir ? AFpvWarDirector::CrowdName(WarDir->GetCrowdLevel()) : TEXT("-"))
+			: FString(TEXT("Civilians, traffic and indoor crowds. Click to cycle (saved)"));
+		AddMode(Item(FString::Printf(TEXT("CROWD: %s"), AFpvWarDirector::CrowdName(Crowd)), CrowdSub, [this]()
+		{
+			AFpvDronePawn* Pw = Pawn.Get();
+			AFpvWarDirector* Dir = Pw ? Pw->GetWarDirector() : nullptr;
+			const EFpvWarCrowd Next = AFpvWarDirector::NextCrowd(Dir ? Dir->GetCrowdSetting() : AFpvWarDirector::LoadCrowdSetting());
+			if (Dir)
+			{
+				Dir->SetCrowdSetting(Next);
+			}
+			else
+			{
+				AFpvWarDirector::SaveCrowdSetting(Next);
+			}
+			GoTo(EFpvMenuScreen::Pause, false);
+		}, WarAccent));
 	}
 	else if (bRunMode)
 	{

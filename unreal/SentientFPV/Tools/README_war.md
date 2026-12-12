@@ -9,7 +9,7 @@ Kamikaze FPV strike contracts on any built map. No map rebuild: targets, crowd a
 - Goal: ram the marked **TARGET** (person, car or van) with the **blade out**. One target per contract at a time; the kind rotates
   (never the same twice in a row). Targets wander, then flee and weave once you are within ~30 m (person) / ~45 m (vehicles),
   and get faster with every kill.
-- Civilians: 22–34 pedestrians and 10–18 cars / vans (scales with kills), recycled around the hunt. They are grounded by traces,
+- Civilians: pedestrians and cars / vans by crowd tier (see **Crowd density** below), recycled around the hunt. They are grounded by traces,
   steer around walls / props / water / ledges, brake for traffic, and pedestrians scatter from a buzzing drone.
   **Any touch of a civilian = COLLATERAL HIT – MISSION FAILED** (blade or not, zero tolerance).
 - Contact is analytic (agents have no collision): the drone's swept path (12 cm steps) against each body (person capsule,
@@ -25,6 +25,37 @@ Kamikaze FPV strike contracts on any built map. No map rebuild: targets, crowd a
 - Contract over: COLLATERAL HIT, BLADE NOT DEPLOYED, CRASHED (the pawn's normal 7 m/s impact threshold) or TIME EXPIRED.
 - Reset (radio reset switch CH6, pad B, R, or Enter / A on the card) = instant new contract (no reload).
 - Bests per map: `Saved/Config/WindowsEditor/GameUserSettings.ini` → `[SentientFPV.War]` `<Map>_BestScore / _BestKills / _BestStreak`.
+
+## Road traffic
+
+- Cars and vans drive on roads only. On maps with a road graph they follow lane polylines (right-hand lanes, or left-hand in
+  Jakarta / Singapore / Tokyo), turn at junctions along smoothed corners, keep lane gaps, and U-turn at dead ends.
+- Road graphs: `Content/WarData/Roads_<Map>.txt` for City, LosAngeles, NewYork, Seattle, Jakarta, Singapore, Tokyo, written by
+  `Tools/export_war_roads.py` (same OSM / layout data as the map build, so no map rebuild). Wilderness maps (Alpine, Canyon,
+  Bando, FreeFly, Coast, Autumn, Snow) have no graph and keep open-ground routing.
+- Lane and corner points are checked against the surface below (sidewalk / plaza / park / grass / curb / water = not
+  carriageway). Edges whose travel lane is not carriageway are not entered; path points and the driven position that land on
+  such a surface are slid toward the road centreline (`CarriagewayPoint`).
+- Self-test `roads`: every vehicle sample over the 20 s simulation must be on the graph and on carriageway (100 % road ratio).
+
+## Crowd density
+
+- Pause menu → **CROWD: VARYING / LIGHT / MODERATE / HEAVY / PACKED** (click to cycle, saved in
+  `GameUserSettings.ini` `[SentientFPV.War] Crowd`). The HUD shows the tier in effect (`CROWD: HEAVY (VARYING)`).
+- VARYING (default) rolls a tier per contract and tends to escalate as the hunt goes on.
+- Tier targets (street people / vehicles / indoor people per building): LIGHT 8–12 / 4–6 / 12–16, MODERATE 22–28 / 10–12 /
+  18–24, HEAVY 40–55 / 16–20 / 26–34, PACKED 70–95 / 22–28 / 36–46. Crowds gather around hotspots.
+- Self-test `crowd-tiers`, `crowd-varying`, `packed-perf` (PACKED crowd update < 6 ms/frame).
+
+## Enterable buildings and indoor targets
+
+- Each contract places 2–3 multi-floor buildings (`AFpvWarBuilding`) near the hunt: glass or concrete, 2–4 floors, furnished
+  rooms, corridors, a stair / shaft open floor to roof, open entrance doorways, windows / balconies and a skylight.
+- Indoor crowds walk between rooms and floors; many people per building, scaled by the crowd tier.
+- Targets can be people indoors (`TARGET: PERSON (INDOOR · 3F)`). While outside, the HUD marks the nearest way in
+  (`ENTRY`, `ENTRY BALCONY`, `ENTRY SKYLIGHT`). Indoor targets flee along their floor.
+- Self-test: `buildings`, `doorways` (every opening clear), `shafts`, `indoor-crowd`, `indoor-floor`, `indoor-walls`,
+  `indoor-target`, `entry-hint`, `indoor-kill`, `indoor-no-blade`, `indoor-collateral`, `indoor-flee`.
 
 ## Attack blade
 

@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "GameFramework/Actor.h"
+#include "FpvWarRoads.h"
 #include "FpvWarDirector.generated.h"
 
 class AFpvDronePawn;
@@ -10,6 +11,7 @@ class UStaticMeshComponent;
 class UMaterialInterface;
 class UMaterialInstanceDynamic;
 class USoundBase;
+class AFpvWarBuilding;
 
 /** What a War Mode agent is: a person, a car or a van (targets and civilians alike). */
 enum class EFpvWarKind : uint8
@@ -45,6 +47,16 @@ enum class EFpvWarContact : uint8
 	Kill,
 	NoBlade,
 	Collateral
+};
+
+/** Crowd density: Varying rolls / escalates per contract, the rest are fixed tiers. */
+enum class EFpvWarCrowd : uint8
+{
+	Varying,
+	Light,
+	Moderate,
+	Heavy,
+	Packed
 };
 
 /** Look of an impact effect. */
@@ -122,6 +134,29 @@ public:
 	/** Far agents update at a lower rate; time banked since the last update. */
 	float LodAccum = 0.0f;
 	FVector GroundNormal = FVector::UpVector;
+
+	// ---- road following (vehicles on maps with a road graph) ----------------------------------------
+	bool bOnRoad = false;
+	/** Lane polyline ahead of the vehicle (world, cm); the vehicle is on segment RoadSeg, RoadFrac cm along it. */
+	TArray<FVector> RoadPath;
+	int32 RoadSeg = 0;
+	float RoadFrac = 0.0f;
+	/** Last edge appended to the path and the node the path currently ends at. */
+	int32 RoadEdge = -1;
+	int32 RoadNode = -1;
+
+	// ---- indoors (people inside an AFpvWarBuilding) --------------------------------------------------
+	bool bIndoor = false;
+	bool bIndoorHidden = false;
+	TWeakObjectPtr<AFpvWarBuilding> Building;
+	int32 Floor = 0;
+	int32 Room = -1;
+	TArray<FVector2D> Waypoints;
+	TArray<int32> WaypointRooms;
+	float IdleTimer = 0.0f;
+	float PanicTimer = 0.0f;
+	/** People re-trace the ground at 10 Hz (the steering probes check the ground ahead anyway). */
+	float GroundTimer = 0.0f;
 
 private:
 	UStaticMeshComponent* AddPart(USceneComponent* Parent, UStaticMesh* Mesh, const FVector& Loc, const FVector& SizeCm,
@@ -378,6 +413,26 @@ public:
 	static const TCHAR* KindName(EFpvWarKind Kind);
 	static bool LoadBest(const FString& Map, int32& OutScore, int32& OutKills, int32& OutStreak);
 
+	// ---- crowd density ----------------------------------------------------------------------------
+	static const TCHAR* CrowdName(EFpvWarCrowd Crowd);
+	/** Saved choice (GameUserSettings.ini [SentientFPV.War] Crowd), Varying by default. */
+	static EFpvWarCrowd LoadCrowdSetting();
+	static void SaveCrowdSetting(EFpvWarCrowd Crowd);
+	static EFpvWarCrowd NextCrowd(EFpvWarCrowd Crowd) { return static_cast<EFpvWarCrowd>((static_cast<int32>(Crowd) + 1) % 5); }
+	/** Apply (and save) a new crowd choice; the population adapts live. */
+	void SetCrowdSetting(EFpvWarCrowd Crowd);
+	EFpvWarCrowd GetCrowdSetting() const { return CrowdSetting; }
+	/** Density in effect right now (never Varying). */
+	EFpvWarCrowd GetCrowdLevel() const { return CrowdLevel; }
+
+	// ---- indoor targets / road graph ----------------------------------------------------------------
+	/** True when the current target is inside a building; OutFloor is 0-based (0 = 1F). */
+	bool IsTargetIndoor(int32& OutFloor) const;
+	/** Nearest open doorway / balcony / skylight of the target's building while the drone is outside it. */
+	bool GetEntryHint(FVector& OutPoint, FString& OutLabel) const;
+	bool HasRoadGraph() const { return Roads.IsValid(); }
+	int32 GetBuildingCount() const { return Buildings.Num(); }
+
 private:
 	void HandleDroneReset();
 	void BuildContract();
@@ -405,6 +460,43 @@ private:
 	void AddPopup(const FString& Text, const FLinearColor& Color, float Scale = 1.6f, float Life = 1.4f);
 	void FireFx(const FVector& Location, EFpvWarFxStyle Style);
 	void SelfTest();
+	void SelfTestWorld(FString& OutLog, int32& Pass, int32& Total);
+
+	// Crowd tiers.
+	void ResolveCrowd(bool bFirst);
+	void ChooseHotspots();
+	void TrimPopulation();
+
+	// Targets (outdoor or indoor).
+	bool SpawnAnyTarget(const FVector& From, float MinR, float MaxR);
+
+	// Roads.
+	FVector LaneSide(const FVector& Dir) const;
+	bool PlaceOnRoad(AFpvWarAgent* Agent, const FVector& Center, float MinR, float MaxR, float MinDroneDist);
+	void ExtendRoadPath(AFpvWarAgent* A, const FVector& DroneLoc);
+	float RoadRemaining(const AFpvWarAgent* A) const;
+	FVector RoadPointAhead(const AFpvWarAgent* A, float Ahead) const;
+	void UpdateRoadAgent(AFpvWarAgent* A, float Dt, const FVector& DroneLoc, bool bAnimate);
+	/** Ground under a road vehicle is carriageway: on the graph and not a sidewalk / plaza / park / water surface. */
+	bool IsRoadHit(const FHitResult& Hit, const FVector& At) const;
+	bool EdgeDrivable(int32 E);
+	bool SurfaceDrivable(const FVector& At) const;
+	/** Lane of edge E in the travel direction starting at node From is carriageway along its whole length. */
+	bool LaneDrivable(int32 E, int32 From);
+	/** If Pos is not on carriageway, slide it toward the road centreline (then across) to the nearest carriageway point. */
+	bool CarriagewayPoint(const FVector& Pos, FVector& Out) const;
+
+	// Buildings and indoor people.
+	void ClearBuildings();
+	AFpvWarBuilding* PlaceBuilding(const FVector& Center, float MinR, float MaxR, bool bCompact = false, float MaxSlope = 300.0f);
+	void SpawnIndoorPopulation(AFpvWarBuilding* B, int32 Count);
+	void RebalanceIndoor();
+	bool SpawnIndoorTarget(AFpvWarBuilding* B, int32 ForceFloor);
+	void InitIndoorAgent(AFpvWarAgent* A, AFpvWarBuilding* B, int32 Room, const FVector2D& Local);
+	void PlanIndoor(AFpvWarAgent* A, AFpvWarBuilding* B, const FVector& DroneLoc);
+	void UpdateIndoorAgent(AFpvWarAgent* A, float Dt, const FVector& DroneLoc, bool bAnimate);
+	bool IsBuildingHit(const FHitResult& Hit) const;
+	void InitAgentCommon(AFpvWarAgent* A, const FVector& Loc, float Yaw, const FVector& Normal);
 
 	// Ground / clearance queries against the map's collision.
 	bool TopSurface(const FVector& P, FHitResult& OutHit) const;
@@ -450,6 +542,31 @@ private:
 
 	UPROPERTY()
 	TArray<TObjectPtr<USoundBase>> RecentSounds;
+
+	UPROPERTY()
+	TArray<TObjectPtr<AFpvWarBuilding>> Buildings;
+
+	FFpvRoadGraph Roads;
+	FString RoadsMap;
+	EFpvWarCrowd CrowdSetting = EFpvWarCrowd::Varying;
+	EFpvWarCrowd CrowdLevel = EFpvWarCrowd::Moderate;
+	int32 WantPeople = 24;
+	int32 WantVehicles = 11;
+	int32 WantIndoorBase = 20;
+	TArray<FVector> Hotspots;
+	/** Self-test: road samples / off-road samples / sidewalk-or-park surface samples. */
+	int32 DbgRoadSamples = 0;
+	int32 DbgRoadOff = 0;
+	int32 DbgRoadSurface = 0;
+	float DbgRoadWorst = -1.0e9f;
+	FString DbgRoadSurfaceName;
+	TMap<int32, bool> EdgeDrive;
+	/** Per directed lane: key = edge * 2 + (side matches +LaneSide of A->B ? 1 : 0). */
+	TMap<int32, bool> EdgeLaneOk;
+	int32 DbgPlace[5] = { 0, 0, 0, 0, 0 };
+	int32 DbgBld[6] = { 0, 0, 0, 0, 0, 0 };
+	int32 IndoorTargets = 0;
+	int32 TargetsSpawned = 0;
 
 	TArray<TWeakObjectPtr<AFpvWarAgent>> Active;
 	TArray<TWeakObjectPtr<AActor>> IgnoredActors;
