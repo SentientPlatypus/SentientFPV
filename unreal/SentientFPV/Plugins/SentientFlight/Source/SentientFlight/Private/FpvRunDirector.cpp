@@ -23,17 +23,21 @@ namespace
 	const TCHAR* FpvRunIniSection = TEXT("SentientFPV.Run");
 
 	// Gate frame (cm)
-	constexpr float GateBar = 32.0f;        // bar thickness
-	constexpr float GateDepth = 32.0f;      // bar depth along the flight direction
-	constexpr float HaloGap = 55.0f;        // outer halo offset beyond the frame
-	constexpr float HaloBar = 10.0f;
-	constexpr float ChevronArm = 110.0f;
-	constexpr float ChevronBar = 18.0f;
+	constexpr float GateBar = 46.0f;        // glowing LED bar thickness
+	constexpr float GateDepth = 22.0f;      // LED bar depth along the flight direction
+	constexpr float CasingPad = 30.0f;      // dark casing beyond the LED bars on every side
+	constexpr float CasingDepth = 40.0f;
+	constexpr float CasingBack = 16.0f;     // casing shifted behind the LED strip (away from the approach side)
+	constexpr float ChevronArm = 125.0f;
+	constexpr float ChevronBar = 26.0f;
+	constexpr float ChevronPad = 16.0f;     // dark backing beyond each chevron arm
 
-	const FLinearColor ColStart(0.15f, 1.0f, 0.30f, 1.0f);
-	const FLinearColor ColActive(1.0f, 0.55f, 0.06f, 1.0f);
-	const FLinearColor ColAhead(0.10f, 0.70f, 1.0f, 1.0f);
+	// Saturated colours: ACES washes bright HDR emissives to white, so the LED strips run at moderate intensity.
+	const FLinearColor ColStart(0.02f, 1.0f, 0.16f, 1.0f);
+	const FLinearColor ColActive(1.0f, 0.34f, 0.0f, 1.0f);
+	const FLinearColor ColAhead(0.0f, 0.52f, 1.0f, 1.0f);
 	const FLinearColor ColPassed(1.0f, 1.0f, 1.0f, 1.0f);
+	const FLinearColor ColCasing(0.012f, 0.012f, 0.014f, 1.0f);
 
 	FString IniKey(const FString& Map, const TCHAR* Field)
 	{
@@ -77,12 +81,16 @@ AFpvRunGate::AFpvRunGate()
 
 	for (int32 i = 0; i < 4; ++i)
 	{
+		Casing.Add(Make(FString::Printf(TEXT("Casing%d"), i), Root));   // created first: drawn behind the LED bars
 		Bars.Add(Make(FString::Printf(TEXT("Bar%d"), i), Root));
-		Halo.Add(Make(FString::Printf(TEXT("Halo%d"), i), Root));
 	}
 	ChevronRoot = CreateDefaultSubobject<USceneComponent>(TEXT("ChevronRoot"));
 	ChevronRoot->SetupAttachment(Root);
 	ChevronRoot->SetMobility(EComponentMobility::Movable);
+	for (int32 i = 0; i < 2; ++i)
+	{
+		ChevronBack.Add(Make(FString::Printf(TEXT("ChevronBack%d"), i), ChevronRoot));
+	}
 	for (int32 i = 0; i < 2; ++i)
 	{
 		Chevron.Add(Make(FString::Printf(TEXT("Chevron%d"), i), ChevronRoot));
@@ -93,6 +101,7 @@ void AFpvRunGate::Configure(const FTransform& Xf, float InHalfSize)
 {
 	HalfSize = InHalfSize;
 	SetActorTransform(FTransform(Xf.GetRotation(), Xf.GetLocation()));
+	SetActorScale3D(FVector::OneVector);
 
 	if (!FrameMid)
 	{
@@ -102,40 +111,49 @@ void AFpvRunGate::Configure(const FTransform& Xf, float InHalfSize)
 		{
 			Base = LoadObject<UMaterialInterface>(nullptr, TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial"));
 		}
+		// Dark matte casing: lit, non-emissive, so it stays charcoal against the sun and the sky.
+		UMaterialInterface* Dark = LoadObject<UMaterialInterface>(nullptr, TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial"));
 		if (Base)
 		{
 			FrameMid = UMaterialInstanceDynamic::Create(Base, this);
-			HaloMid = UMaterialInstanceDynamic::Create(Base, this);
 			ChevronMid = UMaterialInstanceDynamic::Create(Base, this);
 			for (UStaticMeshComponent* C : Bars) { C->SetMaterial(0, FrameMid); }
-			for (UStaticMeshComponent* C : Halo) { C->SetMaterial(0, HaloMid); }
 			for (UStaticMeshComponent* C : Chevron) { C->SetMaterial(0, ChevronMid); }
+		}
+		if (Dark)
+		{
+			CasingMid = UMaterialInstanceDynamic::Create(Dark, this);
+			CasingMid->SetVectorParameterValue(TEXT("Color"), ColCasing);
+			for (UStaticMeshComponent* C : Casing) { C->SetMaterial(0, CasingMid); }
+			for (UStaticMeshComponent* C : ChevronBack) { C->SetMaterial(0, CasingMid); }
 		}
 	}
 
 	const float H = HalfSize;
 	const float T = GateBar;
-	const float D = GateDepth / 100.0f;
-	// top, bottom, left, right
+	const float P = CasingPad;
+	// LED bars: top, bottom, left, right
 	Bars[0]->SetRelativeLocation(FVector(0.0f, 0.0f, H + T * 0.5f));
-	Bars[0]->SetRelativeScale3D(FVector(D, (2.0f * H + 2.0f * T) / 100.0f, T / 100.0f));
+	Bars[0]->SetRelativeScale3D(FVector(GateDepth / 100.0f, (2.0f * H + 2.0f * T) / 100.0f, T / 100.0f));
 	Bars[1]->SetRelativeLocation(FVector(0.0f, 0.0f, -(H + T * 0.5f)));
-	Bars[1]->SetRelativeScale3D(FVector(D, (2.0f * H + 2.0f * T) / 100.0f, T / 100.0f));
+	Bars[1]->SetRelativeScale3D(FVector(GateDepth / 100.0f, (2.0f * H + 2.0f * T) / 100.0f, T / 100.0f));
 	Bars[2]->SetRelativeLocation(FVector(0.0f, -(H + T * 0.5f), 0.0f));
-	Bars[2]->SetRelativeScale3D(FVector(D, T / 100.0f, 2.0f * H / 100.0f));
+	Bars[2]->SetRelativeScale3D(FVector(GateDepth / 100.0f, T / 100.0f, 2.0f * H / 100.0f));
 	Bars[3]->SetRelativeLocation(FVector(0.0f, H + T * 0.5f, 0.0f));
-	Bars[3]->SetRelativeScale3D(FVector(D, T / 100.0f, 2.0f * H / 100.0f));
+	Bars[3]->SetRelativeScale3D(FVector(GateDepth / 100.0f, T / 100.0f, 2.0f * H / 100.0f));
 
-	const float O = H + T + HaloGap;
-	const float B = HaloBar;
-	Halo[0]->SetRelativeLocation(FVector(0.0f, 0.0f, O + B * 0.5f));
-	Halo[0]->SetRelativeScale3D(FVector(B / 100.0f, (2.0f * O + 2.0f * B) / 100.0f, B / 100.0f));
-	Halo[1]->SetRelativeLocation(FVector(0.0f, 0.0f, -(O + B * 0.5f)));
-	Halo[1]->SetRelativeScale3D(FVector(B / 100.0f, (2.0f * O + 2.0f * B) / 100.0f, B / 100.0f));
-	Halo[2]->SetRelativeLocation(FVector(0.0f, -(O + B * 0.5f), 0.0f));
-	Halo[2]->SetRelativeScale3D(FVector(B / 100.0f, B / 100.0f, 2.0f * O / 100.0f));
-	Halo[3]->SetRelativeLocation(FVector(0.0f, O + B * 0.5f, 0.0f));
-	Halo[3]->SetRelativeScale3D(FVector(B / 100.0f, B / 100.0f, 2.0f * O / 100.0f));
+	// Dark casing: same bars, CasingPad wider on every side, deeper, set back so the LED strip sits in front of it.
+	const float CT = T + 2.0f * P;
+	const float CX = CasingBack;
+	const float HalfLen = H + T + P;
+	Casing[0]->SetRelativeLocation(FVector(CX, 0.0f, H + T * 0.5f));
+	Casing[0]->SetRelativeScale3D(FVector(CasingDepth / 100.0f, 2.0f * HalfLen / 100.0f, CT / 100.0f));
+	Casing[1]->SetRelativeLocation(FVector(CX, 0.0f, -(H + T * 0.5f)));
+	Casing[1]->SetRelativeScale3D(FVector(CasingDepth / 100.0f, 2.0f * HalfLen / 100.0f, CT / 100.0f));
+	Casing[2]->SetRelativeLocation(FVector(CX, -(H + T * 0.5f), 0.0f));
+	Casing[2]->SetRelativeScale3D(FVector(CasingDepth / 100.0f, CT / 100.0f, 2.0f * (H + T) / 100.0f));
+	Casing[3]->SetRelativeLocation(FVector(CX, H + T * 0.5f, 0.0f));
+	Casing[3]->SetRelativeScale3D(FVector(CasingDepth / 100.0f, CT / 100.0f, 2.0f * (H + T) / 100.0f));
 
 	// Chevron ">" in the ChevronRoot YZ plane, tip at +Y; ChevronRoot is turned toward the next gate.
 	for (int32 i = 0; i < 2; ++i)
@@ -143,19 +161,23 @@ void AFpvRunGate::Configure(const FTransform& Xf, float InHalfSize)
 		const float Angle = FMath::DegreesToRadians(i == 0 ? 140.0f : -140.0f);
 		const FVector ArmDir(0.0f, FMath::Cos(Angle), FMath::Sin(Angle));
 		const FVector Tip(0.0f, ChevronArm * 0.35f, 0.0f);
-		Chevron[i]->SetRelativeLocation(Tip + ArmDir * (ChevronArm * 0.5f));
+		const FVector Center = Tip + ArmDir * (ChevronArm * 0.5f);
+		Chevron[i]->SetRelativeLocation(Center);
 		Chevron[i]->SetRelativeRotation(FQuat(FVector::XAxisVector, Angle));
 		Chevron[i]->SetRelativeScale3D(FVector(ChevronBar / 100.0f, ChevronArm / 100.0f, ChevronBar / 100.0f));
+		ChevronBack[i]->SetRelativeLocation(Center + FVector(CasingBack, 0.0f, 0.0f));
+		ChevronBack[i]->SetRelativeRotation(FQuat(FVector::XAxisVector, Angle));
+		ChevronBack[i]->SetRelativeScale3D(FVector((CasingDepth - 6.0f) / 100.0f, (ChevronArm + 2.0f * ChevronPad) / 100.0f,
+			(ChevronBar + 2.0f * ChevronPad) / 100.0f));
 	}
 	SetChevronTarget(nullptr);
 }
 
-void AFpvRunGate::ApplyColor(const FLinearColor& Color, float Intensity, float Pulse, float HaloScale)
+void AFpvRunGate::ApplyColor(const FLinearColor& Color, float Intensity, float Pulse)
 {
 	LastColor = Color;
 	LastIntensity = Intensity;
 	LastPulse = Pulse;
-	LastHalo = HaloScale;
 	auto Set = [this](UMaterialInstanceDynamic* Mid, const FLinearColor& C, float I, float P)
 	{
 		if (!Mid)
@@ -170,24 +192,28 @@ void AFpvRunGate::ApplyColor(const FLinearColor& Color, float Intensity, float P
 		}
 		else
 		{
-			Mid->SetVectorParameterValue(TEXT("Color"), C * FMath::Clamp(I / 20.0f, 0.15f, 1.0f));
+			Mid->SetVectorParameterValue(TEXT("Color"), C * FMath::Clamp(I / 6.0f, 0.15f, 1.0f));
 		}
 	};
 	Set(FrameMid, Color, Intensity, Pulse);
-	Set(HaloMid, Color, Intensity * HaloScale, Pulse);
-	Set(ChevronMid, Color, Intensity * 1.2f, Pulse * 1.5f);
+	Set(ChevronMid, Color, Intensity * 1.15f, Pulse * 1.5f);
 }
 
-void AFpvRunGate::SetRole(EFpvGateRole GateRole, float Brightness)
+void AFpvRunGate::SetRole(EFpvGateRole GateRole, bool bAnime)
 {
+	LastRole = GateRole;
+	bAnimeStyle = bAnime;
 	SetActorHiddenInGame(GateRole == EFpvGateRole::Hidden);
+	// Moderate intensities keep the hue under ACES; anime is a touch lower and pulses less (brighter exposure, flatter look).
+	const float K = bAnime ? 0.8f : 1.0f;
+	const float PulseK = bAnime ? 0.5f : 1.0f;
 	switch (GateRole)
 	{
-	case EFpvGateRole::Start:    ApplyColor(ColStart, 45.0f * Brightness, 4.0f, 0.55f); break;
-	case EFpvGateRole::Active:   ApplyColor(ColActive, 70.0f * Brightness, 6.0f, 0.55f); break;
-	case EFpvGateRole::Next:     ApplyColor(ColAhead, 16.0f * Brightness, 0.0f, 0.40f); break;
-	case EFpvGateRole::Upcoming: ApplyColor(ColAhead, 6.0f * Brightness, 0.0f, 0.30f); break;
-	case EFpvGateRole::Passed:   ApplyColor(ColPassed, 90.0f * Brightness, 0.0f, 0.6f); break;
+	case EFpvGateRole::Start:    ApplyColor(ColStart, 6.5f * K, 3.0f * PulseK); break;
+	case EFpvGateRole::Active:   ApplyColor(ColActive, 8.0f * K, 4.0f * PulseK); break;
+	case EFpvGateRole::Next:     ApplyColor(ColAhead, 5.0f * K, 0.0f); break;
+	case EFpvGateRole::Upcoming: ApplyColor(ColAhead, 3.6f * K, 0.0f); break;
+	case EFpvGateRole::Passed:   ApplyColor(ColPassed, 14.0f * K, 0.0f); break;
 	default: break;
 	}
 	if (GateRole != EFpvGateRole::Active && GateRole != EFpvGateRole::Start)
@@ -207,7 +233,7 @@ void AFpvRunGate::SetChevronTarget(const FVector* Target)
 		{
 			const float Phi = static_cast<float>(FMath::Atan2(Lateral.Y, Lateral.X));
 			ChevronRoot->SetRelativeRotation(FQuat(FVector::XAxisVector, Phi));
-			ChevronRoot->SetRelativeLocation(FVector(0.0f, FMath::Cos(Phi), FMath::Sin(Phi)) * (HalfSize + GateBar + 150.0f));
+			ChevronRoot->SetRelativeLocation(FVector(0.0f, FMath::Cos(Phi), FMath::Sin(Phi)) * (HalfSize + GateBar + CasingPad + 170.0f));
 			bShow = true;
 		}
 	}
@@ -215,12 +241,26 @@ void AFpvRunGate::SetChevronTarget(const FVector* Target)
 	{
 		C->SetVisibility(bShow);
 	}
+	for (UStaticMeshComponent* C : ChevronBack)
+	{
+		C->SetVisibility(bShow);
+	}
+}
+
+void AFpvRunGate::SetPartsVisible(bool bVisible)
+{
+	for (UStaticMeshComponent* C : Bars) { C->SetVisibility(bVisible); }
+	for (UStaticMeshComponent* C : Casing) { C->SetVisibility(bVisible); }
 }
 
 void AFpvRunGate::SetFade(float Alpha)
 {
 	const float A = FMath::Clamp(Alpha, 0.0f, 1.0f);
-	ApplyColor(ColPassed, 90.0f * A * A, 0.0f, 0.6f);
+	ApplyColor(ColPassed, 14.0f * (bAnimeStyle ? 0.8f : 1.0f) * A * A, 0.0f);
+	for (UStaticMeshComponent* C : Casing)
+	{
+		C->SetVisibility(A > 0.3f);
+	}
 	const float Grow = 1.0f + (1.0f - A) * 0.25f;
 	SetActorScale3D(FVector(1.0f, Grow, Grow));
 }
@@ -350,6 +390,7 @@ AFpvRunGate* AFpvRunDirector::TakeGate()
 		if (IsValid(Gate))
 		{
 			Gate->SetActorScale3D(FVector::OneVector);
+			Gate->SetPartsVisible(true);
 			return Gate;
 		}
 	}
@@ -373,7 +414,7 @@ void AFpvRunDirector::ReleaseGate(AFpvRunGate* Gate)
 {
 	if (IsValid(Gate))
 	{
-		Gate->SetRole(EFpvGateRole::Hidden, 1.0f);
+		Gate->SetRole(EFpvGateRole::Hidden, false);
 		Gate->SetActorScale3D(FVector::OneVector);
 		FreeGates.Add(Gate);
 	}
@@ -573,10 +614,10 @@ void AFpvRunDirector::AdvanceCourse()
 
 void AFpvRunDirector::RefreshGateRoles()
 {
-	float Brightness = 1.0f;
+	bool bAnime = false;
 	if (const UFpvDisplaySubsystem* Display = GetWorld() ? GetWorld()->GetSubsystem<UFpvDisplaySubsystem>() : nullptr)
 	{
-		Brightness = Display->GetRenderStyle() == 1 ? 0.55f : 1.0f;   // anime exposure is brighter
+		bAnime = Display->GetRenderStyle() == 1;
 	}
 	for (int32 i = 0; i < Course.Num(); ++i)
 	{
@@ -594,7 +635,7 @@ void AFpvRunDirector::RefreshGateRoles()
 		{
 			GateRole = EFpvGateRole::Next;
 		}
-		Gate->SetRole(GateRole, Brightness);
+		Gate->SetRole(GateRole, bAnime);
 		if (i == 0)
 		{
 			if (Course.Num() > 1)

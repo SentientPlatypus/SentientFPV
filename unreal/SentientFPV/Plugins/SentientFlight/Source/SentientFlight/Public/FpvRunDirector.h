@@ -30,7 +30,7 @@ enum class EFpvGateRole : uint8
 };
 
 /**
- * One glowing Run Mode gate: a square frame (4 bars), a thin outer halo and a turn chevron on top that points
+ * One glowing Run Mode gate: a square frame (4 glowing bars on a thick dark matte casing) and a turn chevron on top that points
  * at the gate after it. No collision: gates never block the quad or the course traces.
  */
 UCLASS(NotPlaceable, Transient)
@@ -43,16 +43,18 @@ public:
 
 	/** Place the gate (X = flight direction through it) with an opening of 2 * HalfSize cm. */
 	void Configure(const FTransform& Xf, float InHalfSize);
-	void SetRole(EFpvGateRole GateRole, float Brightness);
+	void SetRole(EFpvGateRole GateRole, bool bAnime);
 	/** Point the chevron at Target (world). Hidden when Target is null or straight ahead. */
 	void SetChevronTarget(const FVector* Target);
 	/** Passed-gate flash, 1 -> 0. */
 	void SetFade(float Alpha);
 
 	float GetHalfSize() const { return HalfSize; }
+	/** Show the frame, casing and chevron parts again after a fade (pool reuse). */
+	void SetPartsVisible(bool bVisible);
 
 private:
-	void ApplyColor(const FLinearColor& Color, float Intensity, float Pulse, float HaloScale);
+	void ApplyColor(const FLinearColor& Color, float Intensity, float Pulse);
 
 	UPROPERTY()
 	TObjectPtr<USceneComponent> Root;
@@ -61,7 +63,13 @@ private:
 	TArray<TObjectPtr<UStaticMeshComponent>> Bars;
 
 	UPROPERTY()
-	TArray<TObjectPtr<UStaticMeshComponent>> Halo;
+	/** Dark matte casing behind / around the glowing frame bars. */
+	UPROPERTY()
+	TArray<TObjectPtr<UStaticMeshComponent>> Casing;
+
+	/** Dark matte backing behind the chevron arms. */
+	UPROPERTY()
+	TArray<TObjectPtr<UStaticMeshComponent>> ChevronBack;
 
 	UPROPERTY()
 	TObjectPtr<USceneComponent> ChevronRoot;
@@ -73,17 +81,18 @@ private:
 	TObjectPtr<UMaterialInstanceDynamic> FrameMid;
 
 	UPROPERTY()
-	TObjectPtr<UMaterialInstanceDynamic> HaloMid;
+	TObjectPtr<UMaterialInstanceDynamic> CasingMid;
 
 	UPROPERTY()
 	TObjectPtr<UMaterialInstanceDynamic> ChevronMid;
 
 	float HalfSize = 250.0f;
 	bool bGateMaterial = false;
+	bool bAnimeStyle = false;
 	FLinearColor LastColor = FLinearColor::White;
 	float LastIntensity = 1.0f;
 	float LastPulse = 0.0f;
-	float LastHalo = 0.4f;
+	EFpvGateRole LastRole = EFpvGateRole::Upcoming;
 };
 
 /**

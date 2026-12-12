@@ -207,7 +207,33 @@ void AFpvHUD::DrawRunMarkers(const AFpvRunDirector* Run, float S)
 	const FVector2D Center(Canvas->ClipX * 0.5f, Canvas->ClipY * 0.5f);
 	const float Margin = 70.0f * S;
 
-	// Gate after the target: small dim diamond (turn preview).
+	// Dark backing pill behind a marker label.
+	auto Pill = [this](const FString& Text, float X, float Y, float Scale, const FLinearColor& Color)
+	{
+		float TW = 0.0f, TH = 0.0f;
+		GetTextSize(Text, TW, TH, HUDFont, Scale);
+		const float PadX = 7.0f * Scale, PadY = 3.0f * Scale;
+		FCanvasTileItem Tile(FVector2D(X - TW * 0.5f - PadX, Y - PadY), FVector2D(TW + 2.0f * PadX, TH + 2.0f * PadY),
+			FLinearColor(0.0f, 0.0f, 0.0f, 0.62f * Color.A));
+		Tile.BlendMode = SE_BLEND_Translucent;
+		Canvas->DrawItem(Tile);
+		DrawRunText(Text, X, Y, Scale, Color);
+	};
+	// Line with a dark outline underneath.
+	auto Outlined = [this](const FVector2D& A, const FVector2D& B, const FLinearColor& Color, float Thickness)
+	{
+		DrawRunLine(A, B, FLinearColor(0.0f, 0.0f, 0.0f, 0.85f * Color.A), Thickness + 3.0f);
+		DrawRunLine(A, B, Color, Thickness);
+	};
+	auto Diamond = [&](const FVector2D& P, float R, const FLinearColor& Color, float Thickness)
+	{
+		Outlined(P + FVector2D(0.0f, -R), P + FVector2D(R, 0.0f), Color, Thickness);
+		Outlined(P + FVector2D(R, 0.0f), P + FVector2D(0.0f, R), Color, Thickness);
+		Outlined(P + FVector2D(0.0f, R), P + FVector2D(-R, 0.0f), Color, Thickness);
+		Outlined(P + FVector2D(-R, 0.0f), P + FVector2D(0.0f, -R), Color, Thickness);
+	};
+
+	// Gate after the target: cyan diamond (turn preview), dark outlined.
 	FVector Preview;
 	if (Run->GetPreviewGate(Preview))
 	{
@@ -215,12 +241,7 @@ void AFpvHUD::DrawRunMarkers(const AFpvRunDirector* Run, float S)
 		const FVector Local = CamRot.UnrotateVector(Preview - CamLoc);
 		if (Local.X > 0.0 && PC->ProjectWorldLocationToScreen(Preview, Scr, false))
 		{
-			const FLinearColor C(0.25f, 0.75f, 1.0f, 0.75f);
-			const float R = 8.0f * S;
-			DrawRunLine(Scr + FVector2D(0.0f, -R), Scr + FVector2D(R, 0.0f), C, 2.0f * S);
-			DrawRunLine(Scr + FVector2D(R, 0.0f), Scr + FVector2D(0.0f, R), C, 2.0f * S);
-			DrawRunLine(Scr + FVector2D(0.0f, R), Scr + FVector2D(-R, 0.0f), C, 2.0f * S);
-			DrawRunLine(Scr + FVector2D(-R, 0.0f), Scr + FVector2D(0.0f, -R), C, 2.0f * S);
+			Diamond(Scr, 11.0f * S, FLinearColor(0.15f, 0.8f, 1.0f, 0.95f), 3.0f * S);
 		}
 	}
 
@@ -230,7 +251,7 @@ void AFpvHUD::DrawRunMarkers(const AFpvRunDirector* Run, float S)
 	{
 		return;
 	}
-	const FLinearColor Col = Run->IsTargetStartGate() ? FLinearColor(0.3f, 1.0f, 0.45f, 1.0f) : FLinearColor(1.0f, 0.62f, 0.1f, 1.0f);
+	const FLinearColor Col = Run->IsTargetStartGate() ? FLinearColor(0.2f, 1.0f, 0.35f, 1.0f) : FLinearColor(1.0f, 0.55f, 0.05f, 1.0f);
 	const float DistM = static_cast<float>(FVector::Dist(Target, CamLoc)) / 100.0f;
 	const FVector Local = CamRot.UnrotateVector(Target - CamLoc);
 	FVector2D Scr = FVector2D::ZeroVector;
@@ -238,13 +259,8 @@ void AFpvHUD::DrawRunMarkers(const AFpvRunDirector* Run, float S)
 	const bool bInside = bProjected && Scr.X > Margin && Scr.X < Canvas->ClipX - Margin && Scr.Y > Margin && Scr.Y < Canvas->ClipY - Margin;
 	if (bInside)
 	{
-		const float R = 15.0f * S;
-		const float W = 3.0f * S;
-		DrawRunLine(Scr + FVector2D(0.0f, -R), Scr + FVector2D(R, 0.0f), Col, W);
-		DrawRunLine(Scr + FVector2D(R, 0.0f), Scr + FVector2D(0.0f, R), Col, W);
-		DrawRunLine(Scr + FVector2D(0.0f, R), Scr + FVector2D(-R, 0.0f), Col, W);
-		DrawRunLine(Scr + FVector2D(-R, 0.0f), Scr + FVector2D(0.0f, -R), Col, W);
-		DrawRunText(FString::Printf(TEXT("%.0f m"), DistM), Scr.X, Scr.Y + R + 4.0f * S, 1.0f * S, Col);
+		Diamond(Scr, 16.0f * S, Col, 3.5f * S);
+		Pill(FString::Printf(TEXT("%.0f m"), DistM), static_cast<float>(Scr.X), static_cast<float>(Scr.Y) + 20.0f * S, 1.05f * S, Col);
 		return;
 	}
 
@@ -264,14 +280,14 @@ void AFpvHUD::DrawRunMarkers(const AFpvRunDirector* Run, float S)
 	const float L = 30.0f * S;
 	const FVector2D Tip = Pos + Dir * (L * 0.5f);
 	const FVector2D Back = Tip - Dir * L;
-	DrawRunLine(Tip, Back + Perp * (L * 0.7f), Col, 5.0f * S);
-	DrawRunLine(Tip, Back - Perp * (L * 0.7f), Col, 5.0f * S);
+	Outlined(Tip, Back + Perp * (L * 0.7f), Col, 5.0f * S);
+	Outlined(Tip, Back - Perp * (L * 0.7f), Col, 5.0f * S);
 	const FVector2D Tip2 = Tip - Dir * (L * 0.55f);
 	const FVector2D Back2 = Tip2 - Dir * L;
-	DrawRunLine(Tip2, Back2 + Perp * (L * 0.7f), Col * FLinearColor(1.0f, 1.0f, 1.0f, 0.6f), 4.0f * S);
-	DrawRunLine(Tip2, Back2 - Perp * (L * 0.7f), Col * FLinearColor(1.0f, 1.0f, 1.0f, 0.6f), 4.0f * S);
+	Outlined(Tip2, Back2 + Perp * (L * 0.7f), Col * FLinearColor(1.0f, 1.0f, 1.0f, 0.7f), 4.0f * S);
+	Outlined(Tip2, Back2 - Perp * (L * 0.7f), Col * FLinearColor(1.0f, 1.0f, 1.0f, 0.7f), 4.0f * S);
 	const FVector2D TextAt = Pos - Dir * (L * 2.0f);
-	DrawRunText(FString::Printf(TEXT("%.0f m"), DistM), static_cast<float>(TextAt.X), static_cast<float>(TextAt.Y) - 10.0f * S, 1.0f * S, Col);
+	Pill(FString::Printf(TEXT("%.0f m"), DistM), static_cast<float>(TextAt.X), static_cast<float>(TextAt.Y) - 10.0f * S, 1.05f * S, Col);
 }
 
 void AFpvHUD::DrawRunOver(const AFpvRunDirector* Run, float S)
