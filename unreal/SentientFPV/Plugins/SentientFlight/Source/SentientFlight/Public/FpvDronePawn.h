@@ -4,6 +4,8 @@
 #include "GameFramework/Pawn.h"
 #include "Camera/CameraComponent.h"
 #include "Components/StaticMeshComponent.h"
+#include "Components/SceneCaptureComponent2D.h"
+#include "Engine/TextureRenderTarget2D.h"
 extern "C" {
 #include "fpv_ffi.h"
 }
@@ -25,8 +27,21 @@ enum class EFpvMenuScreen : uint8
 	Settings,
 	InputTest,
 	Pause,
-	RunMapPicker
+	RunMapPicker,
+	WarMapPicker
 };
+
+/** What the session is playing on the current map. */
+enum class EFpvPlayMode : uint8
+{
+	FreeFly,
+	Run,
+	War
+};
+
+class USoundBase;
+class UMaterialInterface;
+class UStaticMesh;
 
 DECLARE_MULTICAST_DELEGATE(FFpvOnDroneReset);
 
@@ -63,6 +78,30 @@ public:
 	/** Switch between Run Mode and Free Fly on the current map (no reload): resets the quad and closes the menu. */
 	void SetRunMode(bool bRun);
 	class AFpvRunDirector* GetRunDirector() const { return RunDirector.Get(); }
+
+	/** War Mode (kamikaze strike contracts) is active for this session. */
+	bool IsWarMode() const;
+	EFpvPlayMode GetPlayMode() const;
+	/** Switch Free Fly / Run / War on the current map (no reload): resets the quad and closes the menu. */
+	void SetPlayMode(EFpvPlayMode Mode);
+	class AFpvWarDirector* GetWarDirector() const { return WarDirector.Get(); }
+
+	/** Freeze the sim in place (War kill hitstop / end of contract). Reset still works; ResetDrone unfreezes. */
+	void SetSimFrozen(bool bFrozen);
+	bool IsSimFrozen() const { return bSimFrozen; }
+	/** Teleport to Location facing Yaw (level) moving at Velocity (cm/s); stays armed. */
+	void Relaunch(const FVector& Location, float Yaw, const FVector& Velocity);
+	/** Camera shake impulse (0..1 trauma, decays). */
+	void AddCameraKick(float Amount) { CameraTrauma = FMath::Clamp(CameraTrauma + Amount, 0.0f, 1.0f); }
+
+	/** War attack blade: 0 retracted .. 1 fully out. Kills count only when deployed. */
+	float GetBladeExtension() const { return BladeExtension; }
+	bool IsBladeDeployed() const { return BladeExtension >= 0.75f; }
+	/** World-space blade base and tip (tip = base when retracted). */
+	void GetBladeSegment(FVector& OutBase, FVector& OutTip) const;
+	/** Third-person picture-in-picture (War Mode only). */
+	UTextureRenderTarget2D* GetPipTexture() const { return PipTarget; }
+	bool IsPipActive() const { return bPipActive && PipTarget != nullptr; }
 
 	UFUNCTION(BlueprintCallable, Category = "FPV Drone")
 	void ToggleArm();
@@ -148,6 +187,7 @@ public:
 
 	/** Fly MapCycle[Index]: loads it (or resets on it if it is the current map) and leaves the menu. */
 	void StartFlightOnMap(int32 Index, bool bRun = false);
+	void StartFlightOnMap(int32 Index, EFpvPlayMode Mode);
 
 	/** Slow camera orbit behind the main menu (the game is paused, the pawn does not tick). */
 	void TickMenuBackdrop(float DeltaSeconds);
@@ -164,6 +204,20 @@ protected:
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components")
 	class UFpvInputManager* InputManager;
+
+	/** Matte black 5" quad, only drawn by the third-person PiP capture (never in the FPV view). */
+	UPROPERTY(VisibleAnywhere, Category = "Components")
+	USceneComponent* ModelRoot;
+
+	UPROPERTY(VisibleAnywhere, Category = "Components")
+	USceneComponent* BladeRoot;
+
+	/** FPV view-model blade (bottom-center of the goggles view), hidden from the PiP. */
+	UPROPERTY(VisibleAnywhere, Category = "Components")
+	USceneComponent* ViewBladeRoot;
+
+	UPROPERTY(VisibleAnywhere, Category = "Components")
+	USceneCaptureComponent2D* PipCapture;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "FPV Camera")
 	float CameraUptiltDegrees = 30.0f;
@@ -214,6 +268,15 @@ private:
 	void PollMenuInput();
 	/** Spawn / remove the Run Mode director to match the session (flight started + run mode). */
 	void SyncRunDirector();
+	/** Spawn / remove the War Mode director to match the session. */
+	void SyncWarDirector();
+	void SyncModeDirectors() { SyncRunDirector(); SyncWarDirector(); }
+	/** Model materials, PiP target (BeginPlay). */
+	void InitWarVisuals();
+	/** Blade extension, props, LED, PiP boom + capture, camera shake (every frame, frozen or not). */
+	void TickWarVisuals(float DeltaTime);
+	void UpdateViewBlade();
+	class UMaterialInstanceDynamic* MakeModelMid(UStaticMeshComponent* Part, const FLinearColor& Color, bool bGlow, float Intensity = 1.0f);
 	void PollInput();
 	void PollMapInput();
 	void StepPhysicsSimulation(float DeltaTime);
@@ -267,5 +330,50 @@ private:
 	TSharedPtr<class SWidget> ConfigMenu;
 
 	TWeakObjectPtr<class AFpvRunDirector> RunDirector;
+	TWeakObjectPtr<class AFpvWarDirector> WarDirector;
+
+	// ---- War visuals ----
+	UPROPERTY()
+	TArray<TObjectPtr<UStaticMeshComponent>> ModelParts;
+	UPROPERTY()
+	TArray<TObjectPtr<UStaticMeshComponent>> BladeParts;
+	UPROPERTY()
+	TArray<TObjectPtr<UStaticMeshComponent>> ViewBladeParts;
+	UPROPERTY()
+	TArray<TObjectPtr<USceneComponent>> PropPivots;
+	UPROPERTY()
+	TObjectPtr<UStaticMeshComponent> LedPart;
+	UPROPERTY()
+	TObjectPtr<UTextureRenderTarget2D> PipTarget;
+	UPROPERTY()
+	TObjectPtr<class UMaterialInstanceDynamic> LedMid;
+	UPROPERTY()
+	TObjectPtr<UStaticMesh> CubeMesh;
+	UPROPERTY()
+	TObjectPtr<UStaticMesh> CylinderMesh;
+	UPROPERTY()
+	TObjectPtr<UStaticMesh> SphereMesh;
+	UPROPERTY()
+	TObjectPtr<UMaterialInterface> BasicMaterial;
+	UPROPERTY()
+	TArray<TObjectPtr<USoundBase>> RecentSounds;
+	/** Per part: base color + glow flag, applied in InitWarVisuals. */
+	TArray<TPair<FLinearColor, float>> ModelColors;
+	TArray<TPair<FLinearColor, float>> BladeColors;
+	TArray<TPair<FLinearColor, float>> ViewBladeColors;
+
+	bool bSimFrozen = false;
+	bool bPipActive = false;
+	bool bBladeWanted = false;
+	bool bPipSnap = true;
+	float BladeExtension = 0.0f;
+	float CameraTrauma = 0.0f;
+	float ShakeTime = 0.0f;
+	float PipYaw = 0.0f;
+	float PipTimer = 0.0f;
+	float LedState = -1.0f;
+	float PropAngle[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+	FVector PipLocation = FVector::ZeroVector;
+	float ViewBladeLength = 42.0f;
 	
 };

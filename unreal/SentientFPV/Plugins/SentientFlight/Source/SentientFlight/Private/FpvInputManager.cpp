@@ -7,6 +7,7 @@
 #include "HAL/FileManager.h"
 extern "C" {
 #include "fpv_ffi.h"
+#include "Misc/ConfigCacheIni.h"
 }
 
 float FAxisCalibration::Apply(float RawValue) const
@@ -89,6 +90,7 @@ UFpvInputManager::UFpvInputManager()
 void UFpvInputManager::BeginPlay()
 {
 	Super::BeginPlay();
+	LoadAttackSwitch();
 	
 	InputHandle = fpv_input_create();
 	if (InputHandle)
@@ -798,4 +800,129 @@ void UFpvInputManager::PollForUi()
 		fpv_input_take_events(InputHandle);
 		RefreshRadioView();
 	}
+}
+
+// ---- War Mode attack ------------------------------------------------------------------------
+
+namespace
+{
+	const TCHAR* FpvControlsSection = TEXT("SentientFPV.Controls");
+}
+
+void UFpvInputManager::LoadAttackSwitch()
+{
+	ResetAttackSwitch();
+	if (!GConfig)
+	{
+		return;
+	}
+	int32 Kind = static_cast<int32>(AttackSwitch.kind);
+	int32 Index = static_cast<int32>(AttackSwitch.index);
+	float MinUs = AttackSwitch.min_us;
+	float MaxUs = AttackSwitch.max_us;
+	GConfig->GetInt(FpvControlsSection, TEXT("AttackKind"), Kind, GGameUserSettingsIni);
+	GConfig->GetInt(FpvControlsSection, TEXT("AttackIndex"), Index, GGameUserSettingsIni);
+	GConfig->GetFloat(FpvControlsSection, TEXT("AttackMinUs"), MinUs, GGameUserSettingsIni);
+	GConfig->GetFloat(FpvControlsSection, TEXT("AttackMaxUs"), MaxUs, GGameUserSettingsIni);
+	AttackSwitch.kind = static_cast<uint32>(FMath::Clamp(Kind, 0, 2));
+	AttackSwitch.index = static_cast<uint32>(FMath::Clamp(Index, 1, 32));
+	AttackSwitch.min_us = FMath::Clamp(MinUs, 800.0f, 2200.0f);
+	AttackSwitch.max_us = FMath::Clamp(MaxUs, AttackSwitch.min_us, 2200.0f);
+}
+
+void UFpvInputManager::SaveAttackSwitch() const
+{
+	if (!GConfig)
+	{
+		return;
+	}
+	GConfig->SetInt(FpvControlsSection, TEXT("AttackKind"), static_cast<int32>(AttackSwitch.kind), GGameUserSettingsIni);
+	GConfig->SetInt(FpvControlsSection, TEXT("AttackIndex"), static_cast<int32>(AttackSwitch.index), GGameUserSettingsIni);
+	GConfig->SetFloat(FpvControlsSection, TEXT("AttackMinUs"), AttackSwitch.min_us, GGameUserSettingsIni);
+	GConfig->SetFloat(FpvControlsSection, TEXT("AttackMaxUs"), AttackSwitch.max_us, GGameUserSettingsIni);
+	GConfig->Flush(false, GGameUserSettingsIni);
+}
+
+void UFpvInputManager::ResetAttackSwitch()
+{
+	AttackSwitch.kind = 1u;
+	AttackSwitch.index = 7u;
+	AttackSwitch.min_us = 1700.0f;
+	AttackSwitch.max_us = 2100.0f;
+}
+
+FString UFpvInputManager::GetAttackSwitchLabel() const
+{
+	if (AttackSwitch.kind == 1)
+	{
+		return FString::Printf(TEXT("CH%u"), AttackSwitch.index);
+	}
+	if (AttackSwitch.kind == 2)
+	{
+		return FString::Printf(TEXT("BTN%u"), AttackSwitch.index);
+	}
+	return TEXT("OFF");
+}
+
+bool UFpvInputManager::IsAttackSwitchActive() const
+{
+	if (!RadioView.bValid || RadioView.DeviceKind != 1 || AttackSwitch.index < 1)
+	{
+		return false;
+	}
+	const int32 Bit = static_cast<int32>(AttackSwitch.index) - 1;
+	float Us = 0.0f;
+	if (AttackSwitch.kind == 1)
+	{
+		if (Bit >= 16 || ((RadioView.AxisSeenMask >> Bit) & 1u) == 0)
+		{
+			return false; // never moved: don't treat a resting 1500 us as a switch position
+		}
+		Us = RadioView.AxisUs[Bit];
+	}
+	else if (AttackSwitch.kind == 2)
+	{
+		if (Bit >= 32)
+		{
+			return false;
+		}
+		Us = ((RadioView.ButtonsMask >> Bit) & 1u) ? 2000.0f : 1000.0f;
+	}
+	else
+	{
+		return false;
+	}
+	return Us >= AttackSwitch.min_us && Us <= AttackSwitch.max_us;
+}
+
+FString UFpvInputManager::GetAttackSource() const
+{
+	if (IsAttackSwitchActive())
+	{
+		return FString::Printf(TEXT("RADIO %s"), *GetAttackSwitchLabel());
+	}
+	const APlayerController* PC = GetOwnerPlayerController();
+	if (!PC)
+	{
+		return FString();
+	}
+	if (PC->IsInputKeyDown(EKeys::F) || PC->IsInputKeyDown(EKeys::LeftMouseButton))
+	{
+		return TEXT("KEYBOARD");
+	}
+	if (PC->IsInputKeyDown(EKeys::Gamepad_RightShoulder) || PC->IsInputKeyDown(EKeys::Gamepad_FaceButton_Left))
+	{
+		return TEXT("GAMEPAD");
+	}
+	FpvGamepadConfig Pad;
+	if (GetGamepadConfig(Pad) && Pad.throttle_mode != 1 && PC->GetInputAnalogKeyState(EKeys::Gamepad_RightTriggerAxis) > 0.5f)
+	{
+		return TEXT("GAMEPAD");
+	}
+	return FString();
+}
+
+bool UFpvInputManager::IsAttackHeld() const
+{
+	return !bUiMode && !GetAttackSource().IsEmpty();
 }

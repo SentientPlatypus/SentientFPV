@@ -181,6 +181,21 @@ public:
 	bool SaveGamepadConfig() const;
 	void ResetGamepadConfig();
 
+	// ---- War Mode attack blade -----------------------------------------------------------------
+	/** Attack held: radio AUX (default CH7 high), F / left mouse, gamepad RB / X (RT when throttle is not on the triggers). */
+	bool IsAttackHeld() const;
+	/** "RADIO CH7", "KEYBOARD", "GAMEPAD" or empty: what is holding attack right now. */
+	FString GetAttackSource() const;
+	/** The radio attack switch alone (Input Test / Radio tab indicator). */
+	bool IsAttackSwitchActive() const;
+	const FpvAuxSwitch& GetAttackSwitch() const { return AttackSwitch; }
+	void SetAttackSwitch(const FpvAuxSwitch& Switch) { AttackSwitch = Switch; }
+	/** GameUserSettings.ini [SentientFPV.Controls] */
+	void SaveAttackSwitch() const;
+	void ResetAttackSwitch();
+	/** "CH7", "BTN3" or "OFF". */
+	FString GetAttackSwitchLabel() const;
+
 protected:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "FPV Input")
 	FRadioProfile CurrentProfile;
@@ -223,6 +238,8 @@ private:
 	bool bLoggedUeGamepad = false;
 
 	FFpvRadioView RadioView;
+	FpvAuxSwitch AttackSwitch = { 1u, 7u, 1700.0f, 2100.0f };
+	void LoadAttackSwitch();
 	int32 RadioArmCommand = 0;
 	bool bUiMode = false;
 

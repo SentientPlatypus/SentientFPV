@@ -20,4 +20,7 @@ public:
 
 	/** Run Mode (endless gate course) instead of Free Fly; kept across map changes. -FpvRun turns it on. */
 	bool bRunMode = false;
+
+	/** War Mode (kamikaze strike contracts); wins over bRunMode. -FpvWar turns it on. */
+	bool bWarMode = false;
 };

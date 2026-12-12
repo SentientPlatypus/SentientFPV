@@ -4,6 +4,7 @@
 #include "FpvInputManager.h"
 #include "FpvSessionSubsystem.h"
 #include "FpvRunDirector.h"
+#include "FpvWarDirector.h"
 #include "Engine/World.h"
 #include "Framework/Application/SlateApplication.h"
 #include "GameFramework/PlayerController.h"
@@ -214,8 +215,9 @@ TSharedRef<SWidget> SFpvMenuRoot::BuildScreen(EFpvMenuScreen Screen)
 	switch (Screen)
 	{
 	case EFpvMenuScreen::Main: return BuildMain();
-	case EFpvMenuScreen::MapPicker: return BuildMapPicker(false);
-	case EFpvMenuScreen::RunMapPicker: return BuildMapPicker(true);
+	case EFpvMenuScreen::MapPicker: return BuildMapPicker(EFpvPlayMode::FreeFly);
+	case EFpvMenuScreen::RunMapPicker: return BuildMapPicker(EFpvPlayMode::Run);
+	case EFpvMenuScreen::WarMapPicker: return BuildMapPicker(EFpvPlayMode::War);
 	case EFpvMenuScreen::Settings: return BuildSettings();
 	case EFpvMenuScreen::InputTest: return BuildInputTest();
 	case EFpvMenuScreen::Pause:
@@ -375,11 +377,12 @@ TSharedRef<SWidget> SFpvMenuRoot::BuildMain()
 		.OnClicked([this]() { GoTo(EFpvMenuScreen::RunMapPicker, true); });
 	TSharedRef<SFpvTile> War = SNew(SFpvTile)
 		.Title(TEXT("WAR"))
-		.Subtitle(TEXT("Kamikaze FPV strike missions."))
-		.Badge(TEXT("COMING SOON"))
+		.Subtitle(TEXT("Kamikaze FPV strikes. Hunt the marked person, car or van through a live crowd. Blade out to kill. Touch a civilian and it's over."))
+		.Badge(TEXT("PLAY"))
 		.Size(FVector2D(406.0f, 168.0f))
 		.TitleSize(32)
-		.bEnabled(false);
+		.Accent(FLinearColor(1.0f, 0.22f, 0.14f, 1.0f))
+		.OnClicked([this]() { GoTo(EFpvMenuScreen::WarMapPicker, true); });
 
 	SetFocusSoon(FreeFly);
 
@@ -450,8 +453,11 @@ TSharedRef<SWidget> SFpvMenuRoot::BuildMain()
 // Map picker
 // ---------------------------------------------------------------------------------------------
 
-TSharedRef<SWidget> SFpvMenuRoot::BuildMapPicker(bool bRun)
+TSharedRef<SWidget> SFpvMenuRoot::BuildMapPicker(EFpvPlayMode Mode)
 {
+	const bool bRun = Mode == EFpvPlayMode::Run;
+	const bool bWar = Mode == EFpvPlayMode::War;
+	const FLinearColor ModeAccent = bWar ? FLinearColor(1.0f, 0.22f, 0.14f, 1.0f) : (bRun ? FLinearColor(1.0f, 0.55f, 0.06f, 1.0f) : FpvMenuStyle::Accent);
 	AFpvDronePawn* P = Pawn.Get();
 	TSharedRef<SUniformGridPanel> Grid = SNew(SUniformGridPanel).SlotPadding(FMargin(0.0f, 0.0f, 10.0f, 10.0f));
 	TSharedPtr<SWidget> FirstFocus;
@@ -470,6 +476,13 @@ TSharedRef<SWidget> SFpvMenuRoot::BuildMapPicker(bool bRun)
 			Subtitle = AFpvRunDirector::LoadBest(Short, BestScore, BestStreak, BestGates)
 				? FString::Printf(TEXT("BEST %s   |   %d gates   |   streak %d"), *FText::AsNumber(BestScore).ToString(), BestGates, BestStreak)
 				: FString(TEXT("No run yet. Set the first score."));
+		}
+		if (bWar && bBuilt)
+		{
+			int32 BestScore = 0, BestKills = 0, BestStreak = 0;
+			Subtitle = AFpvWarDirector::LoadBest(Short, BestScore, BestKills, BestStreak)
+				? FString::Printf(TEXT("BEST %s   |   %d kills   |   chain %d"), *FText::AsNumber(BestScore).ToString(), BestKills, BestStreak)
+				: FString(TEXT("No contract yet. Make the first strike."));
 		}
 		FString Badge;
 		if (!bBuilt)
@@ -500,12 +513,12 @@ TSharedRef<SWidget> SFpvMenuRoot::BuildMapPicker(bool bRun)
 			.TitleSize(17)
 			.bEnabled(bBuilt)
 			.IsHighlighted([i, Current]() { return i == Current; })
-			.Accent(bRun ? FLinearColor(1.0f, 0.55f, 0.06f, 1.0f) : FpvMenuStyle::Accent)
-			.OnClicked([this, i, bRun]()
+			.Accent(ModeAccent)
+			.OnClicked([this, i, Mode]()
 			{
 				if (AFpvDronePawn* Pw = Pawn.Get())
 				{
-					Pw->StartFlightOnMap(i, bRun);
+					Pw->StartFlightOnMap(i, Mode);
 				}
 			});
 		Grid->AddSlot(i % 4, i / 4) [ Tile ];
@@ -527,11 +540,12 @@ TSharedRef<SWidget> SFpvMenuRoot::BuildMapPicker(bool bRun)
 			SNew(SHorizontalBox)
 			+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
 			[
-				FpvLabel(bRun ? TEXT("RUN  /  CHOOSE A MAP") : TEXT("FREE FLY  /  CHOOSE A MAP"), 22, FpvMenuStyle::Text, true)
+				FpvLabel(bWar ? TEXT("WAR  /  CHOOSE A MAP") : (bRun ? TEXT("RUN  /  CHOOSE A MAP") : TEXT("FREE FLY  /  CHOOSE A MAP")), 22, FpvMenuStyle::Text, true)
 			]
 			+ SHorizontalBox::Slot().FillWidth(1.0f).HAlign(HAlign_Right).VAlign(VAlign_Center)
 			[
-				FpvLabel(bRun ? TEXT("Enter / A / click: run    Esc / B: back    in a run: reset (CH6 / B / R) = instant new run")
+				FpvLabel(bWar ? TEXT("Enter / A / click: deploy    Esc / B: back    attack: CH7 / RB / F    reset (CH6 / B / R) = new contract")
+					: bRun ? TEXT("Enter / A / click: run    Esc / B: back    in a run: reset (CH6 / B / R) = instant new run")
 					: TEXT("Enter / A / click: fly    Esc / B: back    in flight: 1-9, 0, M / N or D-pad left / right"), 11)
 			]
 		]
@@ -555,14 +569,67 @@ TSharedRef<SWidget> SFpvMenuRoot::BuildPause()
 {
 	auto Item = [](const FString& Title, const FString& Sub, TFunction<void()> Click, const FLinearColor& Accent = FpvMenuStyle::Accent)
 	{
-		return SNew(SFpvTile).Title(Title).Subtitle(Sub).Size(FVector2D(520.0f, 72.0f)).TitleSize(20).Accent(Accent).OnClicked(Click);
+		return SNew(SFpvTile).Title(Title).Subtitle(Sub).Size(FVector2D(520.0f, 64.0f)).TitleSize(20).Accent(Accent).OnClicked(Click);
 	};
 
 	TSharedRef<SFpvTile> ResumeTile = Item(TEXT("RESUME"), TEXT("Back to flight"), [this]() { Resume(); }, FLinearColor(0.35f, 0.90f, 0.45f, 1.0f));
 	const AFpvDronePawn* PausePawn = Pawn.Get();
-	const bool bRunMode = PausePawn && PausePawn->IsRunMode();
+	const EFpvPlayMode Mode = PausePawn ? PausePawn->GetPlayMode() : EFpvPlayMode::FreeFly;
+	const bool bRunMode = Mode == EFpvPlayMode::Run;
+	const bool bWarMode = Mode == EFpvPlayMode::War;
 	const FLinearColor RunAccent(1.0f, 0.55f, 0.06f, 1.0f);
+	const FLinearColor WarAccent(1.0f, 0.22f, 0.14f, 1.0f);
 	SetFocusSoon(ResumeTile);
+
+	// Mode actions: restart, switch mode in place (no reload), change map for this mode.
+	TSharedRef<SVerticalBox> ModeItems = SNew(SVerticalBox);
+	auto AddMode = [&ModeItems](TSharedRef<SWidget> W)
+	{
+		ModeItems->AddSlot().AutoHeight().Padding(FMargin(0.0f, 0.0f, 0.0f, 8.0f)) [ W ];
+	};
+	auto SwitchTo = [this](EFpvPlayMode To)
+	{
+		return [this, To]()
+		{
+			if (AFpvDronePawn* Pw = Pawn.Get())
+			{
+				Pw->SetPlayMode(To);
+			}
+		};
+	};
+	auto Restart = [this]()
+	{
+		if (AFpvDronePawn* Pw = Pawn.Get())
+		{
+			Pw->ResetDrone();
+			Pw->CloseConfigMenu();
+		}
+	};
+	if (bWarMode)
+	{
+		AddMode(Item(TEXT("NEW CONTRACT"), TEXT("Fresh target, crowd and timer (same as Reset)"), Restart, WarAccent));
+	}
+	else if (bRunMode)
+	{
+		AddMode(Item(TEXT("NEW RUN"), TEXT("Fresh course, timer and score (same as Reset)"), Restart, RunAccent));
+	}
+	if (!bRunMode)
+	{
+		AddMode(Item(TEXT("RUN MODE"), TEXT("Endless gate course on this map, no reload"), SwitchTo(EFpvPlayMode::Run), RunAccent));
+	}
+	if (!bWarMode)
+	{
+		AddMode(Item(TEXT("WAR MODE"), TEXT("Kamikaze strike contracts on this map, no reload"), SwitchTo(EFpvPlayMode::War), WarAccent));
+	}
+	if (bRunMode || bWarMode)
+	{
+		AddMode(Item(TEXT("FREE FLY"), bWarMode ? TEXT("Leave War Mode, keep this map") : TEXT("Leave Run Mode, keep this map"), SwitchTo(EFpvPlayMode::FreeFly)));
+	}
+	AddMode(Item(TEXT("CHANGE MAP"), bWarMode ? TEXT("Strike on another map") : (bRunMode ? TEXT("Run another map") : TEXT("Pick another map")),
+		[this, bRunMode, bWarMode]()
+		{
+			GoTo(bWarMode ? EFpvMenuScreen::WarMapPicker : (bRunMode ? EFpvMenuScreen::RunMapPicker : EFpvMenuScreen::MapPicker), true);
+		}));
 
 	return FpvFrame(
 		SNew(SHorizontalBox)
@@ -571,7 +638,7 @@ TSharedRef<SWidget> SFpvMenuRoot::BuildPause()
 			SNew(SVerticalBox)
 			+ SVerticalBox::Slot().AutoHeight().Padding(FMargin(0.0f, 0.0f, 0.0f, 14.0f))
 			[
-				FpvLabel(bRunMode ? TEXT("PAUSED  /  RUN") : TEXT("PAUSED"), 34, FpvMenuStyle::Accent, true)
+				FpvLabel(bWarMode ? TEXT("PAUSED  /  WAR") : (bRunMode ? TEXT("PAUSED  /  RUN") : TEXT("PAUSED")), 34, FpvMenuStyle::Accent, true)
 			]
 			+ SVerticalBox::Slot().AutoHeight().Padding(FMargin(0.0f, 0.0f, 0.0f, 8.0f)) [ ResumeTile ]
 			+ SVerticalBox::Slot().AutoHeight().Padding(FMargin(0.0f, 0.0f, 0.0f, 8.0f))
@@ -582,46 +649,7 @@ TSharedRef<SWidget> SFpvMenuRoot::BuildPause()
 			[
 				Item(TEXT("INPUT TEST"), TEXT("Live sticks, channels, arm / reset state"), [this]() { GoTo(EFpvMenuScreen::InputTest, true); })
 			]
-			+ SVerticalBox::Slot().AutoHeight().Padding(FMargin(0.0f, 0.0f, 0.0f, 8.0f))
-			[
-				bRunMode
-				? Item(TEXT("NEW RUN"), TEXT("Fresh course, timer and score (same as Reset)"),
-					[this]()
-					{
-						if (AFpvDronePawn* Pw = Pawn.Get())
-						{
-							Pw->ResetDrone();
-							Pw->CloseConfigMenu();
-						}
-					}, RunAccent)
-				: Item(TEXT("RUN MODE"), TEXT("Endless gate course on this map, no reload"),
-					[this]()
-					{
-						if (AFpvDronePawn* Pw = Pawn.Get())
-						{
-							Pw->SetRunMode(true);
-						}
-					}, RunAccent)
-			]
-			+ SVerticalBox::Slot().AutoHeight().Padding(FMargin(0.0f, 0.0f, 0.0f, 8.0f))
-			[
-				bRunMode
-				? Item(TEXT("FREE FLY"), TEXT("Leave Run Mode, keep this map"),
-					[this]()
-					{
-						if (AFpvDronePawn* Pw = Pawn.Get())
-						{
-							Pw->SetRunMode(false);
-						}
-					})
-				: Item(TEXT("CHANGE MAP"), TEXT("Pick another map"), [this]() { GoTo(EFpvMenuScreen::MapPicker, true); })
-			]
-			+ SVerticalBox::Slot().AutoHeight().Padding(FMargin(0.0f, 0.0f, 0.0f, 8.0f))
-			[
-				bRunMode
-				? TSharedRef<SWidget>(Item(TEXT("CHANGE MAP"), TEXT("Run another map"), [this]() { GoTo(EFpvMenuScreen::RunMapPicker, true); }))
-				: SNullWidget::NullWidget
-			]
+			+ SVerticalBox::Slot().AutoHeight() [ ModeItems ]
 			+ SVerticalBox::Slot().AutoHeight()
 			[
 				Item(TEXT("MAIN MENU"), TEXT("Back to the title screen"),
@@ -892,6 +920,17 @@ TSharedRef<SWidget> SFpvMenuRoot::BuildInputTest()
 		},
 		[](const UFpvInputManager* In, const AFpvDronePawn*) { return In->GetRadioView().bResetActive ? FpvGood : FpvMenuStyle::Text; });
 
+	TSharedRef<SWidget> AttackState = StateLine(
+		[](const UFpvInputManager* In, const AFpvDronePawn*)
+		{
+			const FString Source = In->GetAttackSource();
+			const FString Switch = In->GetRadioView().DeviceKind == 1
+				? FString::Printf(TEXT("ATTACK (%s / RB / X / F):  "), *In->GetAttackSwitchLabel())
+				: FString(TEXT("ATTACK (RB / X / F / LMB):  "));
+			return Switch + (Source.IsEmpty() ? FString(TEXT("idle")) : FString::Printf(TEXT("BLADE OUT  [%s]"), *Source));
+		},
+		[](const UFpvInputManager* In, const AFpvDronePawn*) { return In->GetAttackSource().IsEmpty() ? FpvMenuStyle::Text : FLinearColor(1.0f, 0.3f, 0.2f, 1.0f); });
+
 	TSharedRef<SWidget> Left =
 		SNew(SVerticalBox)
 		+ SVerticalBox::Slot().AutoHeight() [ FpvSection(TEXT("STICKS"), Sticks) ]
@@ -904,23 +943,32 @@ TSharedRef<SWidget> SFpvMenuRoot::BuildInputTest()
 		SNew(SVerticalBox)
 		+ SVerticalBox::Slot().AutoHeight()
 		[
-			FpvSection(TEXT("ARM / RESET"),
+			FpvSection(TEXT("ARM / RESET / ATTACK"),
 				SNew(SVerticalBox)
 				+ SVerticalBox::Slot().AutoHeight().Padding(FMargin(0.0f, 2.0f)) [ ArmState ]
 				+ SVerticalBox::Slot().AutoHeight().Padding(FMargin(0.0f, 2.0f)) [ ArmSwitch ]
 				+ SVerticalBox::Slot().AutoHeight().Padding(FMargin(0.0f, 2.0f)) [ ArmBlock ]
-				+ SVerticalBox::Slot().AutoHeight().Padding(FMargin(0.0f, 2.0f)) [ ResetState ])
+				+ SVerticalBox::Slot().AutoHeight().Padding(FMargin(0.0f, 2.0f)) [ ResetState ]
+				+ SVerticalBox::Slot().AutoHeight().Padding(FMargin(0.0f, 2.0f)) [ AttackState ])
 		];
 
 	// ---- Raw channels ----
 	TSharedRef<SVerticalBox> Channels = SNew(SVerticalBox);
 	for (int32 i = 0; i < 16; ++i)
 	{
-		auto ModeOn = [S, i]() -> const FpvAuxSwitch*
+		auto ModeOn = [S, WP, i]() -> const FpvAuxSwitch*
 		{
 			if (!S->bRadio)
 			{
 				return nullptr;
+			}
+			if (const UFpvInputManager* AttackIn = FpvGetInput(WP))
+			{
+				const FpvAuxSwitch& Atk = AttackIn->GetAttackSwitch();
+				if (Atk.kind == 1 && Atk.index == static_cast<uint32>(i + 1))
+				{
+					return &Atk;
+				}
 			}
 			const FpvAuxSwitch* Modes[2] = { &S->Radio.arm, &S->Radio.reset };
 			for (const FpvAuxSwitch* Sw : Modes)
@@ -994,7 +1042,7 @@ TSharedRef<SWidget> SFpvMenuRoot::BuildInputTest()
 						const TCHAR* Tag = TEXT("");
 						if (Sw)
 						{
-							Tag = Sw == &S->Radio.arm ? TEXT("  ARM") : TEXT("  RESET");
+							Tag = Sw == &S->Radio.arm ? TEXT("  ARM") : (Sw == &S->Radio.reset ? TEXT("  RESET") : TEXT("  ATTACK"));
 						}
 						return FText::FromString(FString::Printf(TEXT("%4.0f us%s"), Us, Tag));
 					})

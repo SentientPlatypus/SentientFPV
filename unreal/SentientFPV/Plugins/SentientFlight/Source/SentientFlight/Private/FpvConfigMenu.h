@@ -79,6 +79,8 @@ private:
 	FpvProfile Original;
 
 	FpvRadioConfig RadioCfg = {};
+	/** War attack blade switch (UE-side, GameUserSettings.ini). */
+	FpvAuxSwitch AttackCfg = {};
 	FpvGamepadConfig PadCfg = {};
 	FpvStickMap StickMap = {};
 	bool bHaveStickMap = false;

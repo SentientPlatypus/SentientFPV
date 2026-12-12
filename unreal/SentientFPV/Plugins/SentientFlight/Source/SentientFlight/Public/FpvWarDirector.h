@@ -1,0 +1,511 @@
+#pragma once
+
+#include "CoreMinimal.h"
+#include "GameFramework/Actor.h"
+#include "FpvWarDirector.generated.h"
+
+class AFpvDronePawn;
+class UStaticMesh;
+class UStaticMeshComponent;
+class UMaterialInterface;
+class UMaterialInstanceDynamic;
+class USoundBase;
+
+/** What a War Mode agent is: a person, a car or a van (targets and civilians alike). */
+enum class EFpvWarKind : uint8
+{
+	Person,
+	Car,
+	Van
+};
+
+/** War Mode lifecycle: Ready (before take-off), Hunting (timer running), Strike (kill freeze, then re-launch), Over. */
+enum class EFpvWarState : uint8
+{
+	Ready,
+	Hunting,
+	Strike,
+	Over
+};
+
+/** Why a contract ended. */
+enum class EFpvWarEnd : uint8
+{
+	None,
+	Collateral,
+	NoBlade,
+	Crashed,
+	TimeExpired
+};
+
+/** Result of the drone (body sphere or deployed blade) touching an agent. */
+enum class EFpvWarContact : uint8
+{
+	None,
+	Kill,
+	NoBlade,
+	Collateral
+};
+
+/** Look of an impact effect. */
+enum class EFpvWarFxStyle : uint8
+{
+	Explosion,
+	Collateral,
+	Thud
+};
+
+/** Shared meshes / materials for everything War Mode builds at runtime. */
+struct FFpvWarKit
+{
+	UStaticMesh* Cube = nullptr;
+	UStaticMesh* Cylinder = nullptr;
+	UStaticMesh* Sphere = nullptr;
+	/** Lit basic-shape material ("Color" parameter). */
+	UMaterialInterface* Lit = nullptr;
+	/** Emissive gate material ("Color", "Intensity", "PulseSpeed"), null on maps built before M_FpvGate existed. */
+	UMaterialInterface* Glow = nullptr;
+};
+
+/**
+ * One War Mode agent: a procedural person (articulated head / torso / arms / legs with a walking stride), car
+ * (sedan: chassis, cabin glass, raked windshield, 4 spinning wheels, head and tail lights) or van (tall cargo box,
+ * short cab, upright windshield). Built from engine basic shapes, no collision: the director tests contact
+ * analytically against the agent's body volume. Movement state is owned by the director.
+ */
+UCLASS(NotPlaceable, Transient)
+class SENTIENTFLIGHT_API AFpvWarAgent : public AActor
+{
+	GENERATED_BODY()
+
+public:
+	AFpvWarAgent();
+
+	void Build(EFpvWarKind InKind, const FFpvWarKit& Kit, int32 Seed);
+	EFpvWarKind GetKind() const { return Kind; }
+
+	/** Civilian palette or the high-value-target look (black tactical vest + helmet / matte black, armour, red trim). */
+	void SetTargetLook(bool bTarget, bool bAnime);
+	/** Knocked down / burnt out: people fall, vehicles go charcoal and stop. */
+	void SetWrecked(bool bBurnt);
+	void ResetPose();
+
+	/** Limbs, wheels, lights. Speed in cm/s. */
+	void Animate(float Dt, float SpeedCms);
+	/** Wreck fall animation (people tip over, vehicles settle). */
+	void AnimateWreck(float Dt);
+
+	/** Distance (cm) from P to the agent's body volume; <= 0 inside. */
+	float DistanceTo(const FVector& P) const;
+	/** Oriented body box (world): center, half extents, rotation. */
+	void GetBodyBox(FVector& OutCenter, FVector& OutExtent, FQuat& OutRot) const;
+	FVector GetBodyCenter() const;
+	/** Footprint radius (cm) for spawn clearance and spacing. */
+	float GetRadius() const;
+	float GetHeight() const;
+
+	// ---- movement state, driven by AFpvWarDirector ------------------------------------------------
+	bool bActive = false;
+	bool bTarget = false;
+	bool bWreck = false;
+	bool bFleeing = false;
+	float Heading = 0.0f;
+	float DesiredHeading = 0.0f;
+	float Speed = 0.0f;
+	float Cruise = 150.0f;
+	float ProbeTimer = 0.0f;
+	float WanderTimer = 0.0f;
+	float StuckTime = 0.0f;
+	float WreckAge = 0.0f;
+	float WeavePhase = 0.0f;
+	float LastGroundZ = 0.0f;
+	/** Far agents update at a lower rate; time banked since the last update. */
+	float LodAccum = 0.0f;
+	FVector GroundNormal = FVector::UpVector;
+
+private:
+	UStaticMeshComponent* AddPart(USceneComponent* Parent, UStaticMesh* Mesh, const FVector& Loc, const FVector& SizeCm,
+		const FRotator& Rot, UMaterialInstanceDynamic* Mid, bool bShadow);
+	USceneComponent* AddPivot(USceneComponent* Parent, const FVector& Loc);
+	UMaterialInstanceDynamic* MakeMid(UMaterialInterface* Base, const FLinearColor& Color, bool bGlow, float Intensity);
+	void SetMidColor(UMaterialInstanceDynamic* Mid, const FLinearColor& Color, bool bGlow, float Intensity);
+	void BuildPerson(const FFpvWarKit& Kit);
+	void BuildCar(const FFpvWarKit& Kit);
+	void BuildVan(const FFpvWarKit& Kit);
+
+	UPROPERTY()
+	TObjectPtr<USceneComponent> Root;
+
+	UPROPERTY()
+	TObjectPtr<USceneComponent> Body;
+
+	UPROPERTY()
+	TArray<TObjectPtr<UStaticMeshComponent>> Parts;
+
+	/** Only shown on the high-value target (vest, helmet, armour plates, red trim). */
+	UPROPERTY()
+	TArray<TObjectPtr<UStaticMeshComponent>> TargetParts;
+
+	/** Hidden on the target (civilian hair, which the helmet replaces). */
+	UPROPERTY()
+	TArray<TObjectPtr<UStaticMeshComponent>> CivilianParts;
+
+	UPROPERTY()
+	TArray<TObjectPtr<USceneComponent>> Limbs;
+
+	UPROPERTY()
+	TArray<TObjectPtr<USceneComponent>> Wheels;
+
+	UPROPERTY()
+	TObjectPtr<USceneComponent> Upper;
+
+	UPROPERTY()
+	TObjectPtr<UMaterialInstanceDynamic> MidMain;
+
+	UPROPERTY()
+	TObjectPtr<UMaterialInstanceDynamic> MidSecond;
+
+	UPROPERTY()
+	TObjectPtr<UMaterialInstanceDynamic> MidSkin;
+
+	UPROPERTY()
+	TObjectPtr<UMaterialInstanceDynamic> MidHair;
+
+	UPROPERTY()
+	TObjectPtr<UMaterialInstanceDynamic> MidDark;
+
+	UPROPERTY()
+	TObjectPtr<UMaterialInstanceDynamic> MidGlass;
+
+	UPROPERTY()
+	TObjectPtr<UMaterialInstanceDynamic> MidTrim;
+
+	UPROPERTY()
+	TObjectPtr<UMaterialInstanceDynamic> MidHead;
+
+	UPROPERTY()
+	TObjectPtr<UMaterialInstanceDynamic> MidTail;
+
+	UPROPERTY()
+	TObjectPtr<UMaterialInstanceDynamic> MidRed;
+
+	EFpvWarKind Kind = EFpvWarKind::Person;
+	bool bGlowMaterial = false;
+	FLinearColor CivMain = FLinearColor::White;
+	FLinearColor CivSecond = FLinearColor::Gray;
+	float BodyScale = 1.0f;
+	float StridePhase = 0.0f;
+	float WheelAngle = 0.0f;
+	float WreckFall = 0.0f;
+	bool bBurntLook = false;
+};
+
+/** Pulsing red-amber ground ring + sky beam + floating chevron that marks the high-value target. */
+UCLASS(NotPlaceable, Transient)
+class SENTIENTFLIGHT_API AFpvWarBeacon : public AActor
+{
+	GENERATED_BODY()
+
+public:
+	AFpvWarBeacon();
+
+	void Build(const FFpvWarKit& Kit);
+	/** Follow the target. DistanceM = drone distance (fades the beam / ring up close). */
+	void UpdateBeacon(const FVector& Ground, float Radius, float Height, float DistanceM, float Time, bool bAnime);
+	void SetShown(bool bShown);
+
+private:
+	UPROPERTY()
+	TObjectPtr<USceneComponent> Root;
+
+	UPROPERTY()
+	TArray<TObjectPtr<UStaticMeshComponent>> Ring;
+
+	UPROPERTY()
+	TObjectPtr<UStaticMeshComponent> Beam;
+
+	UPROPERTY()
+	TObjectPtr<USceneComponent> ChevronRoot;
+
+	UPROPERTY()
+	TArray<TObjectPtr<UStaticMeshComponent>> Chevron;
+
+	UPROPERTY()
+	TObjectPtr<UMaterialInstanceDynamic> RingMid;
+
+	UPROPERTY()
+	TObjectPtr<UMaterialInstanceDynamic> BeamMid;
+
+	bool bGlowMaterial = false;
+	bool bShownState = true;
+};
+
+/** Impact effect: flash, fireball, sparks, burning debris and smoke (kill), or red sparks (collateral) / dull grit (no blade). */
+UCLASS(NotPlaceable, Transient)
+class SENTIENTFLIGHT_API AFpvWarFx : public AActor
+{
+	GENERATED_BODY()
+
+public:
+	AFpvWarFx();
+
+	void Build(const FFpvWarKit& Kit);
+	void Fire(const FVector& Location, EFpvWarFxStyle InStyle, int32 Seed);
+	virtual void Tick(float DeltaSeconds) override;
+	bool IsBusy() const { return Age < Life; }
+
+private:
+	struct FBit
+	{
+		FVector Pos = FVector::ZeroVector;
+		FVector Vel = FVector::ZeroVector;
+		FVector Size = FVector(10.0f);
+		FRotator Rot = FRotator::ZeroRotator;
+		FRotator Spin = FRotator::ZeroRotator;
+		float Drag = 0.0f;
+		float Gravity = 980.0f;
+		float Life = 1.0f;
+		float Grow = 0.0f;
+	};
+
+	UPROPERTY()
+	TObjectPtr<USceneComponent> Root;
+
+	UPROPERTY()
+	TObjectPtr<UStaticMeshComponent> Flash;
+
+	UPROPERTY()
+	TArray<TObjectPtr<UStaticMeshComponent>> Debris;
+
+	UPROPERTY()
+	TArray<TObjectPtr<UStaticMeshComponent>> Sparks;
+
+	UPROPERTY()
+	TArray<TObjectPtr<UStaticMeshComponent>> Smoke;
+
+	UPROPERTY()
+	TObjectPtr<UMaterialInstanceDynamic> FlashMid;
+
+	UPROPERTY()
+	TObjectPtr<UMaterialInstanceDynamic> SparkMid;
+
+	UPROPERTY()
+	TObjectPtr<UMaterialInstanceDynamic> DebrisMid;
+
+	UPROPERTY()
+	TObjectPtr<UMaterialInstanceDynamic> SmokeMid;
+
+	TArray<FBit> DebrisBits;
+	TArray<FBit> SparkBits;
+	TArray<FBit> SmokeBits;
+	FVector Origin = FVector::ZeroVector;
+	EFpvWarFxStyle Style = EFpvWarFxStyle::Explosion;
+	bool bGlowMaterial = false;
+	float Age = 10.0f;
+	float Life = 2.8f;
+};
+
+/**
+ * War Mode: blade-strike FPV kamikaze contracts on whatever map is loaded.
+ *
+ * Each contract spawns one moving high-value target (person, car or van, rotating) somewhere 110-230 m away on real
+ * ground (traces against the map's collision; buildings, roofs and water are rejected), plus a living population of
+ * innocent pedestrians and civilian traffic around the target's area, recycled as the hunt moves. Everyone walks /
+ * drives along open ground and steers around walls with forward probes; the target speeds up and weaves when the
+ * drone closes in.
+ *
+ * Contact (the quad's body sphere, or the deployed blade) with the target while the Attack blade is out = kill: impact
+ * freeze, explosion, score (speed, hunt time, precision, chain multiplier), time bonus, then a re-launch from an
+ * elevated vantage point facing the next, harder target. Contact with the blade stowed = NO KILL (contract failed).
+ * Touching any civilian, even a graze, blade or not = COLLATERAL HIT (contract failed). A real crash or the timer
+ * running out also ends the contract. The pawn's Reset starts a new contract instantly (no level reload). Bests per map
+ * are kept in GameUserSettings.ini [SentientFPV.War].
+ */
+UCLASS(NotPlaceable, Transient)
+class SENTIENTFLIGHT_API AFpvWarDirector : public AActor
+{
+	GENERATED_BODY()
+
+public:
+	AFpvWarDirector();
+
+	virtual void Tick(float DeltaSeconds) override;
+	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
+
+	void Bind(AFpvDronePawn* InPawn);
+	void RequestNewContract() { bPendingBuild = true; }
+
+	struct FPopup
+	{
+		FString Text;
+		FLinearColor Color;
+		float Age = 0.0f;
+		float Life = 1.4f;
+		float Scale = 1.6f;
+		int32 Row = 0;
+	};
+
+	EFpvWarState GetState() const { return State; }
+	EFpvWarEnd GetEndCause() const { return EndCause; }
+	bool IsBuilding() const { return bPendingBuild; }
+	float GetTimeLeft() const { return TimeLeft; }
+	int32 GetScore() const { return Score; }
+	int32 GetKills() const { return Kills; }
+	int32 GetStreak() const { return Streak; }
+	int32 GetBestStreak() const { return BestStreak; }
+	float GetMultiplier() const;
+	float GetRunSeconds() const { return RunSeconds; }
+	int32 GetPersonalBest() const { return BestScore; }
+	int32 GetPersonalBestKills() const { return BestKillsSaved; }
+	int32 GetPersonalBestStreak() const { return BestStreakSaved; }
+	int32 GetPreviousBest() const { return PrevBestScore; }
+	bool IsNewBest() const { return bNewBest; }
+	const FString& GetMapName() const { return MapName; }
+	const TArray<FPopup>& GetPopups() const { return Popups; }
+	/** Red full-screen flash after a failure / white-orange after a kill, 1 -> 0. */
+	float GetFailFlash() const { return FailFlash; }
+	float GetKillFlash() const { return KillFlash; }
+	/** Distance (m) from the drone to the nearest civilian, or a large value when none is close. */
+	float GetNearestCivilianM() const { return NearestCivilianM; }
+	bool IsInvulnerable() const { return InvulnTimer > 0.0f; }
+
+	/** Current high-value target: body box and kind. False when there is none (building / over). */
+	bool GetTarget(FVector& OutCenter, FVector& OutExtent, FQuat& OutRot, EFpvWarKind& OutKind) const;
+	EFpvWarKind GetTargetKind() const { return TargetKind; }
+	/** Civilians closer than MaxDistCm to the drone (body centers), for the HUD's caution ticks. */
+	void GetNearbyCivilians(float MaxDistCm, TArray<FVector>& Out) const;
+
+	static const TCHAR* KindName(EFpvWarKind Kind);
+	static bool LoadBest(const FString& Map, int32& OutScore, int32& OutKills, int32& OutStreak);
+
+private:
+	void HandleDroneReset();
+	void BuildContract();
+	void ClearAgents();
+	AFpvWarAgent* TakeAgent(EFpvWarKind Kind);
+	void ReleaseAgent(AFpvWarAgent* Agent);
+
+	/** Population around ZoneCenter, recycled as the hunt moves. */
+	void SpawnPopulation(bool bInitial);
+	bool PlaceAgent(AFpvWarAgent* Agent, const FVector& Center, float MinR, float MaxR, float MinDroneDist);
+	bool SpawnTarget(const FVector& From, float MinR, float MaxR);
+	void UpdateAgents(float Dt, bool bLod);
+	void UpdateAgent(AFpvWarAgent* A, float Dt, const FVector& DroneLoc, bool bAnimate);
+	void SteerAgent(AFpvWarAgent* A, const FVector& DroneLoc);
+	void UpdateBeacon(float Time);
+
+	/** First agent the drone touched between PrevLocation and the current location (and with the blade). */
+	EFpvWarContact CheckContact(AFpvWarAgent*& OutAgent, FVector& OutPoint, bool& bOutBladeTip) const;
+	/** Pure classification of a probe point (self-test): what touching P would mean. */
+	EFpvWarContact ClassifyPoint(const FVector& P, bool bBlade, AFpvWarAgent** OutAgent = nullptr) const;
+	void OnKill(AFpvWarAgent* Agent, const FVector& Point, bool bBladeTip);
+	void EndContract(EFpvWarEnd Cause, AFpvWarAgent* Agent, const FVector& Point);
+	void Relaunch();
+	bool FindRelaunchPoint(const FVector& TargetLoc, const FVector& FromDir, FVector& OutLoc, float& OutYaw) const;
+	void AddPopup(const FString& Text, const FLinearColor& Color, float Scale = 1.6f, float Life = 1.4f);
+	void FireFx(const FVector& Location, EFpvWarFxStyle Style);
+	void SelfTest();
+
+	// Ground / clearance queries against the map's collision.
+	bool TopSurface(const FVector& P, FHitResult& OutHit) const;
+	bool GroundBelow(const FVector& P, float Up, float Down, FHitResult& OutHit) const;
+	bool IsGroundHit(const FHitResult& Hit, bool bStrict) const;
+	bool IsWaterHit(const FHitResult& Hit) const;
+	bool BodyClear(const FVector& Ground, float Yaw, EFpvWarKind Kind) const;
+	float OpenDistance(const FVector& Ground, float Yaw, float Height, float MaxDist) const;
+	bool ProbeClear(const AFpvWarAgent* A, float Yaw, float Dist) const;
+	float Difficulty() const;
+
+	void PlayKillCue();
+	void PlayFailCue(EFpvWarEnd Cause);
+	void PlayPing(bool bHigh);
+	void PlayBeep(bool bUrgent);
+
+	TWeakObjectPtr<AFpvDronePawn> Pawn;
+	FFpvWarKit Kit;
+
+	UPROPERTY()
+	TObjectPtr<UStaticMesh> CubeMesh;
+
+	UPROPERTY()
+	TObjectPtr<UStaticMesh> CylinderMesh;
+
+	UPROPERTY()
+	TObjectPtr<UStaticMesh> SphereMesh;
+
+	UPROPERTY()
+	TObjectPtr<UMaterialInterface> LitMaterial;
+
+	UPROPERTY()
+	TObjectPtr<UMaterialInterface> GlowMaterial;
+
+	UPROPERTY()
+	TArray<TObjectPtr<AFpvWarAgent>> Pool;
+
+	UPROPERTY()
+	TObjectPtr<AFpvWarBeacon> Beacon;
+
+	UPROPERTY()
+	TArray<TObjectPtr<AFpvWarFx>> FxPool;
+
+	UPROPERTY()
+	TArray<TObjectPtr<USoundBase>> RecentSounds;
+
+	TArray<TWeakObjectPtr<AFpvWarAgent>> Active;
+	TArray<TWeakObjectPtr<AActor>> IgnoredActors;
+	TWeakObjectPtr<AFpvWarAgent> Target;
+	TArray<FPopup> Popups;
+
+	FRandomStream Rng;
+	EFpvWarState State = EFpvWarState::Ready;
+	EFpvWarEnd EndCause = EFpvWarEnd::None;
+	EFpvWarKind TargetKind = EFpvWarKind::Car;
+	EFpvWarKind LastKind = EFpvWarKind::Car;
+	bool bPendingBuild = true;
+	bool bInternalReset = false;
+	bool bHavePrev = false;
+	bool bAnime = false;
+	FVector PrevLocation = FVector::ZeroVector;
+	FVector SpawnPoint = FVector::ZeroVector;
+	FVector ZoneCenter = FVector::ZeroVector;
+	FVector KillPoint = FVector::ZeroVector;
+	FVector RelaunchLoc = FVector::ZeroVector;
+	float RelaunchYaw = 0.0f;
+	float RefGroundZ = 0.0f;
+
+	FString MapName;
+	float TimeLeft = 75.0f;
+	float RunSeconds = 0.0f;
+	float HuntSeconds = 0.0f;
+	float StrikeTimer = 0.0f;
+	float InvulnTimer = 0.0f;
+	float FailFlash = 0.0f;
+	float KillFlash = 0.0f;
+	float NearestCivilianM = 1000.0f;
+	float LodTimer = 0.0f;
+	float RecycleTimer = 0.0f;
+	float CautionTimer = 0.0f;
+	int32 Score = 0;
+	int32 Kills = 0;
+	int32 Streak = 0;
+	int32 BestStreak = 0;
+	int32 BestScore = 0;
+	int32 BestKillsSaved = 0;
+	int32 BestStreakSaved = 0;
+	int32 PrevBestScore = 0;
+	bool bNewBest = false;
+	int32 LastBeepSecond = -1;
+	int32 SpawnFailures = 0;
+	int32 Recycled = 0;
+	/** Self-test diagnostics. */
+	int32 DbgReversals = 0;
+	int32 DbgGroundRejects = 0;
+	int32 DbgDetours = 0;
+	int32 DbgWhy[5] = { 0, 0, 0, 0, 0 };
+	FString DbgWhyName;
+	FString DbgWaterName;
+
+	static constexpr float StartTime = 75.0f;
+	static constexpr float MaxTime = 120.0f;
+	static constexpr float DroneRadius = 15.0f;
+};

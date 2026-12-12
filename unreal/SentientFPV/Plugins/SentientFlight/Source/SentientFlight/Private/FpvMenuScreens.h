@@ -49,7 +49,7 @@ public:
 private:
 	TSharedRef<SWidget> BuildScreen(EFpvMenuScreen Screen);
 	TSharedRef<SWidget> BuildMain();
-	TSharedRef<SWidget> BuildMapPicker(bool bRun = false);
+	TSharedRef<SWidget> BuildMapPicker(EFpvPlayMode Mode);
 	TSharedRef<SWidget> BuildPause();
 	TSharedRef<SWidget> BuildSettings();
 	TSharedRef<SWidget> BuildInputTest();

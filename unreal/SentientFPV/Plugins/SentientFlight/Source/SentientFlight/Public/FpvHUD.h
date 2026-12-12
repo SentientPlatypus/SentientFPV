@@ -31,6 +31,15 @@ protected:
 	void DrawRunText(const FString& Text, float X, float Y, float Scale, const FLinearColor& Color, bool bCenter = true);
 	void DrawRunLine(const FVector2D& A, const FVector2D& B, const FLinearColor& Color, float Thickness);
 
+	// War Mode
+	void DrawWar(const class AFpvWarDirector* War);
+	void DrawWarMarkers(const class AFpvWarDirector* War, float S);
+	void DrawWarCrosshair(const class AFpvWarDirector* War, float S);
+	void DrawWarPip(float S);
+	void DrawWarOver(const class AFpvWarDirector* War, float S);
+	/** Screen-edge double chevron toward a world point that is off screen / behind. */
+	void DrawEdgeArrow(const FVector& Local, const FLinearColor& Color, float S, const FString& Label);
+
 private:
 	UPROPERTY()
 	AFpvDronePawn* CachedDrone = nullptr;

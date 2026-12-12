@@ -19,6 +19,31 @@
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
 #include "FpvRunDirector.h"
+#include "FpvWarDirector.h"
+#include "FpvSynth.h"
+#include "Engine/StaticMesh.h"
+#include "Engine/TextureRenderTarget2D.h"
+#include "Components/SceneCaptureComponent2D.h"
+#include "Materials/MaterialInstanceDynamic.h"
+#include "Materials/MaterialInterface.h"
+#include "UObject/ConstructorHelpers.h"
+
+namespace
+{
+	// War quad model: X-frame 5" (motor-to-motor ~250 mm), all matte black carbon.
+	const FLinearColor QuadCarbon(0.010f, 0.010f, 0.011f);
+	const FLinearColor QuadMatte(0.018f, 0.018f, 0.020f);
+	const FLinearColor QuadBell(0.032f, 0.032f, 0.036f);
+	const FLinearColor QuadProp(0.007f, 0.007f, 0.008f);
+	const FLinearColor QuadGlass(0.004f, 0.005f, 0.008f);
+	const FLinearColor QuadStrap(0.10f, 0.008f, 0.008f);
+	const FLinearColor QuadXt60(0.55f, 0.40f, 0.02f);
+	const FLinearColor BladeSteel(0.52f, 0.54f, 0.57f);
+	const FLinearColor BladeEdge(1.0f, 0.04f, 0.015f);
+	const FVector BladeMount(7.5f, 0.0f, -2.2f);
+	constexpr float BladeLength = 34.0f;
+	constexpr float ViewBladeModel = 42.0f;
+}
 
 AFpvDronePawn::AFpvDronePawn()
 {
@@ -36,6 +61,147 @@ AFpvDronePawn::AFpvDronePawn()
 	FpvCamera->bUsePawnControlRotation = false;
 
 	InputManager = CreateDefaultSubobject<UFpvInputManager>(TEXT("InputManager"));
+
+	// ---- War Mode visuals: black quad model + attack blade (PiP only), FPV view-model blade, PiP capture ----
+	static ConstructorHelpers::FObjectFinder<UStaticMesh> CubeFinder(TEXT("/Engine/BasicShapes/Cube.Cube"));
+	static ConstructorHelpers::FObjectFinder<UStaticMesh> CylinderFinder(TEXT("/Engine/BasicShapes/Cylinder.Cylinder"));
+	static ConstructorHelpers::FObjectFinder<UStaticMesh> SphereFinder(TEXT("/Engine/BasicShapes/Sphere.Sphere"));
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> BasicFinder(TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial"));
+	CubeMesh = CubeFinder.Succeeded() ? CubeFinder.Object : nullptr;
+	CylinderMesh = CylinderFinder.Succeeded() ? CylinderFinder.Object : nullptr;
+	SphereMesh = SphereFinder.Succeeded() ? SphereFinder.Object : nullptr;
+	BasicMaterial = BasicFinder.Succeeded() ? BasicFinder.Object : nullptr;
+
+	ModelRoot = CreateDefaultSubobject<USceneComponent>(TEXT("WarModelRoot"));
+	ModelRoot->SetupAttachment(DroneMesh);
+	int32 PartIndex = 0;
+	auto MakePart = [this, &PartIndex](UStaticMesh* Mesh, USceneComponent* Parent, const FVector& Loc, const FRotator& Rot,
+		const FVector& SizeCm, const FLinearColor& Color, float Glow, int32 Group) -> UStaticMeshComponent*
+	{
+		UStaticMeshComponent* P = CreateDefaultSubobject<UStaticMeshComponent>(FName(*FString::Printf(TEXT("WarPart%d"), PartIndex++)));
+		P->SetupAttachment(Parent);
+		P->SetStaticMesh(Mesh);
+		P->SetRelativeLocation(Loc);
+		P->SetRelativeRotation(Rot);
+		P->SetRelativeScale3D(SizeCm / 100.0f);
+		P->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		P->SetGenerateOverlapEvents(false);
+		P->SetCastShadow(false);
+		P->CanCharacterStepUpOn = ECB_No;
+		P->PrimaryComponentTick.bCanEverTick = false;
+		if (Group == 2)
+		{
+			// FPV view model: goggles only.
+			P->SetHiddenInSceneCapture(true);
+			ViewBladeParts.Add(P);
+			ViewBladeColors.Add(TPair<FLinearColor, float>(Color, Glow));
+		}
+		else
+		{
+			// Third-person model: never drawn in the FPV view.
+			P->SetVisibleInSceneCaptureOnly(true);
+			(Group == 1 ? BladeParts : ModelParts).Add(P);
+			(Group == 1 ? BladeColors : ModelColors).Add(TPair<FLinearColor, float>(Color, Glow));
+		}
+		return P;
+	};
+	UStaticMesh* Cube = CubeMesh;
+	UStaticMesh* Cyl = CylinderMesh;
+	USceneComponent* M = ModelRoot;
+	const FRotator R0 = FRotator::ZeroRotator;
+	// Frame
+	MakePart(Cube, M, FVector(0, 0, -1.0f), R0, FVector(15.0f, 4.6f, 0.4f), QuadCarbon, 0, 0);
+	MakePart(Cube, M, FVector(0, 0, -0.95f), FRotator(0, 45, 0), FVector(25.0f, 1.6f, 0.5f), QuadCarbon, 0, 0);
+	MakePart(Cube, M, FVector(0, 0, -0.95f), FRotator(0, -45, 0), FVector(25.0f, 1.6f, 0.5f), QuadCarbon, 0, 0);
+	MakePart(Cube, M, FVector(-0.4f, 0, 2.6f), R0, FVector(9.0f, 4.0f, 0.3f), QuadCarbon, 0, 0);
+	for (int32 k = 0; k < 4; ++k)
+	{
+		MakePart(Cyl, M, FVector(k < 2 ? 3.6f : -4.2f, (k % 2) ? 1.6f : -1.6f, 0.8f), R0, FVector(0.5f, 0.5f, 3.2f), QuadBell, 0, 0);
+	}
+	MakePart(Cube, M, FVector(-0.6f, 0, 0.5f), R0, FVector(3.6f, 3.6f, 1.8f), QuadMatte, 0, 0);
+	// Camera cage + camera (30 deg uptilt) + lens
+	MakePart(Cube, M, FVector(5.6f, 1.9f, 1.0f), R0, FVector(2.8f, 0.25f, 3.2f), QuadCarbon, 0, 0);
+	MakePart(Cube, M, FVector(5.6f, -1.9f, 1.0f), R0, FVector(2.8f, 0.25f, 3.2f), QuadCarbon, 0, 0);
+	MakePart(Cube, M, FVector(5.7f, 0, 1.0f), FRotator(30, 0, 0), FVector(2.0f, 1.9f, 1.9f), QuadMatte, 0, 0);
+	MakePart(Cyl, M, FVector(6.9f, 0, 1.65f), FRotator(-60, 0, 0), FVector(1.4f, 1.4f, 0.9f), QuadGlass, 0, 0);
+	// LiPo + strap + XT60 lead
+	MakePart(Cube, M, FVector(-0.4f, 0, 4.4f), R0, FVector(7.5f, 3.6f, 3.2f), QuadMatte, 0, 0);
+	MakePart(Cube, M, FVector(-0.4f, 0, 4.4f), R0, FVector(1.4f, 3.8f, 3.45f), QuadStrap, 0, 0);
+	MakePart(Cube, M, FVector(-4.8f, 0, 3.6f), R0, FVector(1.1f, 1.4f, 0.9f), QuadXt60, 0, 0);
+	// VTX antenna, rear LED, blade housing under the nose
+	MakePart(Cyl, M, FVector(-6.6f, 0, 4.0f), FRotator(-35, 0, 0), FVector(0.35f, 0.35f, 6.5f), QuadMatte, 0, 0);
+	LedPart = MakePart(Cube, M, FVector(-7.7f, 0, -0.4f), R0, FVector(0.6f, 2.6f, 0.6f), FLinearColor(0.1f, 1.0f, 0.3f), 4.0f, 0);
+	MakePart(Cube, M, FVector(6.2f, 0, -2.2f), R0, FVector(3.2f, 2.4f, 1.1f), QuadCarbon, 0, 0);
+	// Motors + 3-blade props on spinning pivots
+	for (int32 k = 0; k < 4; ++k)
+	{
+		const float X = (k == 0 || k == 3) ? 8.84f : -8.84f;
+		const float Y = (k == 0 || k == 1) ? 8.84f : -8.84f;
+		MakePart(Cyl, M, FVector(X, Y, -0.6f), R0, FVector(3.0f, 3.0f, 0.5f), QuadMatte, 0, 0);
+		MakePart(Cyl, M, FVector(X, Y, 0.4f), R0, FVector(2.8f, 2.8f, 1.6f), QuadBell, 0, 0);
+		USceneComponent* Pivot = CreateDefaultSubobject<USceneComponent>(FName(*FString::Printf(TEXT("WarProp%d"), k)));
+		Pivot->SetupAttachment(M);
+		Pivot->SetRelativeLocation(FVector(X, Y, 1.55f));
+		PropPivots.Add(Pivot);
+		MakePart(Cyl, Pivot, FVector::ZeroVector, R0, FVector(1.1f, 1.1f, 0.7f), QuadProp, 0, 0);
+		for (int32 b = 0; b < 3; ++b)
+		{
+			const float Yaw = 120.0f * b;
+			MakePart(Cube, Pivot, FRotator(0, Yaw, 0).RotateVector(FVector(3.3f, 0, 0)), FRotator(0, Yaw, (k % 2) ? 14.0f : -14.0f),
+				FVector(6.0f, 1.3f, 0.14f), QuadProp, 0, 0);
+		}
+	}
+	// Attack blade (third-person): twin-edge steel, carbon spine, red edges, diamond tip. Scaled along X to extend.
+	BladeRoot = CreateDefaultSubobject<USceneComponent>(TEXT("WarBladeRoot"));
+	BladeRoot->SetupAttachment(M);
+	BladeRoot->SetRelativeLocation(BladeMount);
+	BladeRoot->SetRelativeScale3D(FVector(0.02f, 1.0f, 1.0f));
+	auto MakeBlade = [&](USceneComponent* Root, float Len, int32 Group)
+	{
+		MakePart(Cube, Root, FVector(Len * 0.5f, 0, 0), R0, FVector(Len, 3.0f, 0.28f), BladeSteel, 0, Group);
+		MakePart(Cube, Root, FVector(Len * 0.5f, 0, 0.2f), R0, FVector(Len, 0.9f, 0.4f), QuadCarbon, 0, Group);
+		MakePart(Cube, Root, FVector(Len * 0.5f, 1.6f, 0), R0, FVector(Len, 0.35f, 0.3f), BladeEdge, 6.0f, Group);
+		MakePart(Cube, Root, FVector(Len * 0.5f, -1.6f, 0), R0, FVector(Len, 0.35f, 0.3f), BladeEdge, 6.0f, Group);
+		MakePart(Cube, Root, FVector(Len, 0, 0), FRotator(0, 45, 0), FVector(2.2f, 2.2f, 0.28f), BladeSteel, 0, Group);
+		MakePart(Cube, Root, FVector(Len + 0.6f, 0, 0), FRotator(0, 45, 0), FVector(0.9f, 0.9f, 0.32f), BladeEdge, 8.0f, Group);
+	};
+	MakeBlade(BladeRoot, BladeLength, 1);
+	ViewBladeRoot = CreateDefaultSubobject<USceneComponent>(TEXT("WarViewBladeRoot"));
+	ViewBladeRoot->SetupAttachment(FpvCamera);
+	MakeBlade(ViewBladeRoot, ViewBladeModel, 2);
+	for (UStaticMeshComponent* P : BladeParts)
+	{
+		P->SetVisibility(false);
+	}
+	for (UStaticMeshComponent* P : ViewBladeParts)
+	{
+		P->SetVisibility(false);
+	}
+
+	PipCapture = CreateDefaultSubobject<USceneCaptureComponent2D>(TEXT("WarPipCapture"));
+	PipCapture->SetupAttachment(DroneMesh);
+	PipCapture->SetUsingAbsoluteLocation(true);
+	PipCapture->SetUsingAbsoluteRotation(true);
+	PipCapture->SetUsingAbsoluteScale(true);
+	PipCapture->bCaptureEveryFrame = false;
+	PipCapture->bCaptureOnMovement = false;
+	PipCapture->bAlwaysPersistRenderingState = true;
+	PipCapture->CaptureSource = ESceneCaptureSource::SCS_FinalColorLDR;
+	PipCapture->FOVAngle = 78.0f;
+	PipCapture->MaxViewDistanceOverride = 80000.0f;
+	PipCapture->LODDistanceFactor = 1.5f;
+	{
+		TArray<FEngineShowFlagsSetting> Flags;
+		for (const TCHAR* Name : { TEXT("MotionBlur"), TEXT("DepthOfField"), TEXT("VolumetricFog"), TEXT("ScreenSpaceReflections"),
+			TEXT("LumenReflections"), TEXT("ContactShadows"), TEXT("DistanceFieldAO") })
+		{
+			FEngineShowFlagsSetting S;
+			S.ShowFlagName = Name;
+			S.Enabled = false;
+			Flags.Add(S);
+		}
+		PipCapture->SetShowFlagSettings(Flags);
+	}
 	MapCycle = {
 		TEXT("/Game/Maps/Alpine"),
 		TEXT("/Game/Maps/Canyon"),
@@ -134,13 +300,29 @@ void AFpvDronePawn::BeginPlay()
 	{
 		Session->bRunMode = true;
 	}
-	SyncRunDirector();
+	if (FParse::Param(FCommandLine::Get(), TEXT("FpvWar")) && Session)
+	{
+		Session->bWarMode = true;
+	}
+	InitWarVisuals();
+	SyncModeDirectors();
 }
 
 bool AFpvDronePawn::IsRunMode() const
 {
 	const UFpvSessionSubsystem* Session = GetGameInstance() ? GetGameInstance()->GetSubsystem<UFpvSessionSubsystem>() : nullptr;
-	return Session && Session->bRunMode;
+	return Session && Session->bRunMode && !Session->bWarMode;
+}
+
+bool AFpvDronePawn::IsWarMode() const
+{
+	const UFpvSessionSubsystem* Session = GetGameInstance() ? GetGameInstance()->GetSubsystem<UFpvSessionSubsystem>() : nullptr;
+	return Session && Session->bWarMode;
+}
+
+EFpvPlayMode AFpvDronePawn::GetPlayMode() const
+{
+	return IsWarMode() ? EFpvPlayMode::War : (IsRunMode() ? EFpvPlayMode::Run : EFpvPlayMode::FreeFly);
 }
 
 void AFpvDronePawn::SyncRunDirector()
@@ -171,16 +353,318 @@ void AFpvDronePawn::SyncRunDirector()
 	}
 }
 
+void AFpvDronePawn::SyncWarDirector()
+{
+	const bool bWant = IsWarMode() && IsFlightSessionStarted();
+	AFpvWarDirector* Director = WarDirector.Get();
+	if (bWant && !Director)
+	{
+		if (UWorld* World = GetWorld())
+		{
+			FActorSpawnParameters Params;
+			Params.Owner = this;
+			Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+			Director = World->SpawnActor<AFpvWarDirector>(AFpvWarDirector::StaticClass(), FTransform::Identity, Params);
+			if (Director)
+			{
+				Director->Bind(this);
+				WarDirector = Director;
+				UE_LOG(LogTemp, Log, TEXT("FPV: War Mode on"));
+			}
+		}
+	}
+	else if (!bWant && Director)
+	{
+		Director->Destroy();
+		WarDirector.Reset();
+		SetSimFrozen(false);
+		UE_LOG(LogTemp, Log, TEXT("FPV: War Mode off"));
+	}
+}
+
 void AFpvDronePawn::SetRunMode(bool bRun)
+{
+	SetPlayMode(bRun ? EFpvPlayMode::Run : EFpvPlayMode::FreeFly);
+}
+
+void AFpvDronePawn::SetPlayMode(EFpvPlayMode Mode)
 {
 	if (UFpvSessionSubsystem* Session = GetGameInstance() ? GetGameInstance()->GetSubsystem<UFpvSessionSubsystem>() : nullptr)
 	{
-		Session->bRunMode = bRun;
+		Session->bRunMode = Mode == EFpvPlayMode::Run;
+		Session->bWarMode = Mode == EFpvPlayMode::War;
 		Session->bFlightStarted = true;
 	}
-	SyncRunDirector();
+	SyncModeDirectors();
+	SetSimFrozen(false);
 	ResetDrone();
 	CloseConfigMenu();
+}
+
+void AFpvDronePawn::SetSimFrozen(bool bFrozen)
+{
+	if (bSimFrozen == bFrozen)
+	{
+		return;
+	}
+	bSimFrozen = bFrozen;
+	if (bFrozen)
+	{
+		ThrottleInput = RollInput = PitchInput = YawInput = 0.0f;
+		for (float& Out : MotorOutputs)
+		{
+			Out = 0.0f;
+		}
+	}
+	else
+	{
+		// Don't feed the frozen time into the physics accumulator.
+		PhysicsAccumulator = 0.0f;
+		SimPrevLocation = SimLocation;
+		SimPrevRotation = SimRotation;
+	}
+}
+
+void AFpvDronePawn::Relaunch(const FVector& Location, float Yaw, const FVector& Velocity)
+{
+	if (!QuadHandle)
+	{
+		return;
+	}
+	const FQuat Rot = FRotator(0.0f, Yaw, 0.0f).Quaternion();
+	SetActorLocationAndRotation(Location, Rot, false, nullptr, ETeleportType::TeleportPhysics);
+	SnapSimPose(Location, Rot);
+	fpv_quad_teleport(QuadHandle, UnrealToRustVector(Location), UnrealToRustQuaternion(Rot));
+	FpvVector3 NoSpin;
+	NoSpin.x = 0.0f;
+	NoSpin.y = 0.0f;
+	NoSpin.z = 0.0f;
+	fpv_quad_set_kinematics(QuadHandle, UnrealToRustVector(Location), UnrealToRustVector(Velocity), NoSpin);
+	CurrentVelocity = Velocity;
+	bInContact = false;
+	CrashTimer = 0.0f;
+	bPipSnap = true;
+}
+
+void AFpvDronePawn::GetBladeSegment(FVector& OutBase, FVector& OutTip) const
+{
+	const FTransform& T = GetActorTransform();
+	OutBase = T.TransformPosition(BladeMount);
+	OutTip = T.TransformPosition(BladeMount + FVector(BladeLength * BladeExtension + 1.2f, 0.0f, 0.0f));
+}
+
+UMaterialInstanceDynamic* AFpvDronePawn::MakeModelMid(UStaticMeshComponent* Part, const FLinearColor& Color, bool bGlow, float Intensity)
+{
+	static UMaterialInterface* Glow = nullptr;
+	static bool bGlowTried = false;
+	if (!bGlowTried)
+	{
+		bGlowTried = true;
+		Glow = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Environment/Materials/M_FpvGate.M_FpvGate"));
+		if (Glow)
+		{
+			Glow->AddToRoot();
+		}
+	}
+	UMaterialInterface* Base = (bGlow && Glow) ? Glow : BasicMaterial.Get();
+	if (!Part || !Base)
+	{
+		return nullptr;
+	}
+	UMaterialInstanceDynamic* Mid = UMaterialInstanceDynamic::Create(Base, this);
+	Mid->SetVectorParameterValue(TEXT("Color"), Color);
+	if (bGlow && Glow)
+	{
+		Mid->SetScalarParameterValue(TEXT("Intensity"), Intensity);
+		Mid->SetScalarParameterValue(TEXT("PulseSpeed"), 0.0f);
+	}
+	Part->SetMaterial(0, Mid);
+	return Mid;
+}
+
+void AFpvDronePawn::InitWarVisuals()
+{
+	auto Paint = [this](const TArray<TObjectPtr<UStaticMeshComponent>>& Parts, const TArray<TPair<FLinearColor, float>>& Colors)
+	{
+		for (int32 i = 0; i < Parts.Num() && i < Colors.Num(); ++i)
+		{
+			UMaterialInstanceDynamic* Mid = MakeModelMid(Parts[i], Colors[i].Key, Colors[i].Value > 0.0f, Colors[i].Value);
+			if (Parts[i] == LedPart)
+			{
+				LedMid = Mid;
+			}
+		}
+	};
+	Paint(ModelParts, ModelColors);
+	Paint(BladeParts, BladeColors);
+	Paint(ViewBladeParts, ViewBladeColors);
+
+	if (!PipTarget)
+	{
+		PipTarget = NewObject<UTextureRenderTarget2D>(this, TEXT("WarPipTarget"));
+		PipTarget->RenderTargetFormat = ETextureRenderTargetFormat::RTF_RGBA8_SRGB;
+		PipTarget->ClearColor = FLinearColor::Black;
+		PipTarget->InitAutoFormat(320, 320);
+		PipTarget->UpdateResourceImmediate(true);
+	}
+	if (PipCapture)
+	{
+		PipCapture->TextureTarget = PipTarget;
+		PipCapture->SetVisibility(false);
+	}
+	UpdateViewBlade();
+}
+
+void AFpvDronePawn::UpdateViewBlade()
+{
+	if (!ViewBladeRoot)
+	{
+		return;
+	}
+	// Bottom-center of the goggles view: from just below the frame edge up to ~half way to the crosshair.
+	const float HalfH = FMath::RadiansToDegrees(FMath::Atan(FMath::Tan(FMath::DegreesToRadians(CameraFOV * 0.5f)) / (16.0f / 9.0f)));
+	const float BaseDeg = FMath::Min(HalfH * 1.15f, 75.0f);
+	const float TipDeg = HalfH * 0.52f;
+	const FVector Base(20.0f, 0.0f, -20.0f * FMath::Tan(FMath::DegreesToRadians(BaseDeg)));
+	const FVector Tip(62.0f, 0.0f, -62.0f * FMath::Tan(FMath::DegreesToRadians(TipDeg)));
+	ViewBladeLength = static_cast<float>(FVector::Dist(Base, Tip));
+	ViewBladeRoot->SetRelativeLocationAndRotation(Base, (Tip - Base).Rotation());
+	ViewBladeRoot->SetRelativeScale3D(FVector(FMath::Max(BladeExtension, 0.02f) * ViewBladeLength / ViewBladeModel, 1.0f, 1.0f));
+}
+
+void AFpvDronePawn::TickWarVisuals(float DeltaTime)
+{
+	const float Dt = FMath::Min(DeltaTime, 0.1f);
+	AFpvWarDirector* War = WarDirector.Get();
+	const bool bWar = War != nullptr && IsWarMode() && IsFlightSessionStarted();
+
+	// Camera shake (kills / impacts).
+	ShakeTime += Dt;
+	if (CameraTrauma > 0.0f && FpvCamera)
+	{
+		CameraTrauma = FMath::Max(0.0f, CameraTrauma - 1.4f * Dt);
+		const float S = CameraTrauma * CameraTrauma;
+		const float F = ShakeTime * 23.0f;
+		FpvCamera->SetRelativeRotation(FRotator(CameraUptiltDegrees + S * 7.0f * FMath::PerlinNoise1D(F + 1.7f),
+			S * 5.0f * FMath::PerlinNoise1D(F + 31.3f), S * 10.0f * FMath::PerlinNoise1D(F + 77.1f)));
+		if (CameraTrauma <= 0.0f)
+		{
+			UpdateCameraOrientation();
+		}
+	}
+
+	// Attack blade.
+	const bool bWant = bWar && DroneState != EFpvDroneState::Crashed && InputManager && InputManager->IsAttackHeld();
+	if (bWant != bBladeWanted)
+	{
+		using namespace FpvSynth;
+		if (bWant)
+		{
+			RecentSounds.Add(Play(this, { Noise(0.0f, 0.22f, 0.45f, 12.0f, 0.85f), Sweep(2400.0f, 6800.0f, 0.0f, 0.16f, 0.22f, 9.0f),
+				Tone(3150.0f, 0.05f, 0.45f, 0.12f, 6.0f), Tone(4730.0f, 0.05f, 0.40f, 0.08f, 7.0f), Tone(180.0f, 0.0f, 0.03f, 0.35f, 40.0f, EWave::Square) }, 0.6f));
+		}
+		else if (BladeExtension > 0.2f)
+		{
+			RecentSounds.Add(Play(this, { Tone(900.0f, 0.0f, 0.025f, 0.25f, 40.0f, EWave::Square), Tone(600.0f, 0.06f, 0.03f, 0.22f, 40.0f, EWave::Square),
+				Noise(0.0f, 0.08f, 0.15f, 30.0f, 0.6f) }, 0.5f));
+		}
+		bBladeWanted = bWant;
+		while (RecentSounds.Num() > 6)
+		{
+			RecentSounds.RemoveAt(0);
+		}
+	}
+	const float PrevExt = BladeExtension;
+	BladeExtension = FMath::FInterpConstantTo(BladeExtension, bWant ? 1.0f : 0.0f, Dt, bWant ? 9.0f : 6.0f);
+	if (BladeExtension != PrevExt || (BladeExtension > 0.0f && !bWar))
+	{
+		const bool bShow = BladeExtension > 0.03f;
+		if (BladeRoot)
+		{
+			BladeRoot->SetRelativeScale3D(FVector(FMath::Max(BladeExtension, 0.02f), 1.0f, 1.0f));
+		}
+		for (UStaticMeshComponent* P : BladeParts)
+		{
+			P->SetVisibility(bShow);
+		}
+		for (UStaticMeshComponent* P : ViewBladeParts)
+		{
+			P->SetVisibility(bShow && bWar);
+		}
+		UpdateViewBlade();
+	}
+
+	// PiP on / off.
+	if (bWar != bPipActive)
+	{
+		bPipActive = bWar;
+		bPipSnap = true;
+		if (PipCapture)
+		{
+			PipCapture->SetVisibility(bWar);
+		}
+	}
+	if (!bWar || !PipCapture || !PipTarget)
+	{
+		return;
+	}
+
+	// Props + LED (only the PiP sees them).
+	const bool bArmed = DroneState == EFpvDroneState::Armed && !bSimFrozen;
+	const float RevPerSec = bArmed ? 7.0f + 15.0f * FMath::Clamp(ThrottleInput, 0.0f, 1.0f) : 0.0f;
+	for (int32 k = 0; k < PropPivots.Num() && k < 4; ++k)
+	{
+		PropAngle[k] = FMath::Fmod(PropAngle[k] + ((k % 2) ? -1.0f : 1.0f) * RevPerSec * 360.0f * Dt * (1.0f + 0.07f * k), 360.0f);
+		PropPivots[k]->SetRelativeRotation(FRotator(0.0f, PropAngle[k], 0.0f));
+	}
+	if (LedMid)
+	{
+		const float State = BladeExtension > 0.5f ? 2.0f : (bArmed ? 1.0f : 0.0f);
+		const float Pulse = State == 2.0f ? 0.55f + 0.45f * FMath::Sin(ShakeTime * 14.0f) : 1.0f;
+		if (State != LedState || State == 2.0f)
+		{
+			LedState = State;
+			const FLinearColor Color = State == 2.0f ? FLinearColor(1.0f, 0.03f, 0.02f) : (State == 1.0f ? FLinearColor(0.3f, 0.8f, 1.0f) : FLinearColor(0.1f, 1.0f, 0.3f));
+			LedMid->SetVectorParameterValue(TEXT("Color"), Color);
+			LedMid->SetScalarParameterValue(TEXT("Intensity"), (State == 2.0f ? 10.0f : 4.0f) * Pulse);
+		}
+	}
+
+	// Chase boom: behind the direction of travel (or the nose when slow), damped, pulled in by walls.
+	const FVector Loc = GetActorLocation();
+	const float Speed = static_cast<float>(CurrentVelocity.Size2D());
+	const float BodyYaw = static_cast<float>(GetActorRotation().Yaw);
+	const float TravelYaw = Speed > 600.0f ? static_cast<float>(CurrentVelocity.Rotation().Yaw) : BodyYaw;
+	if (bPipSnap)
+	{
+		PipYaw = TravelYaw;
+	}
+	else
+	{
+		PipYaw = FRotator::NormalizeAxis(PipYaw + FMath::FindDeltaAngleDegrees(PipYaw, TravelYaw) * (1.0f - FMath::Exp(-3.5f * Dt)));
+	}
+	FVector Desired = Loc - FRotator(0.0f, PipYaw, 0.0f).Vector() * 150.0f + FVector(0.0f, 0.0f, 48.0f);
+	bool bBlocked = false;
+	if (UWorld* World = GetWorld())
+	{
+		FCollisionQueryParams Q(SCENE_QUERY_STAT(FpvPipBoom), false, this);
+		FHitResult Hit;
+		if (World->SweepSingleByChannel(Hit, Loc, Desired, FQuat::Identity, ECC_WorldStatic, FCollisionShape::MakeSphere(10.0f), Q))
+		{
+			Desired = Hit.Location;
+			bBlocked = true;
+		}
+	}
+	PipLocation = (bPipSnap || bBlocked) ? Desired : FMath::Lerp(PipLocation, Desired, 1.0f - FMath::Exp(-12.0f * Dt));
+	bPipSnap = false;
+	PipCapture->SetWorldLocationAndRotation(PipLocation, (Loc + FVector(0.0f, 0.0f, 8.0f) - PipLocation).Rotation());
+
+	PipTimer -= Dt;
+	if (PipTimer <= 0.0f)
+	{
+		PipTimer = 1.0f / 30.0f;
+		PipCapture->CaptureSceneDeferred();
+	}
 }
 
 void AFpvDronePawn::EndPlay(const EEndPlayReason::Type EndPlayReason)
@@ -232,6 +716,30 @@ void AFpvDronePawn::Tick(float DeltaTime)
 	PollMapInput();
 	if (bMapTravelPending)
 	{
+		return;
+	}
+
+	TickWarVisuals(DeltaTime);
+
+	if (bSimFrozen)
+	{
+		// War hitstop / contract over: hold the pose; only reset is live.
+		bool bReset = false;
+		if (InputManager)
+		{
+			InputManager->ConsumeArmRequest();
+			InputManager->ConsumeRadioArmCommand();
+			bReset = InputManager->ConsumeResetRequest();
+			InputManager->NotifyArmed(IsArmed());
+		}
+		if (APlayerController* PC = Cast<APlayerController>(GetController()))
+		{
+			bReset |= PC->WasInputKeyJustPressed(EKeys::R);
+		}
+		if (bReset)
+		{
+			ResetDrone();
+		}
 		return;
 	}
 
@@ -571,6 +1079,7 @@ void AFpvDronePawn::UpdateCameraOrientation()
 
 	FRotator CameraRotation(CameraUptiltDegrees, 0.0f, 0.0f);
 	FpvCamera->SetRelativeRotation(CameraRotation);
+	UpdateViewBlade();
 }
 
 FVector AFpvDronePawn::RustToUnrealPosition(const FpvVector3& RustPos) const
@@ -621,6 +1130,8 @@ void AFpvDronePawn::ResetDrone()
 
 	DroneState = EFpvDroneState::Disarmed;
 	CrashTimer = 0.0f;
+	SetSimFrozen(false);
+	bPipSnap = true;
 
 	SetActorLocationAndRotation(SpawnLocation, SpawnRotation);
 	SnapSimPose(SpawnLocation, SpawnRotation.Quaternion());
@@ -861,11 +1372,16 @@ void AFpvDronePawn::ReturnToMainMenu()
 	{
 		Session->bFlightStarted = false;
 	}
-	SyncRunDirector();
+	SyncModeDirectors();
 	OpenMenu(EFpvMenuScreen::Main);
 }
 
 void AFpvDronePawn::StartFlightOnMap(int32 Index, bool bRun)
+{
+	StartFlightOnMap(Index, bRun ? EFpvPlayMode::Run : EFpvPlayMode::FreeFly);
+}
+
+void AFpvDronePawn::StartFlightOnMap(int32 Index, EFpvPlayMode Mode)
 {
 	if (bMapTravelPending)
 	{
@@ -874,11 +1390,13 @@ void AFpvDronePawn::StartFlightOnMap(int32 Index, bool bRun)
 	if (UFpvSessionSubsystem* Session = GetGameInstance() ? GetGameInstance()->GetSubsystem<UFpvSessionSubsystem>() : nullptr)
 	{
 		Session->bFlightStarted = true;
-		Session->bRunMode = bRun;
+		Session->bRunMode = Mode == EFpvPlayMode::Run;
+		Session->bWarMode = Mode == EFpvPlayMode::War;
 	}
 	if (Index == GetCurrentMapIndex() || !MapCycle.IsValidIndex(Index))
 	{
-		SyncRunDirector();
+		SyncModeDirectors();
+		SetSimFrozen(false);
 		ResetDrone();
 		CloseConfigMenu();
 		return;

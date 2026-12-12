@@ -115,6 +115,7 @@ void SFpvConfigMenu::Construct(const FArguments& InArgs)
 	if (UFpvInputManager* In = GetInput())
 	{
 		In->GetRadioConfig(RadioCfg);
+		AttackCfg = In->GetAttackSwitch();
 		In->GetGamepadConfig(PadCfg);
 		bHaveStickMap = In->GetStickMap(StickMap);
 	}
@@ -224,7 +225,10 @@ void SFpvConfigMenu::Construct(const FArguments& InArgs)
 										{
 											In->ResetRadioConfig();
 											In->GetRadioConfig(RadioCfg);
-											SetStatus(TEXT("RADIO reset to defaults: ARM = CH5 1700-2100 us, RESET = CH6 1700-2100 us, arm throttle limit 1050 us."));
+											In->ResetAttackSwitch();
+											In->SaveAttackSwitch();
+											AttackCfg = In->GetAttackSwitch();
+											SetStatus(TEXT("RADIO reset to defaults: ARM = CH5 1700-2100 us, RESET = CH6 1700-2100 us, ATTACK = CH7 1700-2100 us, arm throttle limit 1050 us."));
 										}
 										else
 										{
@@ -911,7 +915,7 @@ namespace
 		const TCHAR* Action;
 	};
 
-	const TCHAR* FpvAuxNames[4] = { TEXT("ARM"), TEXT("RESET"), TEXT("MAP NEXT"), TEXT("MAP PREV") };
+	const TCHAR* FpvAuxNames[5] = { TEXT("ARM"), TEXT("RESET"), TEXT("MAP NEXT"), TEXT("MAP PREV"), TEXT("ATTACK") };
 
 	/** Current value (us) of an AUX mode's channel / button, false if the mode is off. */
 	bool FpvAuxValue(const FpvAuxSwitch& Sw, const FFpvRadioView& V, float& OutUs)
@@ -955,7 +959,8 @@ FpvAuxSwitch& SFpvConfigMenu::AuxRef(int32 Target)
 	case 0: return RadioCfg.arm;
 	case 1: return RadioCfg.reset;
 	case 2: return RadioCfg.map_next;
-	default: return RadioCfg.map_prev;
+	case 3: return RadioCfg.map_prev;
+	default: return AttackCfg;
 	}
 }
 
@@ -965,6 +970,8 @@ void SFpvConfigMenu::RadioChanged()
 	{
 		In->SetRadioConfig(RadioCfg);
 		In->SaveRadioConfig();
+		In->SetAttackSwitch(AttackCfg);
+		In->SaveAttackSwitch();
 	}
 }
 
@@ -1107,6 +1114,7 @@ TSharedRef<SWidget> SFpvConfigMenu::BuildControlsTab()
 		{ TEXT("Q / E"), TEXT("yaw left / right") },
 		{ TEXT("Enter"), TEXT("arm / disarm") },
 		{ TEXT("R"), TEXT("reset to spawn") },
+		{ TEXT("F / Left mouse"), TEXT("attack blade (War, hold)") },
 		{ TEXT("1-9, 0"), TEXT("jump to a map") },
 		{ TEXT("M / Tab, N"), TEXT("next / previous map") },
 		{ TEXT("F6 / F7"), TEXT("graphics preset / FPS overlay") },
@@ -1158,6 +1166,7 @@ TSharedRef<SWidget> SFpvConfigMenu::BuildControlsTab()
 		{ TEXT("D-pad Right / Y"), TEXT("next map") },
 		{ TEXT("D-pad Left"), TEXT("previous map") },
 		{ TEXT("D-pad Up"), TEXT("pause menu") },
+		{ TEXT("RB / X (RT)"), TEXT("attack blade (War, hold; RT when throttle is on the stick)") },
 	});
 
 	// ---- Radio (sticks read-only, switches editable in RADIO) ----
@@ -1216,6 +1225,7 @@ TSharedRef<SWidget> SFpvConfigMenu::BuildControlsTab()
 		+ SVerticalBox::Slot().AutoHeight().Padding(FMargin(0.0f, 2.0f)) [ AuxLine(1) ]
 		+ SVerticalBox::Slot().AutoHeight().Padding(FMargin(0.0f, 2.0f)) [ AuxLine(2) ]
 		+ SVerticalBox::Slot().AutoHeight().Padding(FMargin(0.0f, 2.0f)) [ AuxLine(3) ]
+		+ SVerticalBox::Slot().AutoHeight().Padding(FMargin(0.0f, 2.0f)) [ AuxLine(4) ]
 		+ SVerticalBox::Slot().AutoHeight().Padding(FMargin(0.0f, 10.0f, 0.0f, 0.0f)) [ ToRadio ];
 
 	return SNew(SHorizontalBox)
@@ -1262,7 +1272,7 @@ TSharedRef<SWidget> SFpvConfigMenu::BuildRadioTab()
 		// Which AUX mode (if any) listens to this channel.
 		auto ModeOn = [this, i]() -> int32
 		{
-			for (int32 T = 0; T < 4; ++T)
+			for (int32 T = 0; T < 5; ++T)
 			{
 				const FpvAuxSwitch& Sw = AuxRef(T);
 				if (Sw.kind == 1 && Sw.index == static_cast<uint32>(i + 1))
@@ -1412,7 +1422,7 @@ TSharedRef<SWidget> SFpvConfigMenu::BuildRadioTab()
 	Aux->AddSlot(2, 0).HAlign(HAlign_Center).Padding(FMargin(2.0f, 0.0f, 2.0f, 4.0f)) [ FpvLabel(TEXT("No."), 10, FpvMenuStyle::Dim, true) ];
 	Aux->AddSlot(3, 0).HAlign(HAlign_Center).Padding(FMargin(2.0f, 0.0f, 2.0f, 4.0f)) [ FpvLabel(TEXT("FROM us"), 10, FpvMenuStyle::Dim, true) ];
 	Aux->AddSlot(4, 0).HAlign(HAlign_Center).Padding(FMargin(2.0f, 0.0f, 2.0f, 4.0f)) [ FpvLabel(TEXT("TO us"), 10, FpvMenuStyle::Dim, true) ];
-	for (int32 T = 0; T < 4; ++T)
+	for (int32 T = 0; T < 5; ++T)
 	{
 		const int32 Row = 1 + T * 2;
 		Aux->AddSlot(0, Row).VAlign(VAlign_Center).Padding(FMargin(0.0f, 4.0f, 10.0f, 0.0f))
@@ -1490,7 +1500,7 @@ TSharedRef<SWidget> SFpvConfigMenu::BuildRadioTab()
 		];
 	}
 
-	const int32 GuardRow = 9;
+	const int32 GuardRow = 11;
 	Aux->AddSlot(0, GuardRow).ColumnSpan(2).VAlign(VAlign_Center).Padding(FMargin(0.0f, 8.0f, 10.0f, 0.0f))
 	[
 		FpvLabel(TEXT("Arm only below throttle"), 12, FpvMenuStyle::Text, true)
