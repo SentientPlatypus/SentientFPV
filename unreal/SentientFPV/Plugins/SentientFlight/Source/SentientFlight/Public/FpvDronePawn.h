@@ -101,6 +101,9 @@ public:
 	 *  (pane gone, shards, sound, small camera kick, ~7% speed loss on InOutVelocity) and the sweep continues;
 	 *  otherwise glass blocks like any wall. Returns true on a remaining blocking hit (OutHit). */
 	bool SweepWithGlass(const FVector& From, const FVector& To, FVector& InOutVelocity, FHitResult& OutHit, bool bShatter, int32* OutShattered = nullptr);
+	/** Selftest: relaunch at Start with Velocity (armed, hover-ish throttle, blade out or stowed) and step the real
+	 *  flight sim + collision for Seconds. Restores arm / blade state afterwards. Returns true when it crashed. */
+	bool RunFlightTest(const FVector& Start, float Yaw, const FVector& Velocity, bool bBlade, float Seconds, FVector& OutEnd);
 	/** World-space blade base and tip (tip = base when retracted). */
 	void GetBladeSegment(FVector& OutBase, FVector& OutTip) const;
 	/** Third-person picture-in-picture (War Mode only). */

@@ -1287,20 +1287,73 @@ bool AFpvDronePawn::SweepWithGlass(const FVector& From, const FVector& To, FVect
 		{
 			return false;
 		}
-		// Blade out: the pane breaks instead of stopping the quad, then sweep again past it.
-		if (bShatter && Pass < 4 && AFpvWarBuilding::IsGlassHit(OutHit) && AFpvWarBuilding::TryShatter(OutHit, InOutVelocity))
+		// Blade out: the pane breaks instead of stopping the quad, then sweep again past it. A clip on the frame /
+		// wall edge of a window bay (or a doorway) counts as the opening, so a few cm off-centre never kills the quad.
+		if (bShatter && Pass < 4)
 		{
-			InOutVelocity *= 0.93f;
-			AddCameraKick(0.3f);
-			if (OutShattered)
+			if (AFpvWarBuilding::IsGlassHit(OutHit) && AFpvWarBuilding::TryShatter(OutHit, InOutVelocity))
 			{
-				++*OutShattered;
+				InOutVelocity *= 0.93f;
+				AddCameraKick(0.3f);
+				if (OutShattered)
+				{
+					++*OutShattered;
+				}
+				continue;
 			}
-			continue;
+			bool bBroke = false;
+			if (AFpvWarBuilding::BladeWindowAssist(OutHit, InOutVelocity, CollisionRadius + 35.0f, bBroke))
+			{
+				if (bBroke)
+				{
+					InOutVelocity *= 0.93f;
+					AddCameraKick(0.3f);
+					if (OutShattered)
+					{
+						++*OutShattered;
+					}
+				}
+				QueryParams.AddIgnoredComponent(OutHit.GetComponent());
+				continue;
+			}
 		}
 		return OutHit.bBlockingHit;
 	}
 	return OutHit.bBlockingHit;
+}
+
+bool AFpvDronePawn::RunFlightTest(const FVector& Start, float Yaw, const FVector& Velocity, bool bBlade, float Seconds, FVector& OutEnd)
+{
+	if (!QuadHandle)
+	{
+		return false;
+	}
+	const EFpvDroneState SavedState = DroneState;
+	const float SavedBlade = BladeExtension;
+	const bool SavedWanted = bBladeWanted;
+	const bool SavedFrozen = bSimFrozen;
+	const float Sticks[4] = { ThrottleInput, RollInput, PitchInput, YawInput };
+	bSimFrozen = false;
+	Relaunch(Start, Yaw, Velocity);
+	DroneState = EFpvDroneState::Armed;
+	BladeExtension = bBlade ? 1.0f : 0.0f;
+	bBladeWanted = bBlade;
+	ThrottleInput = 0.5f;
+	RollInput = PitchInput = YawInput = 0.0f;
+	const int32 Steps = FMath::CeilToInt(Seconds / FixedPhysicsTimestep);
+	for (int32 i = 0; i < Steps && DroneState != EFpvDroneState::Crashed; ++i)
+	{
+		StepPhysicsSimulation(FixedPhysicsTimestep);
+	}
+	OutEnd = SimLocation;
+	const bool bCrashed = DroneState == EFpvDroneState::Crashed;
+	ThrottleInput = Sticks[0]; RollInput = Sticks[1]; PitchInput = Sticks[2]; YawInput = Sticks[3];
+	DroneState = SavedState;
+	CrashTimer = 0.0f;
+	BladeExtension = SavedBlade;
+	bBladeWanted = SavedWanted;
+	bSimFrozen = SavedFrozen;
+	return bCrashed;
 }
 
 void AFpvDronePawn::UpdateCameraOrientation()

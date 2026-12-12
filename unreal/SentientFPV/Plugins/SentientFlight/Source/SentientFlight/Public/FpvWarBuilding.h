@@ -175,6 +175,9 @@ public:
 
 	/** Blade strike on a pane: if Hit is one of a building's glass panes, shatter it (pane gone, shards, sound) and return true. */
 	static bool TryShatter(const FHitResult& Hit, const FVector& Velocity);
+	/** Blade out: a hit on the frame / wall edge of a window bay (or a doorway) counts as that opening, shattering
+	 *  its pane if it still has one. True when the hit was inside an opening's bay (+Slack). */
+	static bool BladeWindowAssist(const FHitResult& Hit, const FVector& Velocity, float Slack, bool& bOutShattered);
 	static bool IsGlassHit(const FHitResult& Hit);
 	/** Put every broken pane back (new contract). */
 	void RepairGlass();
@@ -293,6 +296,9 @@ private:
 	TArray<FFpvWarOpening> Openings;
 	/** Opening index of each pane instance in GlassPanes (kept in step with the instance array). */
 	TArray<int32> PaneOpening;
+	/** While BuildSpec runs: instances queued per component, added in one batch at the end. */
+	TMap<UInstancedStaticMeshComponent*, TArray<FTransform>> Pending;
+	bool bBatching = false;
 	TArray<FTransform> BrokenPaneXf;
 	TArray<int32> BrokenPaneOpening;
 	TArray<FShard> ShardBits;

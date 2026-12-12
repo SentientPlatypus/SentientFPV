@@ -78,6 +78,8 @@ struct FFpvWarKit
 	UMaterialInterface* Lit = nullptr;
 	/** Emissive gate material ("Color", "Intensity", "PulseSpeed"), null on maps built before M_FpvGate existed. */
 	UMaterialInterface* Glow = nullptr;
+	/** Translucent glass ("Color", "Opacity"), /Game/WarData/M_FpvWarGlass; null falls back to Lit. */
+	UMaterialInterface* Glass = nullptr;
 };
 
 /**
@@ -510,6 +512,42 @@ private:
 		FTransform Xf;
 	};
 	TArray<FRemovedInst> RemovedInstances;
+	/** One streamable real building: its spec + map parts; Live while its enterable twin is spawned. */
+	struct FRealRec
+	{
+		TSharedPtr<struct FFpvWarBuildingSpec> S;
+		FVector C = FVector::ZeroVector;
+		float Yaw = 0.0f, Hx = 0.0f, Hy = 0.0f, Ground = 0.0f, Top = 0.0f;
+		TArray<FVector> Centers;
+		TArray<float> RealEnt;
+		TWeakObjectPtr<AFpvWarBuilding> Live;
+		TArray<FRemovedInst> Removed;
+		TArray<FHiddenMesh> Hidden;
+		bool bBad = false;
+	};
+	TArray<FRealRec> RealRecs;
+	FString RealRecsMap;
+	/** Live enterable buildings around the drone: nearest K within StreamIn, kept until StreamOut (cm). */
+	int32 StreamK = 6;
+	float StreamIn = 20000.0f;
+	float StreamOut = 27000.0f;
+	float StreamTimer = 0.0f;
+	FVector LastStreamCenter = FVector::ZeroVector;
+	bool LoadRealRecords();
+	AFpvWarBuilding* ActivateReal(int32 Idx);
+	void DeactivateReal(int32 Idx);
+	int32 ReKillReal(int32 Idx);
+	int32 StreamRealBuildings(const FVector& Around, int32 MaxSwaps);
+	int32 RealRecordOf(const AFpvWarBuilding* B) const;
+	int32 LiveRealCount() const;
+	/** Map parts still inside a live real building's volume (overlap) or hanging off it (floating leftovers). */
+	void AuditRealBuildings(int32& OutOverlap, int32& OutFloating, int32 MaxLog);
+	// -FpvWarShot: screenshot tour of the live real buildings (street view + window close-up), then exit.
+	bool bShotMode = false;
+	int32 ShotStep = 0;
+	float ShotTimer = 0.0f;
+	TWeakObjectPtr<class ACameraActor> ShotCam;
+	void TickShots(float Dt);
 	bool bRealBuildings = false;
 	FString RealBuildingsMap;
 	bool bIndoorLodAll = false;

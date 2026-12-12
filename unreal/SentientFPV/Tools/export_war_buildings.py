@@ -309,10 +309,13 @@ def heuristic(mat, h, area, key):
     r = int(hashlib.md5(key.encode()).hexdigest()[:6], 16) / float(0xFFFFFF)
     if h >= 26.0:
         return ("Office" if ("glass" in mat or "panel" in mat or "concrete" in mat or r < 0.55) else "Apartment"), "heuristic"
+    if area >= 2000 and 9.0 <= h <= 30.0 and r < 0.3:
+        return "Mall", "heuristic"
     if area >= 1100 and h <= 16.0:
-        return "Warehouse", "heuristic"
+        return ("Warehouse" if r < 0.5 else ("Market" if r < 0.75 else "Hardware")), "heuristic"
     if h <= 9.5:
-        return ("Shop" if r < 0.5 else "Cafe"), "heuristic"
+        small = ("Florist", "Boutique", "Cafe", "Shop", "Cafe", "Shop") if area <= 450 else ("Market", "Hardware", "Shop", "Cafe", "Boutique")
+        return small[int(r * len(small)) % len(small)], "heuristic"
     if "brick" in mat or "beige" in mat or "stucco" in mat or "white" in mat:
         return ("Apartment" if r < 0.75 else "Cafe"), "heuristic"
     return ("Office" if r < 0.5 else "Apartment"), "heuristic"
@@ -348,11 +351,17 @@ def export(map_name, verbose=True):
                   and not any(k in mat[i] for k in ("asphalt", "road", "fwy"))]
     struct_polys = [obb(X[i], Y[i], SX[i] / 2, SY[i] / 2, YAW[i]) for i in struct_idx]
     struct_tree = STRtree(struct_polys)
+    # elevated structure (tower parts on podiums, skybridges, decks, setbacks): anything this big hanging inside a
+    # candidate's volume means it is not a simple block
+    air_idx = [i for i in range(len(boxes)) if solid(i) and SX[i] * SY[i] >= 12.0 and bottom[i] >= gz[i] + 4.0]
+    air_polys = [obb(X[i], Y[i], SX[i] / 2, SY[i] / 2, YAW[i]) for i in air_idx]
+    air_tree = STRtree(air_polys)
+    model_xy = [(m["loc"][0], m["loc"][1]) for m in L.get("models", [])]
     all_polys = None
 
     dist_sp = np.hypot(X - sx0, Y - sy0)
     cand = np.where((SZ >= 5.0) & (SX >= 12.0) & (SY >= 12.0) & (SX <= 120.0) & (SY <= 120.0) &
-                    (dist_sp > 150.0) & (dist_sp < 2600.0) & (np.abs(pitch) < 0.5) & (np.abs(roll) < 0.5))[0]
+                    (dist_sp > 20.0) & (dist_sp < 6000.0) & (np.abs(pitch) < 0.5) & (np.abs(roll) < 0.5))[0]
     out = []
     rej = {}
     for i in cand:
@@ -382,6 +391,14 @@ def export(map_name, verbose=True):
             if ia > 1.0:
                 bad = True
                 break
+        if not bad:
+            for k in air_tree.query(poly, predicate="intersects"):
+                j = air_idx[k]
+                if j != i and bottom[j] < top[i] - 1.0 and top[j] > g_lo + 2.5 and poly.intersection(air_polys[k]).area > 1.0:
+                    bad = True
+                    break
+        if not bad and any(math.hypot(X[i] - mx, Y[i] - my) < 90.0 + max(hx, hy) for mx, my in model_xy):
+            bad = True
         if bad:
             rej["overlap"] = rej.get("overlap", 0) + 1
             continue
@@ -450,9 +467,7 @@ def export(map_name, verbose=True):
                 if arch is not None:
                     name = clean_name(osm_t)
         if arch is None:
-            if not guessable(osm_t):
-                rej["non-commercial"] = rej.get("non-commercial", 0) + 1
-                continue
+            # every building is enterable now: untagged / residential ones get a size-plausible archetype
             arch = heuristic(m, H, area, f"{map_name}{i}")
         a, tag = arch
         # Warehouse: needs room for racking + a rollup door; office / apartment: at least 3 storeys
@@ -485,37 +500,12 @@ def export(map_name, verbose=True):
         out.append({"i": int(i), "arch": a, "tag": tag, "x": X[i], "y": Y[i], "yaw": (yaw + ryaw + 180.0) % 360.0 - 180.0,
                     "hx": bx, "hy": by, "g": g_hi, "glo": g_lo, "top": top[i], "mask": mask2, "score": score, "H": H, "mat": m,
                     "road": d_road, "poly": poly, "open_raw": open_mask, "name": name, "area": area, "osm_t": osm_t})
-    # pick: quota per archetype, spread out, at least one tall office / apartment when there is one
-    out.sort(key=lambda c: -c["score"])
-    picked = []
+    # every usable building is listed; the game streams the nearest ones in around the drone
+    out.sort(key=lambda c: math.hypot(c["x"] - sx0, c["y"] - sy0))
+    picked = out
     count = {a: 0 for a in ARCH}
-
-    def far(c, min_d):
-        return all(math.hypot(c["x"] - p["x"], c["y"] - p["y"]) > min_d for p in picked)
-    tall = [c for c in out if c["arch"] in ("Office", "Apartment") and c["H"] >= 45.0]
-    if tall:
-        tall.sort(key=lambda c: (-c["H"] if c["H"] <= 130 else 0) - c["score"])
-        picked.append(tall[0])
-        count[tall[0]["arch"]] += 1
-    real = [c for c in out if not c["tag"].startswith("heuristic")]
-    guess = [c for c in out if c["tag"].startswith("heuristic")]
-    for min_d in (140.0, 90.0, 60.0):
-        for c in real:
-            if c in picked or count[c["arch"]] >= QUOTA[c["arch"]] or not far(c, min_d):
-                continue
-            picked.append(c)
-            count[c["arch"]] += 1
-    # fill the types OSM didn't cover with size-plausible untagged buildings (nearest the spawn first)
-    guess.sort(key=lambda c: -c["score"])
-    for min_d in (140.0, 90.0, 60.0):
-        for a in ARCH:
-            while count[a] < QUOTA[a]:
-                pick = next((c for c in guess if c not in picked and a in compatible(c) and far(c, min_d)), None)
-                if pick is None:
-                    break
-                pick["arch"] = a
-                picked.append(pick)
-                count[a] += 1
+    for c in picked:
+        count[c["arch"]] += 1
     # removal sets: every layout box / cylinder / sphere that belongs to the block (facade strips, roofs, tanks)
     cyl = L.get("cylinders", [])
     sph = L.get("spheres", [])
@@ -579,7 +569,7 @@ def export(map_name, verbose=True):
         summ = ", ".join(f"{a} {count[a]}" for a in ARCH)
         print(f"  {map_name}: real OSM entrances / indoor rooms on {n_real} of {len(picked)} picks ({len(ents)} entrance nodes, {len(irooms)} indoor polys in city)")
         print(f"  {map_name}: {len(cand)} candidates -> {len(out)} usable (rejects {rej}) -> picked {len(picked)}: {summ}")
-        for c in picked:
+        for c in picked[:12]:
             print(f"     {c['arch']:9s} {c['theme'][0]:15s} {c['tag']:22s} {c['name'][:20]:20s} {2 * c['hx']:5.1f} x {2 * c['hy']:5.1f} m, {c['H']:5.1f} m tall, "
                   f"{math.hypot(c['x'] - sx0, c['y'] - sy0):5.0f} m from spawn, road {c['road']:4.1f} m, open {c['mask']:2d}, {len(c['rem'])} parts, {c['mat']}")
     return picked

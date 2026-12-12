@@ -116,3 +116,14 @@ Wilderness maps keep the fallback lots. Archetypes: Mall, Office, Apartment, Caf
 Shop, Warehouse.
 
     cd /workspace/SentientFPV-radio/unreal/SentientFPV && /workspace/fpv-maps-venv/bin/python Tools/export_war_buildings.py
+
+## Real-building streaming, glass, doors (Dec 2026)
+
+- `export_war_buildings.py` now exports **every** usable OSM building per city (no commercial-only filter; untagged blocks get a heuristic archetype). It rejects candidates that overlap another map building (solid elevated boxes) or sit within 90 m of a landmark model, so towers don't poke through converted buildings.
+- `FpvWarDirector` streams them: the target's building stays pinned, plus the nearest `StreamK` (6) within 200 m (hysteresis out to 270 m), at most **one** activation/deactivation per frame. Deactivation destroys the generated building and restores the exact map instances; restored parts reaching into a still-live neighbour are re-removed, so the result doesn't depend on activation order.
+- Building generation batches ISM adds per component and frame/band trim has no collision: worst swap ~10-60 ms (was ~550 ms for a 34-floor tower). Point lights never cast shadows; budget 12/14/24 (+2 per entrance).
+- Windows use `/Game/WarData/M_FpvWarGlass` (translucent, two-sided; regenerate with `Tools/make_war_glass.py` via `-run=pythonscript`). Exteriors no longer reuse the map's facade texture (its painted windows looked like openings).
+- Blade-out hits near a window bay shatter that pane and pass through (`AFpvWarBuilding::BladeWindowAssist`); a stowed blade still crashes/blocks.
+- Entrances: open recess, glowing jambs + lintel, warm lobby spill light, lamp over the door, lit canopy.
+- `-FpvWarShot`: rendered camera tour (street / window close-up / entrance for 6 buildings) saved as `Saved/Screenshots/WindowsEditor/FpvShot_<Map>_<nn>_<TYPE>_<k>.png`, then exits.
+- Selftest adds `no-overlap`, `no-floating`, `fly-stowed-blocked`, `fly-blade-through` (live FpvDronePawn physics at 20 m/s) and `streaming` (fly 0.4-2.2 km and back: far side streams in, home set restored, map+removed instance count conserved, peak live <= K+3, 0 overlap/floating at both ends).

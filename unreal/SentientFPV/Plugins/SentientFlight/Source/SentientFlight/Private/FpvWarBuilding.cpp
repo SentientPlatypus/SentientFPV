@@ -302,6 +302,11 @@ void AFpvWarBuilding::Box(UInstancedStaticMeshComponent* Ism, const FVector& Cen
 	T.SetLocation(Center);
 	T.SetRotation(Rot.Quaternion());
 	T.SetScale3D(Size / 100.0f);
+	if (bBatching)
+	{
+		Pending.FindOrAdd(Ism).Add(T);
+		return;
+	}
 	Ism->AddInstance(T);
 }
 
@@ -315,6 +320,11 @@ void AFpvWarBuilding::Cyl(UInstancedStaticMeshComponent* Ism, const FVector& Cen
 	T.SetLocation(Center);
 	T.SetRotation(Rot.Quaternion());
 	T.SetScale3D(FVector(Radius * 2.0f / 100.0f, Radius * 2.0f / 100.0f, Height / 100.0f));
+	if (bBatching)
+	{
+		Pending.FindOrAdd(Ism).Add(T);
+		return;
+	}
 	Ism->AddInstance(T);
 }
 
@@ -645,6 +655,43 @@ bool AFpvWarBuilding::TryShatter(const FHitResult& Hit, const FVector& Velocity)
 	return true;
 }
 
+bool AFpvWarBuilding::BladeWindowAssist(const FHitResult& Hit, const FVector& Velocity, float Slack, bool& bOutShattered)
+{
+	bOutShattered = false;
+	const UPrimitiveComponent* Comp = Hit.GetComponent();
+	AFpvWarBuilding* B = Comp ? Cast<AFpvWarBuilding>(Comp->GetOwner()) : nullptr;
+	if (!B)
+	{
+		return false;
+	}
+	const FVector L = B->GetActorTransform().InverseTransformPosition(Hit.ImpactPoint);
+	for (int32 Op = 0; Op < B->Openings.Num(); ++Op)
+	{
+		const FFpvWarOpening& O = B->Openings[Op];
+		if (O.Kind == EFpvWarOpeningKind::Skylight || FMath::Abs(O.Normal.Z) > 0.5f)
+		{
+			continue;
+		}
+		const FVector D = L - O.Center;
+		const FVector Along = FMath::Abs(O.Normal.Y) > 0.5f ? FVector(1, 0, 0) : FVector(0, 1, 0);
+		if (FMath::Abs(FVector::DotProduct(D, Along)) > O.Width * 0.5f + Slack || FMath::Abs(D.Z) > O.Height * 0.5f + Slack
+			|| FMath::Abs(FVector::DotProduct(D, O.Normal)) > B->WallT + Slack + 20.0f)
+		{
+			continue;
+		}
+		const int32 Item = B->PaneOpening.IndexOfByKey(Op);
+		if (Item != INDEX_NONE && B->GlassPanes && Item < B->GlassPanes->GetInstanceCount())
+		{
+			FHitResult H = Hit;
+			H.Component = B->GlassPanes;
+			H.Item = Item;
+			bOutShattered = TryShatter(H, Velocity);
+		}
+		return true;
+	}
+	return false;
+}
+
 void AFpvWarBuilding::RepairGlass()
 {
 	if (!GlassPanes)
@@ -728,6 +775,8 @@ void AFpvWarBuilding::Build(const FFpvWarKit& Kit, int32 Seed, float SizeX, floa
 
 void AFpvWarBuilding::BuildSpec(const FFpvWarKit& Kit, const FFpvWarBuildingSpec& InSpec)
 {
+	bBatching = true;
+	Pending.Reset();
 	Clear();
 	Spec = InSpec;
 	KitCopy = Kit;
@@ -770,7 +819,7 @@ void AFpvWarBuilding::BuildSpec(const FFpvWarKit& Kit, const FFpvWarBuildingSpec
 	const float X0 = -Half.X, X1 = Half.X, Y0 = -Half.Y, Y1 = Half.Y;
 	const float RoofZ = NumFloors * FloorH;
 	EntrH = bMall ? FMath::Min(FloorH - 70.0f, 450.0f) : (bWare ? FMath::Min(FloorH - 120.0f, 480.0f) : FMath::Clamp(FloorH - 70.0f, 250.0f, 310.0f));
-	LightBudget = bMall ? 46 : (NumFloors > 6 ? 30 : 22);
+	LightBudget = bMall ? 24 : (NumFloors > 6 ? 14 : 12);
 	const FBox2D I = Interior();
 
 	// ---- shaft / atrium
@@ -805,14 +854,14 @@ void AFpvWarBuilding::BuildSpec(const FFpvWarKit& Kit, const FFpvWarBuildingSpec
 	}
 
 	// ---- detail floors (furnished / lit / populated)
-	if (NumFloors <= 6)
+	// Lean: low-rise buildings are fully furnished, towers get the lobby, the floor above, mid and top.
+	if (NumFloors <= 4)
 	{
 		for (int32 F = 0; F < NumFloors; ++F) { DetailFloors.Add(F); }
 	}
 	else
 	{
-		for (int32 F : { 0, 1, 2, NumFloors / 2, NumFloors - 3, NumFloors - 2, NumFloors - 1 }) { DetailFloors.Add(F); }
-		DetailFloors.Add(R.RandRange(3, NumFloors - 4));
+		for (int32 F : { 0, 1, NumFloors / 2, NumFloors - 1 }) { DetailFloors.Add(F); }
 	}
 
 	// ---- palette
@@ -831,22 +880,26 @@ void AFpvWarBuilding::BuildSpec(const FFpvWarKit& Kit, const FFpvWarBuildingSpec
 	default: break;
 	}
 	const int32 Style = R.RandRange(0, 2);
-	if (Spec.Facade)
 	{
-		Exterior = MakeIsmRaw(Kit.Cube, Spec.Facade, true);
-	}
-	else
-	{
+		// Plain shell: the map's facade textures paint windows everywhere, which read as (solid) openings.
 		Exterior = MakeIsm(Kit.Cube, Kit.Lit, Style == 1 ? BrickDark : (Style == 2 ? GlassFrame : ConcreteDark), true, false, 0.0f);
 	}
 	Walls = MakeIsm(Kit.Cube, Kit.Lit, WallCol, true, false, 0.0f);
 	Slabs = MakeIsm(Kit.Cube, Kit.Lit, UpperCol, true, false, 0.0f);
 	GroundSlab = MakeIsm(Kit.Cube, Kit.Lit, GroundCol, true, false, 0.0f);
-	Trim = MakeIsm(Kit.Cube, Kit.Lit, TrimCol, true, false, 0.0f);
-	GlassPanes = MakeIsm(Kit.Cube, Kit.Lit, PaneCol, true, false, 0.0f);
+	Trim = MakeIsm(Kit.Cube, Kit.Lit, TrimCol, false, false, 0.0f);   // frames / bands: cosmetic, no physics bodies
+	GlassPanes = MakeIsm(Kit.Cube, Kit.Glass ? Kit.Glass : Kit.Lit, PaneCol, true, false, 0.0f);
+	if (Kit.Glass && Mids.Num() > 0)
+	{
+		Mids.Last()->SetScalarParameterValue(TEXT("Opacity"), 0.16f);
+	}
 	GlassPanes->ComponentTags.Add(GlassTag);
 	GlassPanes->SetCastShadow(false);
-	GlassWall = MakeIsm(Kit.Cube, Kit.Lit, PartitionCol, true, false, 0.0f);
+	GlassWall = MakeIsm(Kit.Cube, Kit.Glass ? Kit.Glass : Kit.Lit, PartitionCol, true, false, 0.0f);
+	if (Kit.Glass && Mids.Num() > 0)
+	{
+		Mids.Last()->SetScalarParameterValue(TEXT("Opacity"), 0.22f);
+	}
 	GlassWall->SetCastShadow(false);
 	Wood = MakeIsm(Kit.Cube, Kit.Lit, WoodCol, true, false, 0.0f);
 	Fabric = MakeIsm(Kit.Cube, Kit.Lit, LerpCol(Spec.Accent, FLinearColor(0.08f, 0.10f, 0.16f), 0.5f), true, false, 0.0f);
@@ -1255,6 +1308,17 @@ void AFpvWarBuilding::BuildSpec(const FFpvWarKit& Kit, const FFpvWarBuildingSpec
 			LobbyPath.Add(FVector(Landing.X, Landing.Y, TopZ));
 		}
 	}
+
+	// One batched add per component (per-instance adds with collision were the bulk of the spawn cost).
+	for (TPair<UInstancedStaticMeshComponent*, TArray<FTransform>>& KV : Pending)
+	{
+		if (KV.Key && KV.Value.Num() > 0)
+		{
+			KV.Key->AddInstances(KV.Value, false, false, false);
+		}
+	}
+	Pending.Reset();
+	bBatching = false;
 
 	// Drop components nothing was added to.
 	auto Prune = [this](UInstancedStaticMeshComponent*& P)
@@ -2492,6 +2556,20 @@ void AFpvWarBuilding::Frontage()
 	}
 	const float E = Ents[0]->Center.X;
 	const float EW = Ents[0]->Width;
+	// Doorway read from the street: glowing jambs + lintel around each open entrance, warm light spilling out of
+	// the lobby and a lamp over the door (outside the normal light budget so it never gets starved).
+	for (int32 k = 0; k < Ents.Num() && k < 2; ++k)
+	{
+		const FFpvWarOpening* O = Ents[k];
+		const float Cx = static_cast<float>(O->Center.X), W = O->Width, H = O->Height;
+		UInstancedStaticMeshComponent* G = GlowWarm ? GlowWarm : GlowSign;
+		Box(G, FVector(Cx - W * 0.5f - 7.0f, Fy - 5.0f, H * 0.5f), FVector(10.0f, 8.0f, H + 14.0f));
+		Box(G, FVector(Cx + W * 0.5f + 7.0f, Fy - 5.0f, H * 0.5f), FVector(10.0f, 8.0f, H + 14.0f));
+		Box(G, FVector(Cx, Fy - 5.0f, H + 9.0f), FVector(W + 34.0f, 8.0f, 10.0f));
+		LightBudget += 2;
+		AddLight(FVector(Cx, Fy + WallT + 260.0f, H * 0.65f), 2600.0f, 1100.0f, FLinearColor(1.0f, 0.74f, 0.48f));
+		AddLight(FVector(Cx, Fy - 140.0f, H + 50.0f), 900.0f, 650.0f, FLinearColor(1.0f, 0.86f, 0.66f));
+	}
 	const FLinearColor SignCol = LerpCol(Spec.Secondary, FLinearColor::White, 0.6f);
 	auto ClearOfEntrances = [&](float X, float HalfW)
 	{
