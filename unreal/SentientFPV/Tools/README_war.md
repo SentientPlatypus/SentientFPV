@@ -97,3 +97,22 @@ foreach ($m in "Alpine","Canyon","Bando","FreeFly","Coast","Autumn","Snow","City
   Select-String -Path "D:\Code\SentientFPV\unreal\SentientFPV\Saved\Logs\FpvWarSmoke_$m.log" -Pattern "FPV war selftest" | ForEach-Object { $_.Line }
 }
 ```
+
+## Enterable real buildings (city maps)
+
+`Tools/export_war_buildings.py` picks 14-15 real OSM buildings per city map (exact footprint / yaw / height from the
+map layout; OSM shop/amenity/building/brand/name tags -> archetype + palette) and writes
+`Content/WarData/Buildings_<Map>.txt`:
+
+    B <type> <cx> <cy> <yaw> <hx> <hy> <ground> <top> <openmask> <osmtag> <name> <theme> <primary> <secondary> <accent>
+    R <n> <x> <y> <z> ...                          layout part centres to remove
+    E <n> <x_cm> ...                               optional: real OSM entrances (local facade offsets)
+    I <n> + <level> <kind> <x0> <y0> <x1> <y1>     optional: real OSM indoor rooms/corridors (local rects)
+
+At contract start AFpvWarDirector::ConvertRealBuildings removes those layout instances (restored on exit), hides loose
+map meshes / scatter inside the footprint, skips blocks crossed by large structures, and spawns an AFpvWarBuilding in
+place. Real entrances / indoor rooms are used whenever the export has them; otherwise the per-archetype procedural plan.
+Wilderness maps keep the fallback lots. Archetypes: Mall, Office, Apartment, Cafe, Florist, Hardware, Market, Boutique,
+Shop, Warehouse.
+
+    cd /workspace/SentientFPV-radio/unreal/SentientFPV && /workspace/fpv-maps-venv/bin/python Tools/export_war_buildings.py

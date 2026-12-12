@@ -97,6 +97,10 @@ public:
 	/** War attack blade: 0 retracted .. 1 fully out. Kills count only when deployed. */
 	float GetBladeExtension() const { return BladeExtension; }
 	bool IsBladeDeployed() const { return BladeExtension >= 0.75f; }
+	/** Drone collision sweep From -> To. With bShatter (war blade out) a War Mode window pane in the way breaks
+	 *  (pane gone, shards, sound, small camera kick, ~7% speed loss on InOutVelocity) and the sweep continues;
+	 *  otherwise glass blocks like any wall. Returns true on a remaining blocking hit (OutHit). */
+	bool SweepWithGlass(const FVector& From, const FVector& To, FVector& InOutVelocity, FHitResult& OutHit, bool bShatter, int32* OutShattered = nullptr);
 	/** World-space blade base and tip (tip = base when retracted). */
 	void GetBladeSegment(FVector& OutBase, FVector& OutTip) const;
 	/** Third-person picture-in-picture (War Mode only). */

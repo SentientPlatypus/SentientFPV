@@ -19,6 +19,11 @@
 #include "CollisionQueryParams.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
+#include "Misc/FileHelper.h"
+#include "Misc/Paths.h"
+#include "UObject/UObjectIterator.h"
+#include "Components/InstancedStaticMeshComponent.h"
+#include "Engine/OverlapResult.h"
 
 namespace
 {
@@ -957,7 +962,7 @@ void AFpvWarDirector::EndPlay(const EEndPlayReason::Type EndPlayReason)
 	{
 		Beacon->Destroy();
 	}
-	ClearBuildings();
+	ClearBuildings(true);
 	Pool.Reset();
 	FxPool.Reset();
 	Active.Reset();
@@ -1606,7 +1611,19 @@ void AFpvWarDirector::BuildContract()
 	ZoneCenter = SpawnPoint;
 	ResolveCrowd(true);
 
-	// 2-3 enterable buildings on clear flat ground around the area (plazas, parks, lots, waterfronts).
+	// Real maps: the city's own buildings become enterable in place (once per map, glass repaired per contract).
+	// Open-ground maps: 2-3 enterable buildings on clear flat ground around the area.
+	if (bRealBuildings && RealBuildingsMap == MapName && Buildings.Num() > 0)
+	{
+		for (AFpvWarBuilding* B : Buildings)
+		{
+			if (IsValid(B))
+			{
+				B->RepairGlass();
+			}
+		}
+	}
+	else if (!ConvertRealBuildings())
 	{
 		const double TB = FPlatformTime::Seconds();
 		const int32 WantBuildings = Rng.RandRange(2, 3);
@@ -1793,7 +1810,7 @@ void AFpvWarDirector::Relaunch()
 	{
 		const float DistM = static_cast<float>(FVector::Dist(Target->GetActorLocation(), RelaunchLoc)) / 100.0f;
 		int32 TFloor = 0;
-		const FString Where = IsTargetIndoor(TFloor) ? FString::Printf(TEXT(" (INDOOR %dF)"), TFloor + 1) : FString();
+		const FString Where = IsTargetIndoor(TFloor) ? FString::Printf(TEXT(" (%s)"), *GetTargetBuildingLabel()) : FString();
 		AddPopup(FString::Printf(TEXT("NEXT TARGET: %s%s   %.0f m"), KindName(TargetKind), *Where, DistM), FLinearColor(1.0f, 0.55f, 0.12f, 1.0f), 1.6f, 2.0f);
 		AddPopup(FString::Printf(TEXT("CROWD: %s"), CrowdName(CrowdLevel)), FLinearColor(0.75f, 0.85f, 0.9f, 1.0f), 1.1f, 2.0f);
 	}
@@ -2332,6 +2349,15 @@ void AFpvWarDirector::Tick(float DeltaSeconds)
 		return;
 	}
 	const float Now = GetWorld() ? static_cast<float>(GetWorld()->GetTimeSeconds()) : 0.0f;
+	if (bRealBuildings)
+	{
+		IndoorLodTimer -= Dt;
+		if (IndoorLodTimer <= 0.0f)
+		{
+			IndoorLodTimer = 2.0f;
+			RebalanceIndoor();
+		}
+	}
 	LodTimer -= Dt;
 	if (LodTimer <= 0.0f)
 	{
@@ -2734,7 +2760,7 @@ void AFpvWarDirector::TrimPopulation()
 bool AFpvWarDirector::SpawnAnyTarget(const FVector& From, float MinR, float MaxR)
 {
 	++TargetsSpawned;
-	if (Buildings.Num() > 0 && Rng.FRand() < 0.40f)
+	if (Buildings.Num() > 0 && Rng.FRand() < (bRealBuildings ? 0.5f : 0.40f))
 	{
 		// Indoor person: a building in range, or move one there.
 		TArray<AFpvWarBuilding*> InRange;
@@ -2746,7 +2772,41 @@ bool AFpvWarDirector::SpawnAnyTarget(const FVector& From, float MinR, float MaxR
 				InRange.Add(B);
 			}
 		}
-		AFpvWarBuilding* Use = InRange.Num() > 0 ? InRange[Rng.RandRange(0, InRange.Num() - 1)] : PlaceBuilding(From, MinR * 0.6f, MaxR);
+		AFpvWarBuilding* Use = nullptr;
+		if (bRealBuildings)
+		{
+			// Real buildings: one within ~1.5 km, nearer ones likelier (never a new fake lot).
+			float Total = 0.0f;
+			TArray<TPair<AFpvWarBuilding*, float>> W;
+			for (AFpvWarBuilding* B : Buildings)
+			{
+				const float D = IsValid(B) ? static_cast<float>(FVector::Dist2D(B->GetActorLocation(), From)) : 1.0e9f;
+				if (D < 150000.0f && D > MinR * 0.2f)
+				{
+					const float Wt = 1.0f / FMath::Max(D, 5000.0f);
+					W.Add(TPair<AFpvWarBuilding*, float>(B, Wt));
+					Total += Wt;
+				}
+			}
+			float Pick = Rng.FRand() * Total;
+			for (const TPair<AFpvWarBuilding*, float>& KV : W)
+			{
+				Pick -= KV.Value;
+				if (Pick <= 0.0f)
+				{
+					Use = KV.Key;
+					break;
+				}
+			}
+			if (!Use && W.Num() > 0)
+			{
+				Use = W.Last().Key;
+			}
+		}
+		else
+		{
+			Use = InRange.Num() > 0 ? InRange[Rng.RandRange(0, InRange.Num() - 1)] : PlaceBuilding(From, MinR * 0.6f, MaxR);
+		}
 		if (Use)
 		{
 			TargetKind = EFpvWarKind::Person;
@@ -2800,7 +2860,8 @@ bool AFpvWarDirector::GetEntryHint(FVector& OutPoint, FString& OutLabel) const
 		{
 			Best = Cost;
 			OutPoint = W;
-			OutLabel = O.Kind == EFpvWarOpeningKind::Entrance ? TEXT("ENTRY") : (O.Kind == EFpvWarOpeningKind::Window ? TEXT("ENTRY  BALCONY") : TEXT("ENTRY  SKYLIGHT"));
+			OutLabel = O.Kind == EFpvWarOpeningKind::Entrance ? TEXT("ENTRY") : (O.Kind == EFpvWarOpeningKind::Window
+				? (O.bGlazed && !O.bBroken ? TEXT("ENTRY  WINDOW (BLADE)") : TEXT("ENTRY  WINDOW")) : TEXT("ENTRY  SKYLIGHT"));
 		}
 	}
 	return Best < 1.0e11f;
@@ -3409,8 +3470,22 @@ bool AFpvWarDirector::IsBuildingHit(const FHitResult& Hit) const
 	return Act && Act->IsA<AFpvWarBuilding>();
 }
 
-void AFpvWarDirector::ClearBuildings()
+void AFpvWarDirector::ClearBuildings(bool bForce)
 {
+	if (bRealBuildings && !bForce)
+	{
+		for (AFpvWarBuilding* B : Buildings)
+		{
+			if (IsValid(B))
+			{
+				B->RepairGlass();
+			}
+		}
+		return;
+	}
+	RestoreRealInstances();
+	bRealBuildings = false;
+	RealBuildingsMap.Reset();
 	for (AFpvWarBuilding* B : Buildings)
 	{
 		if (IsValid(B))
@@ -3419,6 +3494,424 @@ void AFpvWarDirector::ClearBuildings()
 		}
 	}
 	Buildings.Reset();
+}
+
+// ---- real buildings converted in place -------------------------------------------------------
+
+void AFpvWarDirector::RestoreRealInstances()
+{
+	for (const FRemovedInst& R : RemovedInstances)
+	{
+		if (UInstancedStaticMeshComponent* C = R.Comp.Get())
+		{
+			C->AddInstance(R.Xf, true);
+		}
+	}
+	RemovedInstances.Reset();
+	for (const FHiddenMesh& H : HiddenMeshes)
+	{
+		if (UStaticMeshComponent* Sm = H.Comp.Get())
+		{
+			Sm->SetCollisionEnabled(H.Collision);
+			Sm->SetVisibility(H.bVisible);
+		}
+	}
+	HiddenMeshes.Reset();
+}
+
+bool AFpvWarDirector::ConvertRealBuildings()
+{
+	UWorld* World = GetWorld();
+	const FString Path = FPaths::Combine(FPaths::ProjectContentDir(), TEXT("WarData"), FString::Printf(TEXT("Buildings_%s.txt"), *MapName));
+	FString Text;
+	if (!World || !FPaths::FileExists(Path) || !FFileHelper::LoadFileToString(Text, *Path))
+	{
+		return false;
+	}
+	TArray<FString> Lines;
+	Text.ParseIntoArrayLines(Lines, true);
+	if (Lines.Num() < 2 || !Lines[0].StartsWith(TEXT("FPVBUILDINGS")))
+	{
+		return false;
+	}
+	const double T0 = FPlatformTime::Seconds();
+	// The map's instanced meshes (layout boxes / cylinders), not ours.
+	TArray<UInstancedStaticMeshComponent*> MapIsms;
+	for (TObjectIterator<UInstancedStaticMeshComponent> It; It; ++It)
+	{
+		UInstancedStaticMeshComponent* C = *It;
+		if (!IsValid(C) || C->GetWorld() != World || !C->IsRegistered() || C->GetInstanceCount() == 0)
+		{
+			continue;
+		}
+		const AActor* O = C->GetOwner();
+		if (O && (O == this || O->IsA<AFpvWarBuilding>() || O->IsA<AFpvWarAgent>() || O->IsA<AFpvWarFx>() || O->IsA<AFpvWarBeacon>() || O->IsA<AFpvDronePawn>()))
+		{
+			continue;
+		}
+		MapIsms.Add(C);
+	}
+	FCollisionQueryParams Q(SCENE_QUERY_STAT(FpvWarRealBuilding), false, Pawn.Get());
+	for (const TWeakObjectPtr<AActor>& A : IgnoredActors)
+	{
+		Q.AddIgnoredActor(A.Get());
+	}
+	auto Hex = [](const FString& S) { return FLinearColor::FromSRGBColor(FColor::FromHex(S)); };
+	auto Tok = [&](int32 L) { TArray<FString> T; if (Lines.IsValidIndex(L)) { Lines[L].ParseIntoArrayWS(T); } return T; };
+	int32 Li = 1;
+	TArray<FString> Hd = Tok(Li++);
+	const int32 Count = Hd.Num() >= 2 && Hd[0] == TEXT("B") ? FCString::Atoi(*Hd[1]) : 0;
+	int32 Removed = 0, Props = 0, Moved = 0, Blocked = 0;
+	for (int32 k = 0; k < Count && Li < Lines.Num(); ++k)
+	{
+		TArray<FString> T = Tok(Li++);
+		TArray<FVector> Centers;
+		TArray<FString> Rh = Tok(Li++);
+		const int32 NR = Rh.Num() >= 2 && Rh[0] == TEXT("R") ? FCString::Atoi(*Rh[1]) : 0;
+		for (int32 i = 0; i < NR; ++i)
+		{
+			TArray<FString> P = Tok(Li++);
+			if (P.Num() >= 3)
+			{
+				Centers.Add(FVector(FCString::Atof(*P[0]), FCString::Atof(*P[1]), FCString::Atof(*P[2])));
+			}
+		}
+		TArray<float> RealEnt;
+		TArray<FBox2D> RealRooms;
+		TArray<int32> RealLevel;
+		while (Lines.IsValidIndex(Li) && (Lines[Li].StartsWith(TEXT("E ")) || Lines[Li].StartsWith(TEXT("I "))))
+		{
+			TArray<FString> X = Tok(Li++);
+			if (X[0] == TEXT("E"))
+			{
+				for (int32 i = 2; i < X.Num(); ++i) { RealEnt.Add(FCString::Atof(*X[i])); }
+			}
+			else
+			{
+				const int32 N = X.Num() >= 2 ? FCString::Atoi(*X[1]) : 0;
+				for (int32 i = 0; i < N; ++i)
+				{
+					TArray<FString> P = Tok(Li++);
+					if (P.Num() >= 6)
+					{
+						RealLevel.Add(FCString::Atoi(*P[0]));
+						RealRooms.Add(FBox2D(FVector2D(FCString::Atof(*P[2]), FCString::Atof(*P[3])), FVector2D(FCString::Atof(*P[4]), FCString::Atof(*P[5]))));
+					}
+				}
+			}
+		}
+		if (T.Num() < 15)
+		{
+			continue;
+		}
+		FFpvWarBuildingSpec S;
+		if (!AFpvWarBuilding::ParseType(T[0], S.Type))
+		{
+			continue;
+		}
+		const FVector C(FCString::Atof(*T[1]), FCString::Atof(*T[2]), 0.0f);
+		const float Yaw = FCString::Atof(*T[3]);
+		const float Hx = FCString::Atof(*T[4]), Hy = FCString::Atof(*T[5]);
+		const float Ground = FCString::Atof(*T[6]), Top = FCString::Atof(*T[7]);
+		S.OpenMask = FCString::Atoi(*T[8]);
+		S.OsmTag = T[9];
+		S.Name = T[10] == TEXT("-") ? FString() : T[10].Replace(TEXT("_"), TEXT(" "));
+		S.Theme = T[11];
+		S.Primary = Hex(T[12]);
+		S.Secondary = Hex(T[13]);
+		S.Accent = Hex(T[14]);
+		S.Half = FVector2D(Hx, Hy);
+		S.bReal = true;
+		S.Seed = static_cast<int32>(GetTypeHash(MapName) ^ (k * 7919 + 17)) & 0x3fffffff;
+		S.RealRooms = RealRooms;
+		S.RealRoomLevel = RealLevel;
+		const FQuat Rot = FRotator(0.0f, Yaw, 0.0f).Quaternion();
+
+		// Skip blocks under a large loose structure (elevated road / bridge deck / canopy crossing the footprint).
+		{
+			TArray<FOverlapResult> Ov;
+			const float Zb = Ground + 250.0f;
+			const float Zt = FMath::Max(Top - 50.0f, Zb + 100.0f);
+			World->OverlapMultiByChannel(Ov, FVector(C.X, C.Y, (Zb + Zt) * 0.5f), Rot, ECC_WorldStatic,
+				FCollisionShape::MakeBox(FVector(FMath::Max(Hx - 40.0f, 50.0f), FMath::Max(Hy - 40.0f, 50.0f), (Zt - Zb) * 0.5f)), Q);
+			const float MaxExt = FMath::Max(Hx, Hy) * 1.3f + 500.0f;
+			bool bUnder = false;
+			for (const FOverlapResult& O : Ov)
+			{
+				const UStaticMeshComponent* Sm = Cast<UStaticMeshComponent>(O.GetComponent());
+				if (Sm && !Sm->IsA<UInstancedStaticMeshComponent>() && Sm->GetOwner() && !Sm->GetOwner()->IsA<AFpvWarBuilding>()
+					&& FMath::Max(Sm->Bounds.BoxExtent.X, Sm->Bounds.BoxExtent.Y) > MaxExt)
+				{
+					bUnder = true;
+					UE_LOG(LogTemp, Log, TEXT("FPV war: skipped real building '%s' (crossed by %s)"), *S.Name, *Sm->GetOwner()->GetName());
+					break;
+				}
+			}
+			if (bUnder)
+			{
+				continue;
+			}
+		}
+
+		// Remove the block's own instances (exact layout centres), remember them for restore.
+		const float Rr = FMath::Sqrt(Hx * Hx + Hy * Hy) + 300.0f;
+		const FBox Bx(FVector(C.X - Rr, C.Y - Rr, Ground - 600.0f), FVector(C.X + Rr, C.Y + Rr, Top + 3000.0f));
+		float BestFacade = 1.0e12f;
+		int32 Here = 0;
+		for (UInstancedStaticMeshComponent* Ism : MapIsms)
+		{
+			if (!Ism->Bounds.GetBox().Intersect(Bx))
+			{
+				continue;
+			}
+			TArray<int32> Idx = Ism->GetInstancesOverlappingBox(Bx, true);
+			TArray<int32> Kill;
+			TArray<FTransform> KillXf;
+			const FBox MeshBox = Ism->GetStaticMesh() ? Ism->GetStaticMesh()->GetBounds().GetBox() : FBox(FVector(-50.0), FVector(50.0));
+			for (int32 i : Idx)
+			{
+				FTransform Xf;
+				if (!Ism->GetInstanceTransform(i, Xf, true))
+				{
+					continue;
+				}
+				const FVector L = Xf.GetLocation();
+				if (!Centers.ContainsByPredicate([&](const FVector& Cc) { return FVector::DistSquared(L, Cc) < 36.0; }))
+				{
+					// Anything else (trees, neighbour parts) reaching into the interior volume goes too: 2D OBB test.
+					const FVector Wc = Xf.TransformPosition(MeshBox.GetCenter());
+					const FVector He = MeshBox.GetExtent() * Xf.GetScale3D().GetAbs();
+					const float Zlo = static_cast<float>(Wc.Z - He.Z), Zhi = static_cast<float>(Wc.Z + He.Z);
+					if (Zhi < Ground + 100.0f || Zlo > Top - 100.0f)
+					{
+						continue;
+					}
+					const FVector Lc = Rot.UnrotateVector(Wc - C);
+					const FVector Ax = Rot.UnrotateVector(Xf.GetRotation().GetAxisX()), Ay = Rot.UnrotateVector(Xf.GetRotation().GetAxisY());
+					const float Bx0 = Hx - 60.0f, By0 = Hy - 60.0f;
+					auto Sep = [&](const FVector2D& N) -> bool
+					{
+						const double Pc = FMath::Abs(Lc.X * N.X + Lc.Y * N.Y);
+						const double Ra = Bx0 * FMath::Abs(N.X) + By0 * FMath::Abs(N.Y);
+						const double Rb = He.X * FMath::Abs(Ax.X * N.X + Ax.Y * N.Y) + He.Y * FMath::Abs(Ay.X * N.X + Ay.Y * N.Y);
+						return Pc > Ra + Rb;
+					};
+					if (!Sep(FVector2D(1, 0)) && !Sep(FVector2D(0, 1)) && !Sep(FVector2D(Ax.X, Ax.Y).GetSafeNormal()) && !Sep(FVector2D(Ay.X, Ay.Y).GetSafeNormal()))
+					{
+						Kill.Add(i);
+						KillXf.Add(Xf);
+					}
+					continue;
+				}
+				for (const FVector& Cc : Centers)
+				{
+					if (FVector::DistSquared(L, Cc) < 36.0)
+					{
+						Kill.Add(i);
+						KillXf.Add(Xf);
+						const float D = static_cast<float>(FVector::Dist2D(L, C));
+						if (Xf.GetScale3D().Z * 100.0 > 300.0 && D < BestFacade)
+						{
+							BestFacade = D;
+							S.Facade = Ism->GetMaterial(0);
+						}
+						break;
+					}
+				}
+			}
+			TArray<int32> Order;
+			for (int32 i = 0; i < Kill.Num(); ++i) { Order.Add(i); }
+			Order.Sort([&](int32 A, int32 B) { return Kill[A] > Kill[B]; });
+			for (int32 o : Order)
+			{
+				FRemovedInst R;
+				R.Comp = Ism;
+				R.Xf = KillXf[o];
+				RemovedInstances.Add(R);
+				Ism->RemoveInstance(Kill[o]);
+				++Here;
+			}
+		}
+		Removed += Here;
+
+		// Loose map meshes (not instanced) poking into the footprint: building-sized parts are hidden too.
+		{
+			TArray<FOverlapResult> Ov;
+			const FVector Mid = FVector(C.X, C.Y, (Ground + Top) * 0.5f + 40.0f);
+			const FVector Ext(FMath::Max(Hx - 40.0f, 50.0f), FMath::Max(Hy - 40.0f, 50.0f), FMath::Max((Top - Ground) * 0.5f - 30.0f, 50.0f));
+			World->OverlapMultiByChannel(Ov, Mid, Rot, ECC_WorldStatic, FCollisionShape::MakeBox(Ext), Q);
+			const float MaxExt = FMath::Max(Hx, Hy) * 1.3f + 500.0f;
+			for (const FOverlapResult& O : Ov)
+			{
+				UStaticMeshComponent* Sm = Cast<UStaticMeshComponent>(O.GetComponent());
+				if (!Sm || Sm->IsA<UInstancedStaticMeshComponent>() || !Sm->GetOwner() || Sm->GetOwner()->IsA<AFpvWarBuilding>()
+					|| Sm->GetOwner()->IsA<AFpvWarAgent>() || Sm->GetOwner()->IsA<APawn>())
+				{
+					continue;
+				}
+				const FVector Be = Sm->Bounds.BoxExtent;
+				if (FMath::Max(Be.X, Be.Y) > MaxExt)
+				{
+					continue;
+				}
+				FHiddenMesh Hm;
+				Hm.Comp = Sm;
+				Hm.Collision = Sm->GetCollisionEnabled();
+				Hm.bVisible = Sm->IsVisible();
+				HiddenMeshes.Add(Hm);
+				Sm->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+				Sm->SetVisibility(false);
+				++Removed;
+			}
+		}
+
+		// Ground under the (now removed) block.
+		// Floor at the highest ground inside the footprint (terrain never pokes through the ground-floor slab).
+		float Gz = -1.0e9f;
+		for (int32 i = 0; i < 7; ++i)
+		{
+			for (int32 j = 0; j < 7; ++j)
+			{
+				const FVector Pt = FVector(C.X, C.Y, 0.0f) + Rot.RotateVector(FVector((i - 3) / 3.0f * (Hx - 40.0f), (j - 3) / 3.0f * (Hy - 40.0f), 0.0f));
+				FHitResult G;
+				if (World->LineTraceSingleByChannel(G, FVector(Pt.X, Pt.Y, Top + 200.0f), FVector(Pt.X, Pt.Y, Ground - 2000.0f), ECC_WorldStatic, Q)
+					&& FMath::Abs(G.ImpactPoint.Z - Ground) < 300.0f)
+				{
+					Gz = FMath::Max(Gz, static_cast<float>(G.ImpactPoint.Z));
+				}
+			}
+		}
+		Gz = Gz < -1.0e8f ? Ground : Gz + 2.0f;
+		S.Height = FMath::Max(Top - Gz, 500.0f);
+		S.Foundation = 150.0f;
+		const FVector Origin(C.X, C.Y, Gz);
+		auto ToW = [&](const FVector& L) { return Origin + Rot.RotateVector(L); };
+
+		// Street entrance: real OSM entrance first, else the clearest spot along the facade; small street props in
+		// the doorway approach are cleared away.
+		const float EntW = AFpvWarBuilding::EntranceWidth(S.Type);
+		const float Lim = FMath::Max(0.0f, Hx - EntW * 0.5f - 160.0f);
+		TArray<float> Cand = RealEnt;
+		for (float F : { 0.0f, -0.3f, 0.3f, -0.6f, 0.6f, -0.85f, 0.85f })
+		{
+			Cand.Add(F * Lim);
+		}
+		auto ApproachBlocked = [&](float X)
+		{
+			return World->OverlapBlockingTestByChannel(ToW(FVector(X, -Hy - 270.0f, 180.0f)), Rot, ECC_WorldStatic,
+				FCollisionShape::MakeBox(FVector(EntW * 0.5f, 230.0f, 130.0f)), Q);
+		};
+		float EX = FMath::Clamp(Cand[0], -Lim, Lim);
+		bool bClear = false;
+		for (float X : Cand)
+		{
+			X = FMath::Clamp(X, -Lim, Lim);
+			if (!ApproachBlocked(X))
+			{
+				EX = X;
+				bClear = true;
+				break;
+			}
+		}
+		if (!bClear)
+		{
+			// Remove small props (benches, poles, bins, kiosks) in front of the main candidate.
+			const FVector Pc = ToW(FVector(EX, -Hy - 270.0f, 180.0f));
+			const FBox Pb = FBox(Pc - FVector(EntW * 0.5f + 240.0f), Pc + FVector(EntW * 0.5f + 240.0f));
+			for (UInstancedStaticMeshComponent* Ism : MapIsms)
+			{
+				if (!Ism->Bounds.GetBox().Intersect(Pb) || !Ism->GetStaticMesh())
+				{
+					continue;
+				}
+				const FVector Ext = Ism->GetStaticMesh()->GetBounds().BoxExtent;
+				TArray<int32> Idx = Ism->GetInstancesOverlappingBox(Pb, true);
+				Idx.Sort([](int32 A, int32 B) { return A > B; });
+				for (int32 i : Idx)
+				{
+					FTransform Xf;
+					Ism->GetInstanceTransform(i, Xf, true);
+					const FVector Sz = Ext * Xf.GetScale3D().GetAbs() * 2.0;
+					if (Sz.GetMax() < 450.0 && Sz.Z < 600.0)
+					{
+						FRemovedInst R;
+						R.Comp = Ism;
+						R.Xf = Xf;
+						RemovedInstances.Add(R);
+						Ism->RemoveInstance(i);
+						++Props;
+					}
+				}
+			}
+			bClear = !ApproachBlocked(EX);
+		}
+		Moved += (RealEnt.Num() == 0 && FMath::Abs(EX) > 1.0f) ? 1 : 0;
+		Blocked += bClear ? 0 : 1;
+		S.EntranceX = { EX };
+		S.bRealEntrances = RealEnt.Num() > 0;
+		for (int32 i = 1; i < RealEnt.Num() && i < 3; ++i)
+		{
+			S.EntranceX.Add(FMath::Clamp(RealEnt[i], -Lim, Lim));
+		}
+		// No windows on a side whose outside is built up (party walls, close neighbours).
+		const float Hz = FMath::Max(S.Height - 450.0f, 100.0f);
+		auto SideBlocked = [&](const FVector& L, const FVector& Ext)
+		{
+			return World->OverlapBlockingTestByChannel(ToW(L), Rot, ECC_WorldStatic, FCollisionShape::MakeBox(Ext), Q);
+		};
+		if ((S.OpenMask & 2) && SideBlocked(FVector(0, Hy + 160.0f, 350.0f + Hz * 0.5f), FVector(Hx - 50.0f, 60.0f, Hz * 0.5f))) { S.OpenMask &= ~2; }
+		if ((S.OpenMask & 4) && SideBlocked(FVector(-Hx - 160.0f, 0, 350.0f + Hz * 0.5f), FVector(60.0f, Hy - 50.0f, Hz * 0.5f))) { S.OpenMask &= ~4; }
+		if ((S.OpenMask & 8) && SideBlocked(FVector(Hx + 160.0f, 0, 350.0f + Hz * 0.5f), FVector(60.0f, Hy - 50.0f, Hz * 0.5f))) { S.OpenMask &= ~8; }
+		if ((S.OpenMask & 1) && SideBlocked(FVector(0, -Hy - 160.0f, 350.0f + Hz * 0.5f), FVector(Hx - 50.0f, 60.0f, Hz * 0.5f))) { S.OpenMask &= ~1; }
+
+		FActorSpawnParameters Params;
+		Params.Owner = this;
+		Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		AFpvWarBuilding* B = World->SpawnActor<AFpvWarBuilding>(AFpvWarBuilding::StaticClass(), FTransform(Rot, Origin), Params);
+		if (!B)
+		{
+			continue;
+		}
+		B->BuildSpec(Kit, S);
+		B->bHotspot = Buildings.Num() < 3 || Rng.FRand() < 0.3f;
+		Buildings.Add(B);
+		TArray<TWeakObjectPtr<AFpvWarAgent>> Snapshot = Active;
+		for (const TWeakObjectPtr<AFpvWarAgent>& Wk : Snapshot)
+		{
+			AFpvWarAgent* Ag = Wk.Get();
+			if (Ag && !Ag->bIndoor && !Ag->bTarget && B->IsInside(Ag->GetActorLocation() + FVector(0, 0, 50.0f), -350.0f))
+			{
+				ReleaseAgent(Ag);
+			}
+		}
+		UE_LOG(LogTemp, Log, TEXT("FPV war: real building %d %s '%s' (%s, %s) %.0f x %.0f m, %d floors (%d furnished), %d map parts removed, entrance %+.0f m%s%s, open %d, %d instances, %d lights%s"),
+			Buildings.Num(), AFpvWarBuilding::TypeName(S.Type), *S.Name, *S.OsmTag, *S.Theme, Hx * 0.02f, Hy * 0.02f, B->GetFloors(), B->GetDetailFloorCount(), Here,
+			EX / 100.0f, S.bRealEntrances ? TEXT(" (OSM)") : TEXT(""), bClear ? TEXT("") : TEXT(" (approach blocked)"), S.OpenMask, B->GetInstanceCount(), B->GetLightCount(),
+			RealRooms.Num() > 0 ? *FString::Printf(TEXT(", %d OSM indoor rooms"), RealRooms.Num()) : TEXT(""));
+	}
+	bRealBuildings = Buildings.Num() > 0;
+	RealBuildingsMap = MapName;
+	UE_LOG(LogTemp, Log, TEXT("FPV war: %d real buildings made enterable on %s in %.0f ms (%d map parts removed, %d street props cleared, %d entrances moved, %d approaches blocked)"),
+		Buildings.Num(), *MapName, (FPlatformTime::Seconds() - T0) * 1000.0, Removed, Props, Moved, Blocked);
+	return bRealBuildings;
+}
+
+FString AFpvWarDirector::GetTargetBuildingLabel() const
+{
+	const AFpvWarAgent* T = Target.Get();
+	const AFpvWarBuilding* B = T ? T->Building.Get() : nullptr;
+	if (!T || !T->bIndoor || T->bWreck || !B)
+	{
+		return FString();
+	}
+	const FString Type = AFpvWarBuilding::TypeLabel(B->GetType());
+	FString Name = B->GetSpec().Name.ToUpper();
+	if (Name.Len() > 16)
+	{
+		Name = Name.Left(15).TrimEnd() + TEXT(".");
+	}
+	const FString Fl = B->GetFloors() <= 1 ? FString() : FString::Printf(TEXT(" · %dF"), T->Floor + 1);
+	return Name.IsEmpty() ? Type + Fl : FString::Printf(TEXT("%s · %s%s"), *Name, *Type, *Fl);
 }
 
 AFpvWarBuilding* AFpvWarDirector::PlaceBuilding(const FVector& Center, float MinR, float MaxR, bool bCompact, float MaxSlope)
@@ -3681,7 +4174,20 @@ void AFpvWarDirector::RebalanceIndoor()
 		{
 			continue;
 		}
-		B->WantIndoor = FMath::RoundToInt(WantIndoorBase * (B->bHotspot ? 1.3f : 1.0f));
+		B->WantIndoor = FMath::RoundToInt(WantIndoorBase * (B->bHotspot ? 1.3f : 1.0f) * FMath::Clamp(B->GetDetailFloorCount() / 3.0f, 1.0f, 1.8f));
+		if (bRealBuildings)
+		{
+			// Real cities hold a dozen+ buildings: only those near the drone, the hunt zone or the target are populated.
+			const AFpvDronePawn* Pw = Pawn.Get();
+			const AFpvWarAgent* Tg = Target.Get();
+			float D = static_cast<float>(FVector::Dist2D(B->GetActorLocation(), ZoneCenter));
+			if (Pw) { D = FMath::Min(D, static_cast<float>(FVector::Dist2D(B->GetActorLocation(), Pw->GetActorLocation()))); }
+			if (Tg) { D = FMath::Min(D, static_cast<float>(FVector::Dist2D(B->GetActorLocation(), Tg->GetActorLocation()))); }
+			if (!bIndoorLodAll && D > 35000.0f + B->GetRadius())
+			{
+				B->WantIndoor = 0;
+			}
+		}
 		int32 Have = 0;
 		TArray<AFpvWarAgent*> Mine;
 		for (const TWeakObjectPtr<AFpvWarAgent>& W : Active)
@@ -3714,7 +4220,24 @@ bool AFpvWarDirector::SpawnIndoorTarget(AFpvWarBuilding* B, int32 ForceFloor)
 		return false;
 	}
 	const int32 Floors = B->GetFloors();
-	const int32 Floor = ForceFloor >= 0 ? FMath::Min(ForceFloor, Floors - 1) : (Rng.FRand() < 0.7f ? Rng.RandRange(1, Floors - 1) : 0);
+	// Floors with a fit-out (towers furnish only some storeys): prefer the upper ones.
+	TArray<int32> Detail;
+	for (int32 f = 0; f < Floors; ++f)
+	{
+		if (B->IsDetailFloor(f))
+		{
+			Detail.Add(f);
+		}
+	}
+	int32 Floor = 0;
+	if (ForceFloor >= 0)
+	{
+		Floor = FMath::Min(ForceFloor, Floors - 1);
+	}
+	else if (Detail.Num() > 0)
+	{
+		Floor = (Detail.Num() > 1 && Rng.FRand() < 0.7f) ? Detail[Rng.RandRange(1, Detail.Num() - 1)] : Detail[0];
+	}
 	TArray<int32> Rooms;
 	for (int32 i = 0; i < B->GetRooms().Num(); ++i)
 	{
@@ -3984,7 +4507,7 @@ void AFpvWarDirector::SelfTestWorld(FString& Out, int32& Pass, int32& Total)
 		Lights += B->GetLightCount();
 		for (const FFpvWarOpening& O : B->GetOpenings())
 		{
-			if (O.Kind == EFpvWarOpeningKind::Skylight)
+			if (O.Kind != EFpvWarOpeningKind::Entrance && !(O.Kind == EFpvWarOpeningKind::Window && !O.bGlazed))
 			{
 				continue;
 			}
@@ -4011,20 +4534,156 @@ void AFpvWarDirector::SelfTestWorld(FString& Out, int32& Pass, int32& Total)
 			ShaftOk += World->SweepTestByChannel(B->LocalToWorld(From, F, 220.0f), B->LocalToWorld(Sc, F, 220.0f), FQuat::Identity, ECC_WorldStatic, FCollisionShape::MakeSphere(25.0f), Q) ? 0 : 1;
 		}
 	}
-	Check(TEXT("buildings"), Buildings.Num() >= 2);
+	// Real maps: every enterable building is one of the city's own (0 fake lots), several archetypes.
+	const bool bRealMap = FPaths::FileExists(FPaths::Combine(FPaths::ProjectContentDir(), TEXT("WarData"), FString::Printf(TEXT("Buildings_%s.txt"), *MapName)));
+	int32 RealN = 0, FakeN = 0, TallFloors = 0;
+	TSet<int32> TypesSeen;
+	FString TypeList;
+	for (const AFpvWarBuilding* B : Buildings)
+	{
+		if (IsValid(B))
+		{
+			(B->GetSpec().bReal ? RealN : FakeN) += 1;
+			TypesSeen.Add(static_cast<int32>(B->GetType()));
+			TallFloors = FMath::Max(TallFloors, B->GetFloors());
+			TypeList += FString::Printf(TEXT("%s%s/%dF"), TypeList.IsEmpty() ? TEXT("") : TEXT(" "), AFpvWarBuilding::TypeLabel(B->GetType()), B->GetFloors());
+		}
+	}
+	if (bRealMap)
+	{
+		Check(TEXT("real-buildings"), RealN >= 6 && FakeN == 0);
+		Check(TEXT("archetypes"), TypesSeen.Num() >= 4);
+	}
+	else
+	{
+		Check(TEXT("buildings"), Buildings.Num() >= 2);
+	}
 	Check(TEXT("doorways"), OpenTotal > 0 && OpenOk == OpenTotal);
 	Check(TEXT("shafts"), ShaftTotal > 0 && ShaftOk == ShaftTotal);
+	UE_LOG(LogTemp, Log, TEXT("FPV war selftest: %s enterable buildings: %d real, %d fake, %d archetypes, tallest %d floors: %s"),
+		*MapName, RealN, FakeN, TypesSeen.Num(), TallFloors, *TypeList);
+
+	// ---- lobby -> shaft -> top floor flight path, every building.
+	int32 PathOk = 0, PathTotal = 0;
+	FString PathFail;
+	for (const AFpvWarBuilding* B : Buildings)
+	{
+		if (!IsValid(B))
+		{
+			continue;
+		}
+		const TArray<FVector>& LP = B->GetLobbyToTopPath();
+		bool bOk = LP.Num() >= 4;
+		for (int32 i = 0; i + 1 < LP.Num() && bOk; ++i)
+		{
+			FHitResult H;
+			if (World->SweepSingleByChannel(H, B->LocalToWorld3(LP[i]), B->LocalToWorld3(LP[i + 1]), FQuat::Identity, ECC_WorldStatic, FCollisionShape::MakeSphere(22.0f), Q))
+			{
+				bOk = false;
+				if (PathFail.IsEmpty())
+				{
+					PathFail = FString::Printf(TEXT("%s seg %d by %s"), AFpvWarBuilding::TypeName(B->GetType()), i, H.GetComponent() ? *H.GetComponent()->GetName() : TEXT("?"));
+				}
+			}
+		}
+		++PathTotal;
+		PathOk += bOk ? 1 : 0;
+	}
+	Check(TEXT("lobby-to-top"), PathTotal > 0 && PathOk == PathTotal);
+	UE_LOG(LogTemp, Log, TEXT("FPV war selftest: %s lobby->shaft->top sweeps clear %d/%d (tallest %d floors)%s"), *MapName, PathOk, PathTotal, TallFloors,
+		PathFail.IsEmpty() ? TEXT("") : *FString::Printf(TEXT(" (blocked: %s)"), *PathFail));
+
+	// ---- glass: without the blade a pane stops the drone and stays; with the blade it shatters, no crash.
+	if (AFpvDronePawn* P = Pawn.Get())
+	{
+		int32 BlockOk = 0, BreakOk = 0, Tried = 0;
+		FString GlassLog;
+		TArray<TPair<AFpvWarBuilding*, int32>> Picks;
+		AFpvWarBuilding* TallB = nullptr;
+		for (AFpvWarBuilding* B : Buildings)
+		{
+			if (IsValid(B) && (!TallB || B->GetFloors() > TallB->GetFloors()))
+			{
+				TallB = B;
+			}
+		}
+		// Highest pane of the tallest building first, then one upper-floor pane per building.
+		if (TallB)
+		{
+			int32 Best = -1;
+			for (int32 i = 0; i < TallB->GetOpenings().Num(); ++i)
+			{
+				const FFpvWarOpening& O = TallB->GetOpenings()[i];
+				if (O.Kind == EFpvWarOpeningKind::Window && O.bGlazed && !O.bBroken && (Best < 0 || O.Center.Z > TallB->GetOpenings()[Best].Center.Z))
+				{
+					Best = i;
+				}
+			}
+			if (Best >= 0) { Picks.Add(TPair<AFpvWarBuilding*, int32>(TallB, Best)); }
+		}
+		for (AFpvWarBuilding* B : Buildings)
+		{
+			if (!IsValid(B))
+			{
+				continue;
+			}
+			for (int32 i = 0; i < B->GetOpenings().Num(); ++i)
+			{
+				const FFpvWarOpening& O = B->GetOpenings()[i];
+				if (O.Kind == EFpvWarOpeningKind::Window && O.bGlazed && O.Floor >= 1 && (B != TallB || O.Floor < B->GetFloors() - 1))
+				{
+					Picks.Add(TPair<AFpvWarBuilding*, int32>(B, i));
+					break;
+				}
+			}
+		}
+		for (const TPair<AFpvWarBuilding*, int32>& Pk : Picks)
+		{
+			AFpvWarBuilding* B = Pk.Key;
+			const FFpvWarOpening O = B->GetOpenings()[Pk.Value];
+			const FVector C = B->LocalToWorld3(O.Center);
+			const FVector N = B->DirToWorld(O.Normal);
+			const FVector From = C + N * 200.0f, To = C - N * 250.0f;
+			const int32 Glass0 = B->GetGlassCount();
+			FVector V = -N * 1500.0f;
+			FHitResult H;
+			int32 Sh = 0;
+			const bool bHitA = P->SweepWithGlass(From, To, V, H, false, &Sh);
+			if (!bHitA || !AFpvWarBuilding::IsGlassHit(H) || H.GetActor() != B)
+			{
+				continue; // something else outside (neighbour, tree): not a pane test
+			}
+			++Tried;
+			const bool bA = Sh == 0 && B->GetGlassCount() == Glass0;
+			V = -N * 1500.0f;
+			const bool bHitB = P->SweepWithGlass(From, To, V, H, true, &Sh);
+			const bool bB = !bHitB && Sh >= 1 && B->GetGlassCount() == Glass0 - Sh && V.Size() > 1500.0f * 0.8f;
+			BlockOk += bA ? 1 : 0;
+			BreakOk += bB ? 1 : 0;
+			if (GlassLog.Len() < 400)
+			{
+				GlassLog += FString::Printf(TEXT(" %s/%dF:%s%s"), AFpvWarBuilding::TypeLabel(B->GetType()), O.Floor + 1, bA ? TEXT("block") : TEXT("BLOCK-FAIL"),
+					bB ? TEXT("+shatter") : *FString::Printf(TEXT("+SHATTER-FAIL(%s)"), bHitB && H.GetComponent() ? *H.GetComponent()->GetName() : TEXT("-")));
+			}
+			B->RepairGlass();
+		}
+		Check(TEXT("glass-no-blade"), Tried > 0 && BlockOk == Tried);
+		Check(TEXT("glass-blade"), Tried > 0 && BreakOk == Tried);
+		UE_LOG(LogTemp, Log, TEXT("FPV war selftest: %s glass panes tested %d: no-blade blocked %d, blade shattered (no crash) %d;%s"), *MapName, Tried, BlockOk, BreakOk, *GlassLog);
+	}
 	UE_LOG(LogTemp, Log, TEXT("FPV war selftest: %s buildings %d (%d instances, %d lights): openings clear %d/%d%s, shaft sweeps clear %d/%d"),
 		*MapName, Buildings.Num(), Instances, Lights, OpenOk, OpenTotal, FirstBlocked.IsEmpty() ? TEXT("") : *FString::Printf(TEXT(" (blocked: %s)"), *FirstBlocked), ShaftOk, ShaftTotal);
 
-	// ---- indoor civilians: 8 s of walking room to room, then floors / walls / bounds.
+	// ---- indoor civilians: 8 s of walking room to room, then floors / walls / bounds (every building populated).
+	bIndoorLodAll = true;
+	RebalanceIndoor();
 	for (int32 i = 0; i < 160; ++i)
 	{
 		UpdateAgents(0.05f, false);
 	}
 	int32 IndoorN = 0, Clip = 0, OutOfBounds = 0, MaxFloors = 0, Moving = 0;
 	float MaxFloorErr = 0.0f;
-	TMap<const AFpvWarBuilding*, int32> FloorMask;
+	TMap<const AFpvWarBuilding*, int64> FloorMask;
 	for (const TWeakObjectPtr<AFpvWarAgent>& W : Active)
 	{
 		const AFpvWarAgent* A = W.Get();
@@ -4034,15 +4693,26 @@ void AFpvWarDirector::SelfTestWorld(FString& Out, int32& Pass, int32& Total)
 			continue;
 		}
 		++IndoorN;
-		FloorMask.FindOrAdd(B) |= 1 << A->Floor;
+		FloorMask.FindOrAdd(B) |= int64(1) << FMath::Min(A->Floor, 62);
 		Moving += A->Speed > 20.0f ? 1 : 0;
 		const FVector L = A->GetActorLocation();
 		FHitResult G;
 		const float Err = GroundBelow(L, 120.0f, 300.0f, G) ? FMath::Abs(static_cast<float>(G.ImpactPoint.Z - L.Z)) : 999.0f;
 		MaxFloorErr = FMath::Max(MaxFloorErr, Err);
-		if (World->OverlapBlockingTestByChannel(L + FVector(0.0f, 0.0f, 100.0f), FQuat::Identity, ECC_WorldStatic, FCollisionShape::MakeCapsule(26.0f, 76.0f), Q))
+		const FVector2D Dl = B->WorldToLocal(L);
+		if (Err >= 1.0f && Err < 999.0f)
+		{
+			UE_LOG(LogTemp, Warning, TEXT("FPV war selftest: floor err %.1f cm in %s F%d at local (%.0f, %.0f) on %s"), Err, *B->GetName(), A->Floor, Dl.X, Dl.Y,
+				G.GetComponent() ? *G.GetComponent()->GetName() : TEXT("?"));
+		}
+		TArray<FOverlapResult> Ov;
+		if (World->OverlapMultiByChannel(Ov, L + FVector(0.0f, 0.0f, 100.0f), FQuat::Identity, ECC_WorldStatic, FCollisionShape::MakeCapsule(26.0f, 76.0f), Q))
 		{
 			++Clip;
+			const UPrimitiveComponent* Oc = nullptr;
+			for (const FOverlapResult& O : Ov) { if (O.bBlockingHit) { Oc = O.GetComponent(); break; } }
+			UE_LOG(LogTemp, Warning, TEXT("FPV war selftest: clip in %s (%s) F%d at local (%.0f, %.0f) z %.0f on %s/%s mat %s"), *B->GetName(), AFpvWarBuilding::TypeLabel(B->GetType()), A->Floor, Dl.X, Dl.Y, L.Z - B->GetActorLocation().Z,
+				Oc && Oc->GetOwner() ? *Oc->GetOwner()->GetName() : TEXT("?"), Oc ? *Oc->GetName() : TEXT("?"), Oc && Oc->GetMaterial(0) ? *Oc->GetMaterial(0)->GetName() : TEXT("?"));
 		}
 		// Inside a walk rect, or on the straight line through a doorway of this floor.
 		const FVector2D Lp = B->WorldToLocal(L);
@@ -4057,13 +4727,14 @@ void AFpvWarDirector::SelfTestWorld(FString& Out, int32& Pass, int32& Total)
 		}
 		OutOfBounds += bIn ? 0 : 1;
 	}
-	for (const TPair<const AFpvWarBuilding*, int32>& KV : FloorMask)
+	for (const TPair<const AFpvWarBuilding*, int64>& KV : FloorMask)
 	{
 		MaxFloors = FMath::Max(MaxFloors, FMath::CountBits64((KV.Value)));
 	}
 	Check(TEXT("indoor-crowd"), IndoorN >= 10 && MaxFloors >= 2);
 	Check(TEXT("indoor-floor"), MaxFloorErr < 1.0f);
 	Check(TEXT("indoor-walls"), Clip == 0 && OutOfBounds == 0);
+	bIndoorLodAll = false;
 	UE_LOG(LogTemp, Log, TEXT("FPV war selftest: %s indoor civilians %d (%d walking) on up to %d floors per building, floor error max %.1f cm, wall clipping %d, out of bounds %d"),
 		*MapName, IndoorN, Moving, MaxFloors, MaxFloorErr, Clip, OutOfBounds);
 
@@ -4088,10 +4759,15 @@ void AFpvWarDirector::SelfTestWorld(FString& Out, int32& Pass, int32& Total)
 		}
 		const EFpvWarState SavedState = State;
 		State = EFpvWarState::Hunting;
-		const bool bSpawned = SpawnIndoorTarget(Tall, Tall->GetFloors() - 1);
+		int32 TopDetail = Tall->GetFloors() - 1;
+		while (TopDetail > 0 && !Tall->IsDetailFloor(TopDetail))
+		{
+			--TopDetail;
+		}
+		const bool bSpawned = SpawnIndoorTarget(Tall, TopDetail);
 		AFpvWarAgent* T = Target.Get();
 		int32 Fl = -1;
-		const bool bIndoor = bSpawned && T && IsTargetIndoor(Fl) && Fl == Tall->GetFloors() - 1;
+		const bool bIndoor = bSpawned && T && IsTargetIndoor(Fl) && Fl == TopDetail;
 		Check(TEXT("indoor-target"), bIndoor);
 		if (bIndoor)
 		{
@@ -4116,7 +4792,10 @@ void AFpvWarDirector::SelfTestWorld(FString& Out, int32& Pass, int32& Total)
 			Check(TEXT("indoor-collateral"), Civ && ClassifyPoint(Civ->GetBodyCenter(), true) == EFpvWarContact::Collateral);
 			// Flee: the drone "appears" 1.5 m away; the target runs room to room but stays on its floor, inside.
 			const FVector Start = T->GetActorLocation();
-			const FVector FakeDrone = Start + FVector(150.0f, 0.0f, 50.0f);
+			// Drone on the outer side (it came in from the facade), so the target runs into the floor plate.
+			FVector Out = (Start - Tall->GetActorLocation()) * FVector(1.0f, 1.0f, 0.0f);
+			Out = Out.SizeSquared() > 1.0 ? Out.GetSafeNormal() : FVector(1.0f, 0.0f, 0.0f);
+			const FVector FakeDrone = Start + Out * 150.0f + FVector(0.0f, 0.0f, 50.0f);
 			for (int32 i = 0; i < 100; ++i)
 			{
 				UpdateIndoorAgent(T, 0.05f, FakeDrone, false);
@@ -4124,7 +4803,7 @@ void AFpvWarDirector::SelfTestWorld(FString& Out, int32& Pass, int32& Total)
 			const float Fled = static_cast<float>(FVector::Dist2D(T->GetActorLocation(), Start)) / 100.0f;
 			const bool bSameFloor = T->Floor == Fl && FMath::Abs(T->GetActorLocation().Z - Tall->FloorWorldZ(Fl)) < 1.0f && Tall->IsInside(T->GetActorLocation(), 20.0f);
 			Check(TEXT("indoor-flee"), Fled > 2.0f && bSameFloor && T->bFleeing);
-			TargetInfo = FString::Printf(TEXT("TARGET: PERSON (INDOOR %dF)  %.0f m, entry %s %.0f m, fled %.1f m on its floor %s"), Fl + 1, DistM,
+			TargetInfo = FString::Printf(TEXT("TARGET: PERSON (%s)  %.0f m, entry %s %.0f m, fled %.1f m on its floor %s"), *GetTargetBuildingLabel(), DistM,
 				bEntry ? *EL : TEXT("-"), bEntry && P ? FVector::Dist(EP, P->GetActorLocation()) / 100.0f : 0.0f, Fled, bSameFloor ? TEXT("ok") : TEXT("FAIL"));
 		}
 		State = SavedState;

@@ -20,6 +20,7 @@
 #include "Misc/Parse.h"
 #include "FpvRunDirector.h"
 #include "FpvWarDirector.h"
+#include "FpvWarBuilding.h"
 #include "FpvSynth.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/TextureRenderTarget2D.h"
@@ -1202,12 +1203,9 @@ void AFpvDronePawn::ApplySimulationToActor(const FpvState& State)
 	FVector Velocity(State.velocity.x * 100.0f, -State.velocity.y * 100.0f, State.velocity.z * 100.0f);
 	const FQuat NewRotation = RustToUnrealRotation(State.orientation);
 
-	FCollisionQueryParams QueryParams(SCENE_QUERY_STAT(FpvDroneSweep), false, this);
-	const FCollisionShape Shape = FCollisionShape::MakeSphere(CollisionRadius);
-
 	FHitResult Hit;
-	const bool bHit = GetWorld() && GetWorld()->SweepSingleByChannel(
-		Hit, From, To, FQuat::Identity, ECC_WorldStatic, Shape, QueryParams);
+	const bool bShatter = IsBladeDeployed() && IsWarMode() && DroneState == EFpvDroneState::Armed;
+	const bool bHit = SweepWithGlass(From, To, Velocity, Hit, bShatter);
 
 	// A sweep that starts touching a surface reports a hit even when moving away from it; let those through.
 	const bool bLeavingContact = bHit && Hit.bStartPenetrating && Hit.PenetrationDepth < 1.0f
@@ -1267,6 +1265,42 @@ void AFpvDronePawn::ApplySimulationToActor(const FpvState& State)
 	SimLocation = To;
 	SimRotation = NewRotation;
 	CurrentVelocity = Velocity;
+}
+
+bool AFpvDronePawn::SweepWithGlass(const FVector& From, const FVector& To, FVector& InOutVelocity, FHitResult& OutHit, bool bShatter, int32* OutShattered)
+{
+	UWorld* World = GetWorld();
+	if (OutShattered)
+	{
+		*OutShattered = 0;
+	}
+	if (!World)
+	{
+		return false;
+	}
+	FCollisionQueryParams QueryParams(SCENE_QUERY_STAT(FpvDroneSweep), false, this);
+	const FCollisionShape Shape = FCollisionShape::MakeSphere(CollisionRadius);
+	for (int32 Pass = 0; Pass < 5; ++Pass)
+	{
+		OutHit = FHitResult();
+		if (!World->SweepSingleByChannel(OutHit, From, To, FQuat::Identity, ECC_WorldStatic, Shape, QueryParams))
+		{
+			return false;
+		}
+		// Blade out: the pane breaks instead of stopping the quad, then sweep again past it.
+		if (bShatter && Pass < 4 && AFpvWarBuilding::IsGlassHit(OutHit) && AFpvWarBuilding::TryShatter(OutHit, InOutVelocity))
+		{
+			InOutVelocity *= 0.93f;
+			AddCameraKick(0.3f);
+			if (OutShattered)
+			{
+				++*OutShattered;
+			}
+			continue;
+		}
+		return OutHit.bBlockingHit;
+	}
+	return OutHit.bBlockingHit;
 }
 
 void AFpvDronePawn::UpdateCameraOrientation()

@@ -11,6 +11,7 @@ class UStaticMeshComponent;
 class UMaterialInterface;
 class UMaterialInstanceDynamic;
 class USoundBase;
+class UInstancedStaticMeshComponent;
 class AFpvWarBuilding;
 
 /** What a War Mode agent is: a person, a car or a van (targets and civilians alike). */
@@ -432,6 +433,10 @@ public:
 	bool GetEntryHint(FVector& OutPoint, FString& OutLabel) const;
 	bool HasRoadGraph() const { return Roads.IsValid(); }
 	int32 GetBuildingCount() const { return Buildings.Num(); }
+	/** HUD tag for an indoor target's building: "MALL · 3F", "KEY FOOD · MARKET · 1F", "WAREHOUSE". Empty when outdoor. */
+	FString GetTargetBuildingLabel() const;
+	/** True when this map's enterable buildings are its own real buildings (converted in place). */
+	bool UsesRealBuildings() const { return bRealBuildings; }
 
 private:
 	void HandleDroneReset();
@@ -487,7 +492,28 @@ private:
 	bool CarriagewayPoint(const FVector& Pos, FVector& Out) const;
 
 	// Buildings and indoor people.
-	void ClearBuildings();
+	/** bForce: destroy even real (converted) buildings and put the map's original instances back. */
+	void ClearBuildings(bool bForce = false);
+	/** Turn the real map buildings listed in WarData/Buildings_<Map>.txt into enterable interiors in place. */
+	bool ConvertRealBuildings();
+	void RestoreRealInstances();
+	struct FHiddenMesh
+	{
+		TWeakObjectPtr<class UStaticMeshComponent> Comp;
+		TEnumAsByte<ECollisionEnabled::Type> Collision = ECollisionEnabled::QueryAndPhysics;
+		bool bVisible = true;
+	};
+	TArray<FHiddenMesh> HiddenMeshes;
+	struct FRemovedInst
+	{
+		TWeakObjectPtr<UInstancedStaticMeshComponent> Comp;
+		FTransform Xf;
+	};
+	TArray<FRemovedInst> RemovedInstances;
+	bool bRealBuildings = false;
+	FString RealBuildingsMap;
+	bool bIndoorLodAll = false;
+	float IndoorLodTimer = 0.0f;
 	AFpvWarBuilding* PlaceBuilding(const FVector& Center, float MinR, float MaxR, bool bCompact = false, float MaxSlope = 300.0f);
 	void SpawnIndoorPopulation(AFpvWarBuilding* B, int32 Count);
 	void RebalanceIndoor();

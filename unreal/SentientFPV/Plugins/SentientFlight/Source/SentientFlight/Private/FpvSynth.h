@@ -137,4 +137,20 @@ namespace FpvSynth
 		UGameplayStatics::PlaySound2D(Context, Wave, Volume);
 		return Wave;
 	}
+	/** Window pane shattering: bright crack transient, a spray of high glassy pings, then tinkling debris. */
+	inline TArray<FVoice> GlassShatter()
+	{
+		TArray<FVoice> V;
+		V.Add(Noise(0.0f, 0.05f, 0.85f, 40.0f, 1.0f));
+		V.Add(Noise(0.0f, 0.35f, 0.45f, 9.0f, 0.75f));
+		V.Add(Sweep(5200.0f, 3100.0f, 0.0f, 0.12f, 0.18f, 22.0f, EWave::Square));
+		static const float Pings[] = { 3520.0f, 4410.0f, 2960.0f, 5280.0f, 3950.0f, 6100.0f, 3300.0f, 4700.0f, 2700.0f, 5600.0f, 4100.0f, 3150.0f };
+		for (int32 i = 0; i < UE_ARRAY_COUNT(Pings); ++i)
+		{
+			const float T = 0.015f + i * 0.035f + (i % 3) * 0.012f;
+			V.Add(Tone(Pings[i], T, 0.18f, 0.16f - i * 0.008f, 18.0f));
+		}
+		V.Add(Noise(0.12f, 0.45f, 0.12f, 6.0f, 0.9f));
+		return V;
+	}
 }
