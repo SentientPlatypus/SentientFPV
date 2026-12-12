@@ -1067,7 +1067,32 @@ TSharedRef<SWidget> SFpvMenuRoot::BuildInputTest()
 		]
 		+ SVerticalBox::Slot().AutoHeight().Padding(FMargin(0.0f, 10.0f, 0.0f, 0.0f))
 		[
-			FpvLabel(TEXT("Radio: move sticks, flip switches (a channel shows up once it moves). No radio: W A S D, Q E, Space / Shift, or an Xbox pad. "
+			SNew(STextBlock)
+			.Text_Lambda([WP]()
+			{
+				const UFpvInputManager* In = FpvGetInput(WP);
+				if (!In || !In->GetRadioView().bValid || In->GetRadioView().DeviceKind == 0)
+				{
+					return FText::FromString(TEXT("HID: no radio / gamepad detected."));
+				}
+				const FFpvRadioView& V = In->GetRadioView();
+				const int32 Axes = static_cast<int32>(FMath::CountBits(V.AxisSeenMask));
+				const int32 Btns = static_cast<int32>(FMath::CountBits(V.ButtonsSeenMask));
+				FString Msg = FString::Printf(TEXT("HID: %s   |   %d axes, %d buttons reported"), V.HidSummary.IsEmpty() ? TEXT("?") : *V.HidSummary, Axes, Btns);
+				if (V.DeviceKind == 1 && Axes <= 5 && Btns == 0)
+				{
+					Msg += TEXT("
+The radio only sends sticks + a few channels. Switches only reach the PC if they are mixed onto a channel: in the radio's MIXER add SA..SH to CH5..CH8 (and CH9+ show up as buttons).");
+				}
+				return FText::FromString(Msg);
+			})
+			.Font(FpvMenuStyle::Font(11))
+			.ColorAndOpacity(FpvMenuStyle::Dim)
+			.AutoWrapText(true)
+		]
+		+ SVerticalBox::Slot().AutoHeight().Padding(FMargin(0.0f, 6.0f, 0.0f, 0.0f))
+		[
+			FpvLabel(TEXT("Radio: move sticks, flip switches (every channel the radio sends is listed; only ones mixed on the radio move). No radio: W A S D, Q E, Space / Shift, or an Xbox pad. "
 				"Menus are observe-only for arm / reset: nothing arms or resets here."), 11)
 		],
 		0.97f);

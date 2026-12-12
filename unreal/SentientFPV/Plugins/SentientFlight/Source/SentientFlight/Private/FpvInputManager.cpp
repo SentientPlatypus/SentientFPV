@@ -694,6 +694,7 @@ void UFpvInputManager::RefreshRadioView()
 	RadioView.bValid = true;
 	RadioView.DeviceKind = static_cast<int32>(Snap.device_kind);
 	RadioView.DeviceName = FpvTakeCString(fpv_input_active_device_name(InputHandle));
+	RadioView.HidSummary = FpvTakeCString(fpv_input_hid_summary(InputHandle));
 	RadioView.AxisCount = static_cast<int32>(Snap.axis_count);
 	RadioView.AxisSeenMask = Snap.axis_seen_mask;
 	for (int32 i = 0; i < 16; ++i)

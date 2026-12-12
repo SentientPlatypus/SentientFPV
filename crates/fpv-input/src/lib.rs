@@ -4,6 +4,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 pub mod radio;
+#[cfg(windows)]
+mod wgi_raw;
 pub use radio::{
     ArmBlock, ArmCommand, ArmLogic, AuxSource, AuxSwitch, RadioConfig, RawChannels, RisingEdge, MAX_AXES, MAX_BUTTONS,
 };
@@ -364,6 +366,13 @@ pub struct InputManager {
     ui_mode: bool,
     aux: AuxStatus,
     active_name: String,
+    /// Windows: direct HID reader for the active radio (all axes / buttons from frame one).
+    #[cfg(windows)]
+    wgi: Option<wgi_raw::WgiRadio>,
+    #[cfg(windows)]
+    wgi_retry: u32,
+    /// What the direct reader / gilrs says the device declares, for logs and the input test.
+    hid_summary: String,
 }
 
 /// Result of the last AUX evaluation, for the HUD and the RADIO tab.
@@ -438,6 +447,11 @@ impl InputManager {
             ui_mode: false,
             aux: AuxStatus::default(),
             active_name: String::new(),
+            #[cfg(windows)]
+            wgi: None,
+            #[cfg(windows)]
+            wgi_retry: 0,
+            hid_summary: String::new(),
         })
     }
     
@@ -502,6 +516,12 @@ impl InputManager {
             self.raw = RawChannels::default();
             self.aux = AuxStatus::default();
             self.active_name.clear();
+            self.hid_summary.clear();
+            #[cfg(windows)]
+            {
+                self.wgi = None;
+                self.wgi_retry = 0;
+            }
             return None;
         };
 
@@ -513,6 +533,12 @@ impl InputManager {
             self.raw = RawChannels::default();
             self.aux = AuxStatus::default();
             self.active_name = self.gilrs.gamepad(id).name().to_string();
+            self.hid_summary.clear();
+            #[cfg(windows)]
+            {
+                self.wgi = None;
+                self.wgi_retry = 0;
+            }
         }
         self.active_id = Some(id);
         self.active_kind = kind;
@@ -568,6 +594,11 @@ impl InputManager {
         if !ui {
             self.pending_events = 0;
         }
+    }
+
+    /// What the radio declares ("WGI HID 0483:5710: 8 axes / 24 buttons / 0 hats") or how it is read.
+    pub fn hid_summary(&self) -> &str {
+        &self.hid_summary
     }
 
     pub fn active_device_name(&self) -> &str {
@@ -749,7 +780,14 @@ impl InputManager {
                         self.state.mode
                     };
                     
-                    self.raw = read_raw_channels(&gamepad);
+                    self.raw = Self::read_channels(
+                        &gamepad,
+                        #[cfg(windows)]
+                        &mut self.wgi,
+                        #[cfg(windows)]
+                        &mut self.wgi_retry,
+                        &mut self.hid_summary,
+                    );
                     self.state = InputState {
                         sticks: [throttle_normalized, roll, pitch, yaw],
                         armed,
@@ -759,6 +797,45 @@ impl InputManager {
                 }
             }
         }
+    }
+
+    /// Every channel the device reports. On Windows the radio's HID report is read directly (all axes,
+    /// buttons and hats, current values from the first frame); anywhere else, or if that fails, from
+    /// what gilrs has seen move.
+    fn read_channels(
+        gp: &Gamepad,
+        #[cfg(windows)] wgi: &mut Option<wgi_raw::WgiRadio>,
+        #[cfg(windows)] wgi_retry: &mut u32,
+        hid_summary: &mut String,
+    ) -> RawChannels {
+        #[cfg(windows)]
+        {
+            if wgi.is_none() {
+                if *wgi_retry > 0 {
+                    *wgi_retry -= 1;
+                } else if let (Some(v), Some(p)) = (gp.vendor_id(), gp.product_id()) {
+                    *wgi = wgi_raw::WgiRadio::open(v, p);
+                    if let Some(w) = wgi.as_ref() {
+                        *hid_summary = w.describe();
+                    } else {
+                        *wgi_retry = 120;
+                    }
+                }
+            }
+            if let Some(w) = wgi.as_mut() {
+                match w.read() {
+                    Some(raw) => return raw,
+                    None => {
+                        *wgi = None;
+                        *wgi_retry = 30;
+                    }
+                }
+            }
+        }
+        if hid_summary.is_empty() {
+            *hid_summary = "gilrs (channels appear once they move)".to_string();
+        }
+        read_raw_channels(gp)
     }
 
     fn read_axis(&self, gamepad: &Gamepad, axis: usize) -> f32 {
@@ -831,6 +908,14 @@ impl InputManager {
                     DeviceKind::Gamepad => "gamepad",
                     DeviceKind::None => "none",
                 };
+                #[cfg(windows)]
+                {
+                    if let (Some(v), Some(p)) = (gamepad.vendor_id(), gamepad.product_id()) {
+                        if let Some(w) = wgi_raw::WgiRadio::open(v, p) {
+                            return format!("{} ({}) {}", gamepad.name(), kind_s, w.describe());
+                        }
+                    }
+                }
                 format!("{} ({})", gamepad.name(), kind_s)
             })
             .collect()

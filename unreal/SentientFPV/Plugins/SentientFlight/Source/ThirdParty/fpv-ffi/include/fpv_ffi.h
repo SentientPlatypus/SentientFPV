@@ -318,6 +318,12 @@ void fpv_input_set_ui_mode(struct FpvInputHandle *handle, bool ui);
  */
 char *fpv_input_active_device_name(const struct FpvInputHandle *handle);
 
+/**
+ * What the active radio's USB HID report declares ("WGI HID 0483:5710: 8 axes / 24 buttons / 0 hats"),
+ * or null. Caller frees with fpv_free_string.
+ */
+char *fpv_input_hid_summary(const struct FpvInputHandle *handle);
+
 bool fpv_input_get_stick_map(const struct FpvInputHandle *handle, struct FpvStickMap *out);
 
 bool fpv_input_get_gamepad_config(const struct FpvInputHandle *handle,

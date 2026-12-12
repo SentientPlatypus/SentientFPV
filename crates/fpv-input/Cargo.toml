@@ -9,3 +9,6 @@ license.workspace = true
 gilrs = { workspace = true }
 serde = { workspace = true }
 toml = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.58", features = ["Gaming_Input", "Foundation_Collections"] }

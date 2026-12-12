@@ -1249,8 +1249,9 @@ TSharedRef<SWidget> SFpvConfigMenu::BuildRadioTab()
 				return FText::FromString(TEXT("NO RADIO / GAMEPAD DETECTED. Plug in the Taranis (USB joystick mode) and move a stick."));
 			}
 			const FFpvRadioView& V = In->GetRadioView();
-			return FText::FromString(FString::Printf(TEXT("%s: %s   (%d axes / %d buttons seen)"), FpvKindName(V.DeviceKind), *V.DeviceName,
-				static_cast<int32>(FMath::CountBits(V.AxisSeenMask)), static_cast<int32>(FMath::CountBits(V.ButtonsSeenMask))));
+			return FText::FromString(FString::Printf(TEXT("%s: %s   (%d axes / %d buttons)
+%s"), FpvKindName(V.DeviceKind), *V.DeviceName,
+				static_cast<int32>(FMath::CountBits(V.AxisSeenMask)), static_cast<int32>(FMath::CountBits(V.ButtonsSeenMask)), *V.HidSummary));
 		})
 		.Font(FpvMenuStyle::Font(12, true))
 		.ColorAndOpacity(FpvMenuStyle::Text)

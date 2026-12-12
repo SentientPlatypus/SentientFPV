@@ -14,6 +14,8 @@ struct FFpvRadioView
 	/** 0 none, 1 radio / joystick, 2 gamepad. */
 	int32 DeviceKind = 0;
 	FString DeviceName;
+	/** What the radio's USB HID report declares, e.g. "WGI HID 0483:5710: 8 axes / 24 buttons / 0 hats". */
+	FString HidSummary;
 	int32 AxisCount = 0;
 	uint32 AxisSeenMask = 0;
 	float AxisUs[16];

@@ -854,6 +854,21 @@ pub extern "C" fn fpv_input_active_device_name(handle: *const FpvInputHandle) ->
     CString::new(name).map(|c| c.into_raw()).unwrap_or(ptr::null_mut())
 }
 
+/// What the active radio's USB HID report declares ("WGI HID 0483:5710: 8 axes / 24 buttons / 0 hats"),
+/// or null. Caller frees with fpv_free_string.
+#[no_mangle]
+pub extern "C" fn fpv_input_hid_summary(handle: *const FpvInputHandle) -> *mut c_char {
+    if handle.is_null() {
+        return ptr::null_mut();
+    }
+    let manager = unsafe { &*(handle as *const InputManager) };
+    let s = manager.hid_summary();
+    if s.is_empty() {
+        return ptr::null_mut();
+    }
+    CString::new(s).map(|c| c.into_raw()).unwrap_or(ptr::null_mut())
+}
+
 /// Radio stick mapping of the active profile (profile axis index, inversion, deadband), in the order
 /// throttle, roll, pitch, yaw. Read-only: shown in SETTINGS > CONTROLS.
 #[repr(C)]
