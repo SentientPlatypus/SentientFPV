@@ -62,7 +62,6 @@ private:
 	UPROPERTY()
 	TArray<TObjectPtr<UStaticMeshComponent>> Bars;
 
-	UPROPERTY()
 	/** Dark matte casing behind / around the glowing frame bars. */
 	UPROPERTY()
 	TArray<TObjectPtr<UStaticMeshComponent>> Casing;
