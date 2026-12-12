@@ -1081,8 +1081,7 @@ TSharedRef<SWidget> SFpvMenuRoot::BuildInputTest()
 				FString Msg = FString::Printf(TEXT("HID: %s   |   %d axes, %d buttons reported"), V.HidSummary.IsEmpty() ? TEXT("?") : *V.HidSummary, Axes, Btns);
 				if (V.DeviceKind == 1 && Axes <= 5 && Btns == 0)
 				{
-					Msg += TEXT("
-The radio only sends sticks + a few channels. Switches only reach the PC if they are mixed onto a channel: in the radio's MIXER add SA..SH to CH5..CH8 (and CH9+ show up as buttons).");
+					Msg += TEXT("\nThe radio only sends sticks + a few channels. Switches only reach the PC if they are mixed onto a channel: in the radio's MIXER add SA..SH to CH5..CH8 (and CH9+ show up as buttons).");
 				}
 				return FText::FromString(Msg);
 			})
