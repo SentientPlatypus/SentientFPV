@@ -26,6 +26,8 @@
 #include "Components/SceneCaptureComponent2D.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInterface.h"
+#include "Components/PointLightComponent.h"
+#include "Math/RotationMatrix.h"
 #include "UObject/ConstructorHelpers.h"
 
 namespace
@@ -38,8 +40,11 @@ namespace
 	const FLinearColor QuadGlass(0.004f, 0.005f, 0.008f);
 	const FLinearColor QuadStrap(0.10f, 0.008f, 0.008f);
 	const FLinearColor QuadXt60(0.55f, 0.40f, 0.02f);
-	const FLinearColor BladeSteel(0.52f, 0.54f, 0.57f);
-	const FLinearColor BladeEdge(1.0f, 0.04f, 0.015f);
+	const FLinearColor QuadTrim(0.050f, 0.054f, 0.062f);    // dark gunmetal chamfer / trim
+	const FLinearColor QuadCable(0.006f, 0.006f, 0.007f);
+	const FLinearColor BladeBevel(0.17f, 0.18f, 0.20f);     // dark-steel honed bevel
+	const FLinearColor BladeGlint(1.0f, 0.42f, 0.08f);      // subtle amber edge glint (strike only)
+	const FLinearColor HingeLed(1.0f, 0.14f, 0.02f);        // crimson hinge micro-LED (strike only)
 	const FVector BladeMount(7.5f, 0.0f, -2.2f);
 	constexpr float BladeLength = 34.0f;
 	constexpr float ViewBladeModel = 42.0f;
@@ -88,6 +93,7 @@ AFpvDronePawn::AFpvDronePawn()
 		P->SetGenerateOverlapEvents(false);
 		P->SetCastShadow(false);
 		P->CanCharacterStepUpOn = ECB_No;
+		P->SetLightingChannels(true, Group != 2, false);
 		P->PrimaryComponentTick.bCanEverTick = false;
 		if (Group == 2)
 		{
@@ -109,73 +115,240 @@ AFpvDronePawn::AFpvDronePawn()
 	UStaticMesh* Cyl = CylinderMesh;
 	USceneComponent* M = ModelRoot;
 	const FRotator R0 = FRotator::ZeroRotator;
-	// Frame
-	MakePart(Cube, M, FVector(0, 0, -1.0f), R0, FVector(15.0f, 4.6f, 0.4f), QuadCarbon, 0, 0);
-	MakePart(Cube, M, FVector(0, 0, -0.95f), FRotator(0, 45, 0), FVector(25.0f, 1.6f, 0.5f), QuadCarbon, 0, 0);
-	MakePart(Cube, M, FVector(0, 0, -0.95f), FRotator(0, -45, 0), FVector(25.0f, 1.6f, 0.5f), QuadCarbon, 0, 0);
-	MakePart(Cube, M, FVector(-0.4f, 0, 2.6f), R0, FVector(9.0f, 4.0f, 0.3f), QuadCarbon, 0, 0);
-	for (int32 k = 0; k < 4; ++k)
+	// ---- Matte-black 6-blade spider interceptor ----
+	// Arched dorsal spine (rear -> front, then a steep chamfered prow), avionics pack + cable loop on top,
+	// belly camera turret, long raked keel, six hinged forearm pods with tanto blades, four low-profile rotors.
+	struct FSpinePt { float X, Z, W; };
+	const FSpinePt Spine[] = {
+		{ -16.0f, 2.6f, 5.0f }, { -10.0f, 4.8f, 5.2f }, { -3.0f, 6.2f, 5.0f }, { 4.0f, 6.2f, 4.6f },
+		{ 10.0f, 5.0f, 4.0f }, { 14.0f, 2.5f, 3.6f }, { 16.2f, -1.5f, 3.2f }, { 16.8f, -5.5f, 3.0f } };
+	constexpr int32 SpineN = UE_ARRAY_COUNT(Spine);
+	auto SpineZ = [&Spine](float X) -> float
 	{
-		MakePart(Cyl, M, FVector(k < 2 ? 3.6f : -4.2f, (k % 2) ? 1.6f : -1.6f, 0.8f), R0, FVector(0.5f, 0.5f, 3.2f), QuadBell, 0, 0);
+		for (int32 i = 0; i + 1 < SpineN; ++i)
+		{
+			if (X <= Spine[i + 1].X)
+			{
+				return FMath::Lerp(Spine[i].Z, Spine[i + 1].Z, FMath::Clamp((X - Spine[i].X) / (Spine[i + 1].X - Spine[i].X), 0.0f, 1.0f));
+			}
+		}
+		return Spine[SpineN - 1].Z;
+	};
+	auto Seg = [&](USceneComponent* Parent, const FVector& A, const FVector& B, float WidthY, float ThickZ,
+		const FLinearColor& Color, float Glow, int32 Group, float Extra)
+	{
+		const FVector D = B - A;
+		MakePart(Cube, Parent, (A + B) * 0.5f, D.Rotation(), FVector(D.Size() + Extra, WidthY, ThickZ), Color, Glow, Group);
+	};
+	auto Beam = [&](USceneComponent* Parent, const FVector& A, const FVector& B, float Diam, const FLinearColor& Color)
+	{
+		const FVector D = B - A;
+		MakePart(Cyl, Parent, (A + B) * 0.5f, FRotationMatrix::MakeFromZ(D).Rotator(), FVector(Diam, Diam, D.Size() + Diam * 0.3f), Color, 0.0f, 0);
+	};
+
+	// Dorsal spine: carbon body, gunmetal top-edge chamfer strips and centre ridge.
+	for (int32 i = 0; i + 1 < SpineN; ++i)
+	{
+		const FVector A(Spine[i].X, 0.0f, Spine[i].Z);
+		const FVector B(Spine[i + 1].X, 0.0f, Spine[i + 1].Z);
+		const float W = 0.5f * (Spine[i].W + Spine[i + 1].W);
+		Seg(M, A, B, W, 2.0f, QuadCarbon, 0.0f, 0, 0.8f);
+		for (float S : { -1.0f, 1.0f })
+		{
+			Seg(M, A + FVector(0.0f, S * (W * 0.5f - 0.2f), 0.9f), B + FVector(0.0f, S * (W * 0.5f - 0.2f), 0.9f), 0.4f, 0.5f, QuadTrim, 0.0f, 0, 0.8f);
+		}
+		Seg(M, A + FVector(0.0f, 0.0f, 1.02f), B + FVector(0.0f, 0.0f, 1.02f), 0.9f, 0.22f, QuadTrim, 0.0f, 0, 0.8f);
+		if (i >= 5)
+		{
+			// Steep prow: angular front chamfer plate.
+			const FVector D = (B - A).GetSafeNormal();
+			const FVector Front(-D.Z, 0.0f, D.X);
+			Seg(M, A + Front * 1.05f, B + Front * 1.05f, 1.8f, 0.35f, QuadTrim, 0.0f, 0, 0.6f);
+		}
 	}
-	MakePart(Cube, M, FVector(-0.6f, 0, 0.5f), R0, FVector(3.6f, 3.6f, 1.8f), QuadMatte, 0, 0);
-	// Camera cage + camera (30 deg uptilt) + lens
-	MakePart(Cube, M, FVector(5.6f, 1.9f, 1.0f), R0, FVector(2.8f, 0.25f, 3.2f), QuadCarbon, 0, 0);
-	MakePart(Cube, M, FVector(5.6f, -1.9f, 1.0f), R0, FVector(2.8f, 0.25f, 3.2f), QuadCarbon, 0, 0);
-	MakePart(Cube, M, FVector(5.7f, 0, 1.0f), FRotator(30, 0, 0), FVector(2.0f, 1.9f, 1.9f), QuadMatte, 0, 0);
-	MakePart(Cyl, M, FVector(6.9f, 0, 1.65f), FRotator(-60, 0, 0), FVector(1.4f, 1.4f, 0.9f), QuadGlass, 0, 0);
-	// LiPo + strap + XT60 lead
-	MakePart(Cube, M, FVector(-0.4f, 0, 4.4f), R0, FVector(7.5f, 3.6f, 3.2f), QuadMatte, 0, 0);
-	MakePart(Cube, M, FVector(-0.4f, 0, 4.4f), R0, FVector(1.4f, 3.8f, 3.45f), QuadStrap, 0, 0);
-	MakePart(Cube, M, FVector(-4.8f, 0, 3.6f), R0, FVector(1.1f, 1.4f, 0.9f), QuadXt60, 0, 0);
-	// VTX antenna, rear LED, blade housing under the nose
-	MakePart(Cyl, M, FVector(-6.6f, 0, 4.0f), FRotator(-35, 0, 0), FVector(0.35f, 0.35f, 6.5f), QuadMatte, 0, 0);
-	LedPart = MakePart(Cube, M, FVector(-7.7f, 0, -0.4f), R0, FVector(0.6f, 2.6f, 0.6f), FLinearColor(0.1f, 1.0f, 0.3f), 4.0f, 0);
-	MakePart(Cube, M, FVector(6.2f, 0, -2.2f), R0, FVector(3.2f, 2.4f, 1.1f), QuadCarbon, 0, 0);
-	// Motors + 3-blade props on spinning pivots
+	MakePart(Cube, M, FVector(-16.3f, 0, 2.6f), R0, FVector(0.8f, 5.0f, 2.0f), QuadCarbon, 0, 0);
+	LedPart = MakePart(Cube, M, FVector(-16.9f, 0, 2.4f), R0, FVector(0.6f, 2.6f, 0.6f), FLinearColor(0.1f, 1.0f, 0.3f), 4.0f, 0);
+
+	// Keel / stabilizer fin: long, raked down and back from the front-bottom of the prow.
+	{
+		const FVector A(16.2f, 0.0f, -5.0f);
+		const FVector B(10.8f, 0.0f, -22.0f);
+		const FVector D = (B - A).GetSafeNormal();
+		const FVector Front(-D.Z, 0.0f, D.X);
+		Seg(M, A, B, 0.8f, 3.4f, QuadCarbon, 0.0f, 0, 0.6f);
+		Seg(M, A + Front * 1.75f, B + Front * 1.75f, 0.95f, 0.35f, QuadTrim, 0.0f, 0, 0.6f);
+		Seg(M, A - Front * 1.7f, B - Front * 1.7f, 0.95f, 0.3f, QuadTrim, 0.0f, 0, 0.6f);
+		MakePart(Cube, M, B + FVector(0.2f, 0, -0.6f), FRotator(0, 0, 0), FVector(1.4f, 1.0f, 1.2f), QuadTrim, 0, 0);
+	}
+
+	// Avionics / battery pack on the rear-top of the spine, seated on its slope, with a strap.
+	{
+		const float PackX = -8.5f;
+		const float Slope = FMath::RadiansToDegrees(FMath::Atan2(SpineZ(PackX + 3.0f) - SpineZ(PackX - 3.0f), 6.0f));
+		const FVector PackC(PackX, 0.0f, SpineZ(PackX) + 2.2f);
+		MakePart(Cube, M, PackC, FRotator(Slope, 0, 0), FVector(12.0f, 5.4f, 2.2f), QuadMatte, 0, 0);
+		MakePart(Cube, M, PackC + FVector(0, 0, 0.05f), FRotator(Slope, 0, 0), FVector(1.2f, 5.6f, 2.4f), QuadTrim, 0, 0);
+		MakePart(Cube, M, PackC + FVector(0, 0, 1.15f), FRotator(Slope, 0, 0), FVector(11.0f, 1.0f, 0.2f), QuadTrim, 0, 0);
+	}
+	// Looped cable: pack front -> arch above the spine -> back down to the spine.
+	{
+		const FVector P0(-2.6f, 1.3f, 8.4f);
+		const FVector P1(5.2f, 1.3f, SpineZ(5.2f) + 1.1f);
+		const int32 CableN = 10;
+		FVector Prev = P0;
+		for (int32 i = 1; i <= CableN; ++i)
+		{
+			const float T = static_cast<float>(i) / CableN;
+			const FVector Cur(FMath::Lerp(P0.X, P1.X, T), P0.Y, FMath::Lerp(P0.Z, P1.Z, T) + 5.4f * 4.0f * T * (1.0f - T));
+			Beam(M, Prev, Cur, 0.7f, QuadCable);
+			Prev = Cur;
+		}
+		MakePart(Cube, M, P0 + FVector(0, 0, -0.2f), R0, FVector(1.2f, 1.4f, 1.0f), QuadTrim, 0, 0);
+		MakePart(Cube, M, P1, R0, FVector(1.2f, 1.4f, 0.9f), QuadTrim, 0, 0);
+	}
+
+	// Rear belly optical turret: stub, Y-axis cylinder body, gunmetal band, angled lens barrel.
+	{
+		const float TX = -8.5f;
+		const float Under = SpineZ(TX) - 1.0f;
+		MakePart(Cyl, M, FVector(TX, 0, Under - 0.6f), R0, FVector(3.4f, 3.4f, 1.4f), QuadMatte, 0, 0);
+		MakePart(Cyl, M, FVector(TX, 0, Under - 2.8f), FRotator(0, 0, 90), FVector(4.4f, 4.4f, 5.2f), QuadCarbon, 0, 0);
+		MakePart(Cyl, M, FVector(TX, 0, Under - 2.8f), FRotator(0, 0, 90), FVector(4.6f, 4.6f, 0.6f), QuadTrim, 0, 0);
+		const FVector Lens0(TX + 1.5f, 0, Under - 3.5f);
+		const FVector Lens1(TX + 3.3f, 0, Under - 5.3f);
+		Beam(M, Lens0, Lens1, 2.4f, QuadMatte);
+		Beam(M, Lens1, Lens1 + (Lens1 - Lens0).GetSafeNormal() * 0.5f, 1.8f, QuadGlass);
+	}
+
+	// Low-profile rotors on slim booms off the spine (a real quad, but they never fight the silhouette).
 	for (int32 k = 0; k < 4; ++k)
 	{
-		const float X = (k == 0 || k == 3) ? 8.84f : -8.84f;
-		const float Y = (k == 0 || k == 1) ? 8.84f : -8.84f;
-		MakePart(Cyl, M, FVector(X, Y, -0.6f), R0, FVector(3.0f, 3.0f, 0.5f), QuadMatte, 0, 0);
-		MakePart(Cyl, M, FVector(X, Y, 0.4f), R0, FVector(2.8f, 2.8f, 1.6f), QuadBell, 0, 0);
+		const float X = (k == 0 || k == 3) ? 4.5f : -4.5f;
+		const float Y = (k == 0 || k == 1) ? 12.0f : -12.0f;
+		const float S = Y > 0.0f ? 1.0f : -1.0f;
+		const float BoomZ = SpineZ(X) - 0.9f;
+		Seg(M, FVector(X, S * 2.0f, BoomZ), FVector(X, Y, BoomZ), 1.6f, 0.8f, QuadCarbon, 0.0f, 0, 0.6f);
+		MakePart(Cyl, M, FVector(X, Y, BoomZ + 0.1f), R0, FVector(3.0f, 3.0f, 1.2f), QuadMatte, 0, 0);
+		MakePart(Cyl, M, FVector(X, Y, BoomZ + 1.0f), R0, FVector(2.2f, 2.2f, 1.0f), QuadBell, 0, 0);
 		USceneComponent* Pivot = CreateDefaultSubobject<USceneComponent>(FName(*FString::Printf(TEXT("WarProp%d"), k)));
 		Pivot->SetupAttachment(M);
-		Pivot->SetRelativeLocation(FVector(X, Y, 1.55f));
+		Pivot->SetRelativeLocation(FVector(X, Y, BoomZ + 1.7f));
 		PropPivots.Add(Pivot);
-		MakePart(Cyl, Pivot, FVector::ZeroVector, R0, FVector(1.1f, 1.1f, 0.7f), QuadProp, 0, 0);
+		MakePart(Cyl, Pivot, FVector::ZeroVector, R0, FVector(0.9f, 0.9f, 0.5f), QuadProp, 0, 0);
 		for (int32 b = 0; b < 3; ++b)
 		{
 			const float Yaw = 120.0f * b;
-			MakePart(Cube, Pivot, FRotator(0, Yaw, 0).RotateVector(FVector(3.3f, 0, 0)), FRotator(0, Yaw, (k % 2) ? 14.0f : -14.0f),
-				FVector(6.0f, 1.3f, 0.14f), QuadProp, 0, 0);
+			MakePart(Cube, Pivot, FRotator(0, Yaw, 0).RotateVector(FVector(2.8f, 0, 0)), FRotator(0, Yaw, (k % 2) ? 12.0f : -12.0f),
+				FVector(5.0f, 1.1f, 0.12f), QuadProp, 0, 0);
 		}
 	}
-	// Attack blade (third-person): twin-edge steel, carbon spine, red edges, diamond tip. Scaled along X to extend.
+
+	// Six articulated blade arms (3 per flank: front / middle / rear). Each hinges on a bracket on the spine;
+	// the pivot swings the forearm pod + tanto blade between the stowed down-swept stance and the strike flare.
 	BladeRoot = CreateDefaultSubobject<USceneComponent>(TEXT("WarBladeRoot"));
 	BladeRoot->SetupAttachment(M);
-	BladeRoot->SetRelativeLocation(BladeMount);
-	BladeRoot->SetRelativeScale3D(FVector(0.02f, 1.0f, 1.0f));
-	auto MakeBlade = [&](USceneComponent* Root, float Len, int32 Group)
+	struct FArmDef { float X, Len, WMax; FVector Stow, Strike; };
+	const FArmDef Arms[3] = {
+		{ 8.0f, 21.0f, 2.8f, FVector(0.34f, 0.16f, -0.93f), FVector(0.93f, 0.20f, -0.30f) },
+		{ 0.0f, 19.0f, 2.6f, FVector(0.26f, 0.22f, -0.94f), FVector(0.90f, 0.30f, -0.34f) },
+		{ -8.0f, 17.0f, 2.4f, FVector(0.16f, 0.28f, -0.94f), FVector(0.86f, 0.38f, -0.34f) } };
+	int32 ArmIndex = 0;
+	for (const FArmDef& Arm : Arms)
 	{
-		MakePart(Cube, Root, FVector(Len * 0.5f, 0, 0), R0, FVector(Len, 3.0f, 0.28f), BladeSteel, 0, Group);
-		MakePart(Cube, Root, FVector(Len * 0.5f, 0, 0.2f), R0, FVector(Len, 0.9f, 0.4f), QuadCarbon, 0, Group);
-		MakePart(Cube, Root, FVector(Len * 0.5f, 1.6f, 0), R0, FVector(Len, 0.35f, 0.3f), BladeEdge, 6.0f, Group);
-		MakePart(Cube, Root, FVector(Len * 0.5f, -1.6f, 0), R0, FVector(Len, 0.35f, 0.3f), BladeEdge, 6.0f, Group);
-		MakePart(Cube, Root, FVector(Len, 0, 0), FRotator(0, 45, 0), FVector(2.2f, 2.2f, 0.28f), BladeSteel, 0, Group);
-		MakePart(Cube, Root, FVector(Len + 0.6f, 0, 0), FRotator(0, 45, 0), FVector(0.9f, 0.9f, 0.32f), BladeEdge, 8.0f, Group);
-	};
-	MakeBlade(BladeRoot, BladeLength, 1);
-	ViewBladeRoot = CreateDefaultSubobject<USceneComponent>(TEXT("WarViewBladeRoot"));
-	ViewBladeRoot->SetupAttachment(FpvCamera);
-	MakeBlade(ViewBladeRoot, ViewBladeModel, 2);
+		for (float S : { -1.0f, 1.0f })
+		{
+			const FVector PV(Arm.X, S * 4.4f, SpineZ(Arm.X) - 0.9f);
+			// Fixed shoulder bracket, hinge pin cap, hinge micro-LED (lit while the blades are out).
+			MakePart(Cube, M, FVector(Arm.X, S * 3.4f, SpineZ(Arm.X) - 0.2f), R0, FVector(3.8f, 2.2f, 3.0f), QuadCarbon, 0, 0);
+			MakePart(Cube, M, FVector(Arm.X, S * 3.4f, SpineZ(Arm.X) + 1.35f), R0, FVector(3.9f, 2.3f, 0.3f), QuadTrim, 0, 0);
+			MakePart(Cyl, M, PV + FVector(0.0f, S * 0.8f, 0.0f), FRotator(0, 0, 90), FVector(2.4f, 2.4f, 1.0f), QuadTrim, 0, 0);
+			MakePart(Cube, M, PV + FVector(0.0f, S * 1.5f, 0.0f), R0, FVector(0.8f, 0.5f, 0.8f), HingeLed, 5.0f, 1);
+
+			USceneComponent* Pivot = CreateDefaultSubobject<USceneComponent>(FName(*FString::Printf(TEXT("WarArm%d"), ArmIndex++)));
+			Pivot->SetupAttachment(BladeRoot);
+			Pivot->SetRelativeLocation(PV);
+			ArmPivots.Add(Pivot);
+			const FVector Down(0.0f, 0.0f, -1.0f);
+			ArmStowQ.Add(FQuat::FindBetweenNormals(Down, FVector(Arm.Stow.X, S * Arm.Stow.Y, Arm.Stow.Z).GetSafeNormal()));
+			ArmStrikeQ.Add(FQuat::FindBetweenNormals(Down, FVector(Arm.Strike.X, S * Arm.Strike.Y, Arm.Strike.Z).GetSafeNormal()));
+			Pivot->SetRelativeRotation(ArmStowQ.Last());
+
+			// Shoulder knuckle + angled rectangular forearm pod with gunmetal trim.
+			const float YO = S * 0.9f;
+			MakePart(Cube, Pivot, FVector(0.0f, S * 0.3f, -1.0f), R0, FVector(3.0f, 2.4f, 2.4f), QuadMatte, 0, 0);
+			MakePart(Cube, Pivot, FVector(0.2f, YO, -4.6f), R0, FVector(3.4f, 2.6f, 6.4f), QuadCarbon, 0, 0);
+			MakePart(Cube, Pivot, FVector(1.8f, YO, -4.6f), R0, FVector(0.3f, 2.7f, 5.8f), QuadTrim, 0, 0);
+			MakePart(Cube, Pivot, FVector(0.2f, YO, -7.8f), R0, FVector(3.0f, 2.2f, 0.5f), QuadTrim, 0, 0);
+
+			// Tanto / clip-point blade: matte carbon body, straight honed edge on the -X (lower in strike) side,
+			// tapering back-edge clip to a needle point.
+			const float Z0 = -7.9f;
+			const int32 N = 9;
+			const float Ls = Arm.Len / N;
+			for (int32 i = 0; i < N; ++i)
+			{
+				const float T = (i + 0.5f) / N;
+				const float W = T < 0.6f ? Arm.WMax * (1.0f - 0.15f * T / 0.6f) : Arm.WMax * 0.85f * (1.0f - (T - 0.6f) / 0.4f) + 0.2f;
+				MakePart(Cube, Pivot, FVector(-Arm.WMax * 0.5f + W * 0.5f, YO, Z0 - (i + 0.5f) * Ls), R0, FVector(W, 0.5f, Ls * 1.2f), QuadCarbon, 0, 0);
+			}
+			MakePart(Cube, Pivot, FVector(-Arm.WMax * 0.5f + 0.17f, YO, Z0 - Arm.Len * 0.49f), R0, FVector(0.34f, 0.66f, Arm.Len * 0.98f), BladeBevel, 0, 0);
+			MakePart(Cube, Pivot, FVector(-Arm.WMax * 0.5f + 0.9f, YO, Z0 - Arm.Len * 0.4f), R0, FVector(0.22f, 0.56f, Arm.Len * 0.6f), QuadTrim, 0, 0);
+			MakePart(Cube, Pivot, FVector(-Arm.WMax * 0.5f + 0.06f, YO, Z0 - Arm.Len * 0.47f), R0, FVector(0.14f, 0.7f, Arm.Len * 0.9f), BladeGlint, 1.4f, 1);
+		}
+	}
 	for (UStaticMeshComponent* P : BladeParts)
 	{
 		P->SetVisibility(false);
 	}
+
+	// FPV view-model: the forward-flared tips of the lower-left / lower-right blades frame the bottom corners.
+	ViewBladeRoot = CreateDefaultSubobject<USceneComponent>(TEXT("WarViewBladeRoot"));
+	ViewBladeRoot->SetupAttachment(FpvCamera);
+	ViewBladeRootL = CreateDefaultSubobject<USceneComponent>(TEXT("WarViewBladeL"));
+	ViewBladeRootL->SetupAttachment(ViewBladeRoot);
+	ViewBladeRootR = CreateDefaultSubobject<USceneComponent>(TEXT("WarViewBladeR"));
+	ViewBladeRootR->SetupAttachment(ViewBladeRoot);
+	auto MakeViewBlade = [&](USceneComponent* Root, float Len, float Inner)
+	{
+		const int32 N = 6;
+		const float Wm = 3.6f;
+		const float Ls = Len / N;
+		for (int32 i = 0; i < N; ++i)
+		{
+			const float T = (i + 0.5f) / N;
+			const float W = T < 0.6f ? Wm * (1.0f - 0.12f * T / 0.6f) : Wm * 0.88f * (1.0f - (T - 0.6f) / 0.4f) + 0.3f;
+			MakePart(Cube, Root, FVector(Ls * (i + 0.5f), Inner * (Wm * 0.5f - W * 0.5f), 0.0f), R0, FVector(Ls * 1.15f, W, 0.3f), QuadCarbon, 0, 2);
+		}
+		MakePart(Cube, Root, FVector(Len * 0.5f, Inner * (Wm * 0.5f - 0.2f), 0.0f), R0, FVector(Len, 0.4f, 0.34f), BladeBevel, 0, 2);
+		MakePart(Cube, Root, FVector(Len * 0.5f, Inner * (Wm * 0.5f - 0.07f), 0.0f), R0, FVector(Len * 0.96f, 0.14f, 0.36f), BladeGlint, 1.5f, 2);
+	};
+	MakeViewBlade(ViewBladeRootL, ViewBladeModel, 1.0f);
+	MakeViewBlade(ViewBladeRootR, ViewBladeModel, -1.0f);
 	for (UStaticMeshComponent* P : ViewBladeParts)
 	{
 		P->SetVisibility(false);
+	}
+
+	// PiP studio lights: lighting channel 1 only, so they light the black quad model and nothing in the world.
+	{
+		auto MakeLight = [this](const TCHAR* Name, const FVector& Loc, const FLinearColor& Color, float Candela)
+		{
+			UPointLightComponent* L = CreateDefaultSubobject<UPointLightComponent>(Name);
+			L->SetupAttachment(ModelRoot);
+			L->SetMobility(EComponentMobility::Movable);
+			L->SetRelativeLocation(Loc);
+			L->SetLightColor(Color);
+			L->SetIntensityUnits(ELightUnits::Candelas);
+			L->SetIntensity(Candela);
+			L->SetAttenuationRadius(220.0f);
+			L->SetSourceRadius(6.0f);
+			L->SetCastShadows(false);
+			L->SetLightingChannels(false, true, false);
+			L->SetVisibility(false);
+			PipLights.Add(L);
+		};
+		MakeLight(TEXT("WarPipKey"), FVector(46.0f, -38.0f, 44.0f), FLinearColor(1.0f, 0.93f, 0.82f), 900.0f);
+		MakeLight(TEXT("WarPipRim"), FVector(-46.0f, 36.0f, 20.0f), FLinearColor(0.55f, 0.72f, 1.0f), 600.0f);
 	}
 
 	PipCapture = CreateDefaultSubobject<USceneCaptureComponent2D>(TEXT("WarPipCapture"));
@@ -187,7 +360,7 @@ AFpvDronePawn::AFpvDronePawn()
 	PipCapture->bCaptureOnMovement = false;
 	PipCapture->bAlwaysPersistRenderingState = true;
 	PipCapture->CaptureSource = ESceneCaptureSource::SCS_FinalColorLDR;
-	PipCapture->FOVAngle = 78.0f;
+	PipCapture->FOVAngle = 66.0f;
 	PipCapture->MaxViewDistanceOverride = 80000.0f;
 	PipCapture->LODDistanceFactor = 1.5f;
 	{
@@ -512,24 +685,46 @@ void AFpvDronePawn::InitWarVisuals()
 		PipCapture->TextureTarget = PipTarget;
 		PipCapture->SetVisibility(false);
 	}
+	UpdateArms();
 	UpdateViewBlade();
+}
+
+void AFpvDronePawn::UpdateArms()
+{
+	// Ease-out snap: the hinges whip to the strike flare fast, then settle.
+	const float E = 1.0f - FMath::Square(1.0f - FMath::Clamp(BladeExtension, 0.0f, 1.0f));
+	for (int32 i = 0; i < ArmPivots.Num() && i < ArmStowQ.Num() && i < ArmStrikeQ.Num(); ++i)
+	{
+		ArmPivots[i]->SetRelativeRotation(FQuat::Slerp(ArmStowQ[i], ArmStrikeQ[i], E));
+	}
 }
 
 void AFpvDronePawn::UpdateViewBlade()
 {
-	if (!ViewBladeRoot)
+	if (!ViewBladeRootL || !ViewBladeRootR)
 	{
 		return;
 	}
-	// Bottom-center of the goggles view: from just below the frame edge up to ~half way to the crosshair.
-	const float HalfH = FMath::RadiansToDegrees(FMath::Atan(FMath::Tan(FMath::DegreesToRadians(CameraFOV * 0.5f)) / (16.0f / 9.0f)));
-	const float BaseDeg = FMath::Min(HalfH * 1.15f, 75.0f);
-	const float TipDeg = HalfH * 0.52f;
-	const FVector Base(20.0f, 0.0f, -20.0f * FMath::Tan(FMath::DegreesToRadians(BaseDeg)));
-	const FVector Tip(62.0f, 0.0f, -62.0f * FMath::Tan(FMath::DegreesToRadians(TipDeg)));
-	ViewBladeLength = static_cast<float>(FVector::Dist(Base, Tip));
-	ViewBladeRoot->SetRelativeLocationAndRotation(Base, (Tip - Base).Rotation());
-	ViewBladeRoot->SetRelativeScale3D(FVector(FMath::Max(BladeExtension, 0.02f) * ViewBladeLength / ViewBladeModel, 1.0f, 1.0f));
+	// Lower-left / lower-right corners of the goggles view: each blade starts past the frame corner and its
+	// tip stops well outside the centre reticle (about half way to the corner, never above ~60% of the lower half).
+	const float HalfW = CameraFOV * 0.5f;
+	const float HalfH = FMath::RadiansToDegrees(FMath::Atan(FMath::Tan(FMath::DegreesToRadians(HalfW)) / (16.0f / 9.0f)));
+	const float BaseW = FMath::Min(HalfW * 1.10f, 78.0f);
+	const float BaseH = FMath::Min(HalfH * 1.20f, 75.0f);
+	const float TipW = HalfW * 0.52f;
+	const float TipH = HalfH * 0.62f;
+	for (int32 k = 0; k < 2; ++k)
+	{
+		const float S = k == 0 ? -1.0f : 1.0f;
+		USceneComponent* Root = k == 0 ? ViewBladeRootL : ViewBladeRootR;
+		const FVector Base(20.0f, S * 20.0f * FMath::Tan(FMath::DegreesToRadians(BaseW)), -20.0f * FMath::Tan(FMath::DegreesToRadians(BaseH)));
+		const FVector Tip(62.0f, S * 62.0f * FMath::Tan(FMath::DegreesToRadians(TipW)), -62.0f * FMath::Tan(FMath::DegreesToRadians(TipH)));
+		ViewBladeLength = static_cast<float>(FVector::Dist(Base, Tip));
+		FRotator Rot = (Tip - Base).Rotation();
+		Rot.Roll = -S * 28.0f;
+		Root->SetRelativeLocationAndRotation(Base, Rot);
+		Root->SetRelativeScale3D(FVector(FMath::Max(BladeExtension, 0.02f) * ViewBladeLength / ViewBladeModel, 1.0f, 1.0f));
+	}
 }
 
 void AFpvDronePawn::TickWarVisuals(float DeltaTime)
@@ -579,10 +774,7 @@ void AFpvDronePawn::TickWarVisuals(float DeltaTime)
 	if (BladeExtension != PrevExt || (BladeExtension > 0.0f && !bWar))
 	{
 		const bool bShow = BladeExtension > 0.03f;
-		if (BladeRoot)
-		{
-			BladeRoot->SetRelativeScale3D(FVector(FMath::Max(BladeExtension, 0.02f), 1.0f, 1.0f));
-		}
+		UpdateArms();
 		for (UStaticMeshComponent* P : BladeParts)
 		{
 			P->SetVisibility(bShow);
@@ -602,6 +794,10 @@ void AFpvDronePawn::TickWarVisuals(float DeltaTime)
 		if (PipCapture)
 		{
 			PipCapture->SetVisibility(bWar);
+		}
+		for (UPointLightComponent* L : PipLights)
+		{
+			L->SetVisibility(bWar);
 		}
 	}
 	if (!bWar || !PipCapture || !PipTarget)
@@ -643,7 +839,10 @@ void AFpvDronePawn::TickWarVisuals(float DeltaTime)
 	{
 		PipYaw = FRotator::NormalizeAxis(PipYaw + FMath::FindDeltaAngleDegrees(PipYaw, TravelYaw) * (1.0f - FMath::Exp(-3.5f * Dt)));
 	}
-	FVector Desired = Loc - FRotator(0.0f, PipYaw, 0.0f).Vector() * 150.0f + FVector(0.0f, 0.0f, 48.0f);
+	// Side 3/4 chase (behind-right of the travel heading), close enough that the arched spine, cable loop,
+	// keel and all six blades fill the 320x320 frame; pulled slightly wider while the blades are flared.
+	const float PipDist = 64.0f + 14.0f * BladeExtension;
+	FVector Desired = Loc + FRotator(0.0f, PipYaw + 140.0f, 0.0f).Vector() * PipDist + FVector(0.0f, 0.0f, 24.0f + 6.0f * BladeExtension);
 	bool bBlocked = false;
 	if (UWorld* World = GetWorld())
 	{
@@ -657,7 +856,7 @@ void AFpvDronePawn::TickWarVisuals(float DeltaTime)
 	}
 	PipLocation = (bPipSnap || bBlocked) ? Desired : FMath::Lerp(PipLocation, Desired, 1.0f - FMath::Exp(-12.0f * Dt));
 	bPipSnap = false;
-	PipCapture->SetWorldLocationAndRotation(PipLocation, (Loc + FVector(0.0f, 0.0f, 8.0f) - PipLocation).Rotation());
+	PipCapture->SetWorldLocationAndRotation(PipLocation, (Loc + GetActorForwardVector() * (4.0f + 8.0f * BladeExtension) + FVector(0.0f, 0.0f, -3.0f) - PipLocation).Rotation());
 
 	PipTimer -= Dt;
 	if (PipTimer <= 0.0f)

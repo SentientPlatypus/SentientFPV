@@ -209,12 +209,17 @@ protected:
 	UPROPERTY(VisibleAnywhere, Category = "Components")
 	USceneComponent* ModelRoot;
 
+	/** Parent of the six hinged blade arms (3 per flank). */
 	UPROPERTY(VisibleAnywhere, Category = "Components")
 	USceneComponent* BladeRoot;
 
-	/** FPV view-model blade (bottom-center of the goggles view), hidden from the PiP. */
+	/** FPV view-model blades (lower-left / lower-right corners of the goggles view), hidden from the PiP. */
 	UPROPERTY(VisibleAnywhere, Category = "Components")
 	USceneComponent* ViewBladeRoot;
+	UPROPERTY(VisibleAnywhere, Category = "Components")
+	USceneComponent* ViewBladeRootL;
+	UPROPERTY(VisibleAnywhere, Category = "Components")
+	USceneComponent* ViewBladeRootR;
 
 	UPROPERTY(VisibleAnywhere, Category = "Components")
 	USceneCaptureComponent2D* PipCapture;
@@ -276,6 +281,8 @@ private:
 	/** Blade extension, props, LED, PiP boom + capture, camera shake (every frame, frozen or not). */
 	void TickWarVisuals(float DeltaTime);
 	void UpdateViewBlade();
+	/** Swing the six blade-arm hinges between the stowed and strike poses from BladeExtension. */
+	void UpdateArms();
 	class UMaterialInstanceDynamic* MakeModelMid(UStaticMeshComponent* Part, const FLinearColor& Color, bool bGlow, float Intensity = 1.0f);
 	void PollInput();
 	void PollMapInput();
@@ -341,6 +348,13 @@ private:
 	TArray<TObjectPtr<UStaticMeshComponent>> ViewBladeParts;
 	UPROPERTY()
 	TArray<TObjectPtr<USceneComponent>> PropPivots;
+	UPROPERTY()
+	TArray<TObjectPtr<USceneComponent>> ArmPivots;
+	UPROPERTY()
+	TArray<TObjectPtr<class UPointLightComponent>> PipLights;
+	/** Per arm: hinge rotation when stowed / in the strike flare (model space, pivot-local down axis -> direction). */
+	TArray<FQuat> ArmStowQ;
+	TArray<FQuat> ArmStrikeQ;
 	UPROPERTY()
 	TObjectPtr<UStaticMeshComponent> LedPart;
 	UPROPERTY()
