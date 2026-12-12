@@ -10,6 +10,7 @@ fn main() {
         .with_crate(crate_dir)
         .with_language(cbindgen::Language::C)
         .with_documentation(true)
+        .with_cpp_compat(true)
         .with_include_guard("FPV_FFI_H")
         .with_pragma_once(true)
         .with_sys_include("stdint.h")

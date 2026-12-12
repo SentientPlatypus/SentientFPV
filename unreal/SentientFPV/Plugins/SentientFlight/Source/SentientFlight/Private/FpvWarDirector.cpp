@@ -1,0 +1,4414 @@
+#include "FpvWarDirector.h"
+#include "FpvWarBuilding.h"
+#include "FpvDronePawn.h"
+#include "FpvDisplaySubsystem.h"
+#include "FpvSynth.h"
+#include "Components/StaticMeshComponent.h"
+#include "Engine/StaticMesh.h"
+#include "Engine/World.h"
+#include "Engine/Engine.h"
+#include "EngineUtils.h"
+#include "GameFramework/PlayerController.h"
+#include "GameFramework/Volume.h"
+#include "Kismet/GameplayStatics.h"
+#include "Materials/MaterialInstanceDynamic.h"
+#include "Materials/MaterialInterface.h"
+#include "Materials/MaterialInstance.h"
+#include "Misc/ConfigCacheIni.h"
+#include "UObject/ConstructorHelpers.h"
+#include "CollisionQueryParams.h"
+#include "Misc/CommandLine.h"
+#include "Misc/Parse.h"
+
+namespace
+{
+	const TCHAR* FpvWarIniSection = TEXT("SentientFPV.War");
+
+	FString WarIniKey(const FString& Map, const TCHAR* Field)
+	{
+		return FString::Printf(TEXT("%s_%s"), *Map, Field);
+	}
+
+	FLinearColor Srgb(int32 R, int32 G, int32 B)
+	{
+		return FLinearColor(FColor(static_cast<uint8>(R), static_cast<uint8>(G), static_cast<uint8>(B)));
+	}
+
+	// Civilian palettes (sRGB picks, converted to linear).
+	const FLinearColor& Pick(FRandomStream& Rng, const TArray<FLinearColor>& From)
+	{
+		return From[Rng.RandRange(0, From.Num() - 1)];
+	}
+
+	const TArray<FLinearColor>& TopColors()
+	{
+		static const TArray<FLinearColor> C = {
+			Srgb(178, 34, 34), Srgb(32, 72, 150), Srgb(225, 225, 220), Srgb(230, 190, 40), Srgb(40, 120, 70),
+			Srgb(120, 120, 125), Srgb(30, 30, 34), Srgb(235, 120, 30), Srgb(30, 140, 150), Srgb(210, 110, 150),
+			Srgb(95, 60, 130), Srgb(160, 130, 95), Srgb(200, 60, 60), Srgb(70, 110, 190)
+		};
+		return C;
+	}
+
+	const TArray<FLinearColor>& PantsColors()
+	{
+		static const TArray<FLinearColor> C = {
+			Srgb(40, 60, 100), Srgb(28, 28, 32), Srgb(150, 130, 95), Srgb(90, 90, 95), Srgb(55, 75, 120), Srgb(70, 55, 45)
+		};
+		return C;
+	}
+
+	const TArray<FLinearColor>& SkinColors()
+	{
+		static const TArray<FLinearColor> C = {
+			Srgb(240, 200, 170), Srgb(225, 175, 140), Srgb(190, 140, 100), Srgb(150, 100, 70), Srgb(110, 75, 50), Srgb(80, 55, 40)
+		};
+		return C;
+	}
+
+	const TArray<FLinearColor>& HairColors()
+	{
+		static const TArray<FLinearColor> C = {
+			Srgb(20, 16, 14), Srgb(60, 40, 25), Srgb(110, 75, 40), Srgb(200, 170, 110), Srgb(150, 150, 150), Srgb(35, 28, 22)
+		};
+		return C;
+	}
+
+	const TArray<FLinearColor>& CarColors()
+	{
+		static const TArray<FLinearColor> C = {
+			Srgb(235, 235, 235), Srgb(170, 172, 178), Srgb(25, 25, 28), Srgb(165, 20, 25), Srgb(30, 60, 140),
+			Srgb(95, 98, 105), Srgb(240, 190, 20), Srgb(30, 75, 50), Srgb(120, 30, 40), Srgb(200, 200, 205)
+		};
+		return C;
+	}
+
+	const TArray<FLinearColor>& VanColors()
+	{
+		static const TArray<FLinearColor> C = {
+			Srgb(240, 240, 238), Srgb(240, 240, 238), Srgb(240, 240, 238), Srgb(175, 178, 182), Srgb(30, 50, 100),
+			Srgb(230, 200, 40), Srgb(150, 30, 30)
+		};
+		return C;
+	}
+
+	// Tactical target look.
+	const FLinearColor TacBlack(0.016f, 0.017f, 0.016f, 1.0f);
+	const FLinearColor TacOlive(0.030f, 0.036f, 0.022f, 1.0f);
+	const FLinearColor TacRed(1.0f, 0.10f, 0.02f, 1.0f);
+	const FLinearColor Charcoal(0.012f, 0.011f, 0.010f, 1.0f);
+	const FLinearColor Tyre(0.018f, 0.018f, 0.019f, 1.0f);
+	const FLinearColor Glass(0.010f, 0.013f, 0.020f, 1.0f);
+	const FLinearColor TrimDark(0.03f, 0.03f, 0.032f, 1.0f);
+	const FLinearColor HeadLight(1.0f, 0.90f, 0.70f, 1.0f);
+	const FLinearColor TailLight(1.0f, 0.03f, 0.015f, 1.0f);
+	const FLinearColor BeaconColor(1.0f, 0.16f, 0.02f, 1.0f);
+}
+
+// =============================================================================================
+// Agent
+// =============================================================================================
+
+AFpvWarAgent::AFpvWarAgent()
+{
+	PrimaryActorTick.bCanEverTick = false;
+	SetActorEnableCollision(false);
+	Root = CreateDefaultSubobject<USceneComponent>(TEXT("Root"));
+	Root->SetMobility(EComponentMobility::Movable);
+	RootComponent = Root;
+}
+
+void AFpvWarAgent::SetMidColor(UMaterialInstanceDynamic* Mid, const FLinearColor& Color, bool bGlow, float Intensity)
+{
+	if (!Mid)
+	{
+		return;
+	}
+	if (bGlow && bGlowMaterial)
+	{
+		Mid->SetVectorParameterValue(TEXT("Color"), Color);
+		Mid->SetScalarParameterValue(TEXT("Intensity"), Intensity);
+		Mid->SetScalarParameterValue(TEXT("PulseSpeed"), 0.0f);
+	}
+	else
+	{
+		Mid->SetVectorParameterValue(TEXT("Color"), bGlow ? Color * FMath::Clamp(Intensity / 4.0f, 0.2f, 1.0f) : Color);
+	}
+}
+
+UMaterialInstanceDynamic* AFpvWarAgent::MakeMid(UMaterialInterface* Base, const FLinearColor& Color, bool bGlow, float Intensity)
+{
+	if (!Base)
+	{
+		return nullptr;
+	}
+	UMaterialInstanceDynamic* Mid = UMaterialInstanceDynamic::Create(Base, this);
+	SetMidColor(Mid, Color, bGlow, Intensity);
+	return Mid;
+}
+
+USceneComponent* AFpvWarAgent::AddPivot(USceneComponent* Parent, const FVector& Loc)
+{
+	USceneComponent* C = NewObject<USceneComponent>(this);
+	C->SetMobility(EComponentMobility::Movable);
+	C->SetupAttachment(Parent);
+	C->SetRelativeLocation(Loc);
+	C->RegisterComponent();
+	return C;
+}
+
+UStaticMeshComponent* AFpvWarAgent::AddPart(USceneComponent* Parent, UStaticMesh* Mesh, const FVector& Loc, const FVector& SizeCm,
+	const FRotator& Rot, UMaterialInstanceDynamic* Mid, bool bShadow)
+{
+	UStaticMeshComponent* C = NewObject<UStaticMeshComponent>(this);
+	C->SetMobility(EComponentMobility::Movable);
+	C->SetupAttachment(Parent);
+	if (Mesh)
+	{
+		C->SetStaticMesh(Mesh);
+	}
+	C->SetRelativeLocation(Loc);
+	C->SetRelativeRotation(Rot);
+	C->SetRelativeScale3D(SizeCm / 100.0f);
+	C->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	C->SetCollisionResponseToAllChannels(ECR_Ignore);
+	C->SetGenerateOverlapEvents(false);
+	C->SetCastShadow(bShadow);
+	C->bReceivesDecals = false;
+	C->SetCanEverAffectNavigation(false);
+	// Crowds of hundreds: people vanish past 260 m, vehicles past 500 m (the HUD marks the target anyway).
+	C->SetCachedMaxDrawDistance(Kind == EFpvWarKind::Person ? 26000.0f : 50000.0f);
+	if (Mid)
+	{
+		C->SetMaterial(0, Mid);
+	}
+	C->RegisterComponent();
+	Parts.Add(C);
+	return C;
+}
+
+void AFpvWarAgent::Build(EFpvWarKind InKind, const FFpvWarKit& Kit, int32 Seed)
+{
+	Kind = InKind;
+	bGlowMaterial = Kit.Glow != nullptr;
+	FRandomStream Rng(Seed);
+	UMaterialInterface* GlowBase = Kit.Glow ? Kit.Glow : Kit.Lit;
+
+	if (Kind == EFpvWarKind::Person)
+	{
+		CivMain = Pick(Rng, TopColors());
+		CivSecond = Pick(Rng, PantsColors());
+		MidSkin = MakeMid(Kit.Lit, Pick(Rng, SkinColors()), false, 0.0f);
+		MidHair = MakeMid(Kit.Lit, Pick(Rng, HairColors()), false, 0.0f);
+		BodyScale = Rng.FRandRange(0.90f, 1.07f);
+	}
+	else
+	{
+		CivMain = Pick(Rng, Kind == EFpvWarKind::Car ? CarColors() : VanColors());
+		CivSecond = TrimDark;
+		BodyScale = Kind == EFpvWarKind::Car ? Rng.FRandRange(0.92f, 1.05f) : Rng.FRandRange(0.96f, 1.04f);
+	}
+	MidMain = MakeMid(Kit.Lit, CivMain, false, 0.0f);
+	MidSecond = MakeMid(Kit.Lit, CivSecond, false, 0.0f);
+	MidDark = MakeMid(Kit.Lit, Tyre, false, 0.0f);
+	MidGlass = MakeMid(Kit.Lit, Glass, false, 0.0f);
+	MidTrim = MakeMid(Kit.Lit, TacBlack, false, 0.0f);
+	MidHead = MakeMid(GlowBase, HeadLight, true, 3.0f);
+	MidTail = MakeMid(GlowBase, TailLight, true, 2.5f);
+	MidRed = MakeMid(GlowBase, TacRed, true, 3.5f);
+
+	Body = AddPivot(Root, FVector::ZeroVector);
+	switch (Kind)
+	{
+	case EFpvWarKind::Person: BuildPerson(Kit); break;
+	case EFpvWarKind::Car: BuildCar(Kit); break;
+	default: BuildVan(Kit); break;
+	}
+	ResetPose();
+	SetTargetLook(false, false);
+}
+
+void AFpvWarAgent::BuildPerson(const FFpvWarKit& Kit)
+{
+	Body->SetRelativeScale3D(FVector(BodyScale));
+	UStaticMesh* Cube = Kit.Cube;
+	UStaticMesh* Sphere = Kit.Sphere ? Kit.Sphere : Kit.Cube;
+	// Legs (hip pivots), shoes.
+	for (int32 Side = -1; Side <= 1; Side += 2)
+	{
+		USceneComponent* Hip = AddPivot(Body, FVector(0.0f, 10.0f * Side, 92.0f));
+		AddPart(Hip, Cube, FVector(0.0f, 0.0f, -44.0f), FVector(15.0f, 14.0f, 88.0f), FRotator::ZeroRotator, MidSecond, true);
+		AddPart(Hip, Cube, FVector(5.0f, 0.0f, -87.0f), FVector(27.0f, 13.0f, 9.0f), FRotator::ZeroRotator, MidDark, false);
+		Limbs.Add(Hip);
+	}
+	Upper = AddPivot(Body, FVector(0.0f, 0.0f, 92.0f));
+	AddPart(Upper, Cube, FVector(0.0f, 0.0f, 5.0f), FVector(22.0f, 34.0f, 18.0f), FRotator::ZeroRotator, MidSecond, true);
+	AddPart(Upper, Cube, FVector(0.0f, 0.0f, 38.0f), FVector(24.0f, 40.0f, 52.0f), FRotator::ZeroRotator, MidMain, true);
+	AddPart(Upper, Cube, FVector(0.0f, 0.0f, 68.0f), FVector(10.0f, 10.0f, 9.0f), FRotator::ZeroRotator, MidSkin, false);
+	AddPart(Upper, Sphere, FVector(1.0f, 0.0f, 82.0f), FVector(22.0f, 20.0f, 25.0f), FRotator::ZeroRotator, MidSkin, true);
+	CivilianParts.Add(AddPart(Upper, Sphere, FVector(-1.5f, 0.0f, 87.5f), FVector(23.5f, 21.5f, 16.0f), FRotator::ZeroRotator, MidHair, false));
+	for (int32 Side = -1; Side <= 1; Side += 2)
+	{
+		USceneComponent* Shoulder = AddPivot(Upper, FVector(0.0f, 25.0f * Side, 61.0f));
+		AddPart(Shoulder, Cube, FVector(0.0f, 0.0f, -28.0f), FVector(11.0f, 10.0f, 56.0f), FRotator::ZeroRotator, MidMain, false);
+		AddPart(Shoulder, Sphere, FVector(0.0f, 0.0f, -59.0f), FVector(10.0f, 9.0f, 11.0f), FRotator::ZeroRotator, MidSkin, false);
+		if (Side < 0)
+		{
+			// Target: red tactical armband.
+			TargetParts.Add(AddPart(Shoulder, Cube, FVector(0.0f, 0.0f, -14.0f), FVector(12.5f, 11.5f, 6.0f), FRotator::ZeroRotator, MidRed, false));
+		}
+		Limbs.Add(Shoulder);
+	}
+	// Target: plate-carrier vest, helmet, red visor glint.
+	TargetParts.Add(AddPart(Upper, Cube, FVector(0.0f, 0.0f, 40.0f), FVector(29.0f, 44.0f, 36.0f), FRotator::ZeroRotator, MidTrim, true));
+	TargetParts.Add(AddPart(Upper, Cube, FVector(0.0f, 0.0f, 26.0f), FVector(30.0f, 45.0f, 7.0f), FRotator::ZeroRotator, MidRed, false));
+	TargetParts.Add(AddPart(Upper, Sphere, FVector(-0.5f, 0.0f, 88.5f), FVector(25.5f, 23.5f, 17.0f), FRotator::ZeroRotator, MidTrim, false));
+	TargetParts.Add(AddPart(Upper, Cube, FVector(11.0f, 0.0f, 84.0f), FVector(3.0f, 16.0f, 4.0f), FRotator::ZeroRotator, MidRed, false));
+}
+
+void AFpvWarAgent::BuildCar(const FFpvWarKit& Kit)
+{
+	Body->SetRelativeScale3D(FVector(BodyScale, 1.0f, 1.0f));
+	UStaticMesh* Cube = Kit.Cube;
+	UStaticMesh* Cyl = Kit.Cylinder ? Kit.Cylinder : Kit.Cube;
+	AddPart(Body, Cube, FVector(0.0f, 0.0f, 56.0f), FVector(440.0f, 178.0f, 52.0f), FRotator::ZeroRotator, MidMain, true);       // chassis
+	AddPart(Body, Cube, FVector(0.0f, 0.0f, 33.0f), FVector(400.0f, 170.0f, 10.0f), FRotator::ZeroRotator, MidSecond, false);    // sill
+	AddPart(Body, Cube, FVector(224.0f, 0.0f, 44.0f), FVector(14.0f, 176.0f, 24.0f), FRotator::ZeroRotator, MidSecond, false);   // bumpers
+	AddPart(Body, Cube, FVector(-224.0f, 0.0f, 46.0f), FVector(14.0f, 176.0f, 24.0f), FRotator::ZeroRotator, MidSecond, false);
+	AddPart(Body, Cube, FVector(-20.0f, 0.0f, 104.0f), FVector(210.0f, 158.0f, 46.0f), FRotator::ZeroRotator, MidGlass, true);   // cabin glass
+	AddPart(Body, Cube, FVector(-30.0f, 0.0f, 129.0f), FVector(172.0f, 162.0f, 7.0f), FRotator::ZeroRotator, MidMain, true);     // roof
+	AddPart(Body, Cube, FVector(-22.0f, 0.0f, 104.0f), FVector(14.0f, 162.0f, 46.0f), FRotator::ZeroRotator, MidMain, false);    // B pillar
+	AddPart(Body, Cube, FVector(86.0f, 0.0f, 104.0f), FVector(74.0f, 156.0f, 4.0f), FRotator(-33.0f, 0.0f, 0.0f), MidGlass, false); // windshield
+	AddPart(Body, Cube, FVector(-122.0f, 0.0f, 104.0f), FVector(58.0f, 156.0f, 4.0f), FRotator(38.0f, 0.0f, 0.0f), MidGlass, false); // rear window
+	for (int32 Side = -1; Side <= 1; Side += 2)
+	{
+		AddPart(Body, Cube, FVector(58.0f, 93.0f * Side, 92.0f), FVector(10.0f, 14.0f, 8.0f), FRotator::ZeroRotator, MidMain, false);   // mirrors
+		AddPart(Body, Cube, FVector(221.0f, 58.0f * Side, 66.0f), FVector(6.0f, 38.0f, 13.0f), FRotator::ZeroRotator, MidHead, false);  // headlights
+		AddPart(Body, Cube, FVector(-221.0f, 60.0f * Side, 70.0f), FVector(6.0f, 40.0f, 12.0f), FRotator::ZeroRotator, MidTail, false); // taillights
+	}
+	for (int32 i = 0; i < 4; ++i)
+	{
+		const float X = (i < 2) ? 140.0f : -138.0f;
+		const float Y = (i % 2 == 0) ? 84.0f : -84.0f;
+		USceneComponent* W = AddPivot(Body, FVector(X, Y, 32.0f));
+		AddPart(W, Cyl, FVector::ZeroVector, FVector(64.0f, 64.0f, 22.0f), FRotator(0.0f, 0.0f, 90.0f), MidDark, true);
+		AddPart(W, Cube, FVector(0.0f, 0.0f, 0.0f), FVector(40.0f, 24.0f, 7.0f), FRotator::ZeroRotator, MidSecond, false);
+		Wheels.Add(W);
+	}
+	// Target: bull bar, red hood / roof stripes.
+	TargetParts.Add(AddPart(Body, Cube, FVector(234.0f, 0.0f, 50.0f), FVector(10.0f, 150.0f, 34.0f), FRotator::ZeroRotator, MidTrim, true));
+	TargetParts.Add(AddPart(Body, Cube, FVector(165.0f, 0.0f, 83.0f), FVector(105.0f, 22.0f, 2.0f), FRotator::ZeroRotator, MidRed, false));
+	TargetParts.Add(AddPart(Body, Cube, FVector(-30.0f, 0.0f, 133.0f), FVector(150.0f, 22.0f, 2.0f), FRotator::ZeroRotator, MidRed, false));
+}
+
+void AFpvWarAgent::BuildVan(const FFpvWarKit& Kit)
+{
+	Body->SetRelativeScale3D(FVector(BodyScale, 1.0f, 1.0f));
+	UStaticMesh* Cube = Kit.Cube;
+	UStaticMesh* Cyl = Kit.Cylinder ? Kit.Cylinder : Kit.Cube;
+	AddPart(Body, Cube, FVector(-72.0f, 0.0f, 137.0f), FVector(366.0f, 200.0f, 194.0f), FRotator::ZeroRotator, MidMain, true);   // cargo box
+	AddPart(Body, Cube, FVector(186.0f, 0.0f, 112.0f), FVector(150.0f, 196.0f, 144.0f), FRotator::ZeroRotator, MidMain, true);    // cab
+	AddPart(Body, Cube, FVector(-8.0f, 0.0f, 50.0f), FVector(510.0f, 192.0f, 26.0f), FRotator::ZeroRotator, MidSecond, false);    // skirt
+	AddPart(Body, Cube, FVector(258.0f, 0.0f, 54.0f), FVector(14.0f, 194.0f, 30.0f), FRotator::ZeroRotator, MidSecond, false);    // bumpers
+	AddPart(Body, Cube, FVector(-258.0f, 0.0f, 56.0f), FVector(14.0f, 194.0f, 30.0f), FRotator::ZeroRotator, MidSecond, false);
+	AddPart(Body, Cube, FVector(252.0f, 0.0f, 158.0f), FVector(58.0f, 184.0f, 4.0f), FRotator(-62.0f, 0.0f, 0.0f), MidGlass, false); // windshield
+	AddPart(Body, Cube, FVector(196.0f, 0.0f, 160.0f), FVector(78.0f, 198.0f, 40.0f), FRotator::ZeroRotator, MidGlass, false);   // side windows
+	AddPart(Body, Cube, FVector(40.0f, 0.0f, 132.0f), FVector(4.0f, 202.0f, 150.0f), FRotator::ZeroRotator, MidSecond, false);    // door seam
+	AddPart(Body, Cube, FVector(-256.0f, 0.0f, 140.0f), FVector(4.0f, 2.0f, 160.0f), FRotator::ZeroRotator, MidSecond, false);    // rear door split
+	for (int32 Side = -1; Side <= 1; Side += 2)
+	{
+		AddPart(Body, Cube, FVector(232.0f, 104.0f * Side, 150.0f), FVector(12.0f, 14.0f, 18.0f), FRotator::ZeroRotator, MidSecond, false); // mirrors
+		AddPart(Body, Cube, FVector(262.0f, 70.0f * Side, 88.0f), FVector(6.0f, 36.0f, 16.0f), FRotator::ZeroRotator, MidHead, false);
+		AddPart(Body, Cube, FVector(-257.0f, 88.0f * Side, 120.0f), FVector(6.0f, 16.0f, 52.0f), FRotator::ZeroRotator, MidTail, false);
+	}
+	for (int32 i = 0; i < 4; ++i)
+	{
+		const float X = (i < 2) ? 176.0f : -150.0f;
+		const float Y = (i % 2 == 0) ? 90.0f : -90.0f;
+		USceneComponent* W = AddPivot(Body, FVector(X, Y, 36.0f));
+		AddPart(W, Cyl, FVector::ZeroVector, FVector(72.0f, 72.0f, 24.0f), FRotator(0.0f, 0.0f, 90.0f), MidDark, true);
+		AddPart(W, Cube, FVector::ZeroVector, FVector(44.0f, 26.0f, 8.0f), FRotator::ZeroRotator, MidSecond, false);
+		Wheels.Add(W);
+	}
+	// Target: dark armour plates on the cargo sides, roof rack, red stripe.
+	for (int32 Side = -1; Side <= 1; Side += 2)
+	{
+		TargetParts.Add(AddPart(Body, Cube, FVector(-70.0f, 104.0f * Side, 128.0f), FVector(300.0f, 7.0f, 118.0f), FRotator::ZeroRotator, MidTrim, true));
+		TargetParts.Add(AddPart(Body, Cube, FVector(-70.0f, 108.0f * Side, 196.0f), FVector(300.0f, 3.0f, 8.0f), FRotator::ZeroRotator, MidRed, false));
+	}
+	TargetParts.Add(AddPart(Body, Cube, FVector(-72.0f, 0.0f, 241.0f), FVector(220.0f, 160.0f, 12.0f), FRotator::ZeroRotator, MidTrim, true));
+	TargetParts.Add(AddPart(Body, Cube, FVector(186.0f, 0.0f, 186.0f), FVector(120.0f, 26.0f, 2.0f), FRotator::ZeroRotator, MidRed, false));
+}
+
+void AFpvWarAgent::SetTargetLook(bool bTargetLook, bool bAnime)
+{
+	const float RedK = bAnime ? 0.8f : 1.0f;
+	if (bTargetLook)
+	{
+		if (Kind == EFpvWarKind::Person)
+		{
+			SetMidColor(MidMain, TacBlack, false, 0.0f);
+			SetMidColor(MidSecond, TacOlive, false, 0.0f);
+		}
+		else
+		{
+			SetMidColor(MidMain, Kind == EFpvWarKind::Car ? TacBlack : TacOlive, false, 0.0f);
+			SetMidColor(MidSecond, TacBlack, false, 0.0f);
+		}
+		SetMidColor(MidRed, TacRed, true, 4.0f * RedK);
+	}
+	else
+	{
+		SetMidColor(MidMain, CivMain, false, 0.0f);
+		SetMidColor(MidSecond, CivSecond, false, 0.0f);
+	}
+	SetMidColor(MidGlass, Glass, false, 0.0f);
+	SetMidColor(MidHead, HeadLight, true, 3.0f * RedK);
+	SetMidColor(MidTail, TailLight, true, 2.5f * RedK);
+	for (UStaticMeshComponent* C : TargetParts)
+	{
+		C->SetVisibility(bTargetLook);
+	}
+	for (UStaticMeshComponent* C : CivilianParts)
+	{
+		C->SetVisibility(!bTargetLook);
+	}
+	bBurntLook = false;
+}
+
+void AFpvWarAgent::SetWrecked(bool bBurnt)
+{
+	WreckFall = 0.0f;
+	bBurntLook = bBurnt;
+	if (bBurnt)
+	{
+		SetMidColor(MidMain, Charcoal, false, 0.0f);
+		SetMidColor(MidSecond, Charcoal, false, 0.0f);
+		SetMidColor(MidGlass, Charcoal, false, 0.0f);
+		SetMidColor(MidRed, FLinearColor(1.0f, 0.25f, 0.03f, 1.0f), true, 2.0f);
+	}
+	SetMidColor(MidHead, HeadLight, true, 0.0f);
+	SetMidColor(MidTail, TailLight, true, bBurnt ? 0.0f : 6.0f);
+}
+
+void AFpvWarAgent::ResetPose()
+{
+	WreckFall = 0.0f;
+	StridePhase = 0.0f;
+	Body->SetRelativeLocation(FVector::ZeroVector);
+	Body->SetRelativeRotation(FRotator::ZeroRotator);
+	for (USceneComponent* L : Limbs)
+	{
+		L->SetRelativeRotation(FRotator::ZeroRotator);
+	}
+	if (Upper)
+	{
+		Upper->SetRelativeLocation(FVector(0.0f, 0.0f, 92.0f));
+		Upper->SetRelativeRotation(FRotator::ZeroRotator);
+	}
+}
+
+void AFpvWarAgent::Animate(float Dt, float SpeedCms)
+{
+	if (Kind == EFpvWarKind::Person)
+	{
+		if (Limbs.Num() < 4 || !Upper)
+		{
+			return;
+		}
+		const bool bRun = SpeedCms > 300.0f;
+		const float Stride = bRun ? 180.0f : 120.0f;
+		StridePhase = FMath::Fmod(StridePhase + SpeedCms * Dt / (2.0f * Stride) * 2.0f * PI, 2.0f * PI);
+		const float K = FMath::Clamp(SpeedCms / 140.0f, 0.0f, 1.0f);
+		const float Amp = K * (bRun ? 42.0f : 25.0f);
+		const float S = FMath::Sin(StridePhase);
+		Limbs[0]->SetRelativeRotation(FRotator(S * Amp, 0.0f, 0.0f));
+		Limbs[1]->SetRelativeRotation(FRotator(-S * Amp, 0.0f, 0.0f));
+		const float ArmBend = bRun ? 8.0f : 3.0f;
+		Limbs[2]->SetRelativeRotation(FRotator(-S * Amp * 0.8f - ArmBend, 0.0f, -4.0f));
+		Limbs[3]->SetRelativeRotation(FRotator(S * Amp * 0.8f - ArmBend, 0.0f, 4.0f));
+		const float Bob = FMath::Abs(FMath::Cos(StridePhase)) * (bRun ? 3.5f : 1.6f) * K;
+		Upper->SetRelativeLocation(FVector(0.0f, 0.0f, 92.0f + Bob));
+		Upper->SetRelativeRotation(FRotator(-(bRun ? 11.0f : 3.0f) * FMath::Clamp(SpeedCms / 300.0f, 0.0f, 1.0f), 0.0f, 0.0f));
+		return;
+	}
+	const float Radius = Kind == EFpvWarKind::Car ? 32.0f : 36.0f;
+	WheelAngle = FMath::Fmod(WheelAngle + FMath::RadiansToDegrees(SpeedCms * Dt / Radius), 360.0f);
+	for (USceneComponent* W : Wheels)
+	{
+		W->SetRelativeRotation(FRotator(-WheelAngle, 0.0f, 0.0f));
+	}
+}
+
+void AFpvWarAgent::AnimateWreck(float Dt)
+{
+	WreckFall = FMath::Min(1.0f, WreckFall + Dt / 0.45f);
+	const float E = 1.0f - FMath::Square(1.0f - WreckFall);
+	if (Kind == EFpvWarKind::Person)
+	{
+		Body->SetRelativeRotation(FRotator(84.0f * E, 0.0f, 0.0f));
+		Body->SetRelativeLocation(FVector(0.0f, 0.0f, 12.0f * E));
+	}
+	else
+	{
+		Body->SetRelativeRotation(FRotator(0.0f, 0.0f, (bBurntLook ? 4.0f : 0.0f) * E));
+		Body->SetRelativeLocation(FVector(0.0f, 0.0f, (bBurntLook ? -7.0f : 0.0f) * E));
+	}
+}
+
+void AFpvWarAgent::GetBodyBox(FVector& OutCenter, FVector& OutExtent, FQuat& OutRot) const
+{
+	OutRot = GetActorQuat();
+	const FVector Loc = GetActorLocation();
+	switch (Kind)
+	{
+	case EFpvWarKind::Person:
+		OutExtent = FVector(18.0f, 27.0f, 90.0f) * BodyScale;
+		OutCenter = Loc + FVector(0.0f, 0.0f, OutExtent.Z);
+		break;
+	case EFpvWarKind::Car:
+		OutExtent = FVector(228.0f * BodyScale, 93.0f, 70.0f);
+		OutCenter = Loc + OutRot.RotateVector(FVector(0.0f, 0.0f, 72.0f));
+		break;
+	default:
+		OutExtent = FVector(264.0f * BodyScale, 103.0f, 118.0f);
+		OutCenter = Loc + OutRot.RotateVector(FVector(0.0f, 0.0f, 118.0f));
+		break;
+	}
+}
+
+FVector AFpvWarAgent::GetBodyCenter() const
+{
+	FVector C, E;
+	FQuat Q;
+	GetBodyBox(C, E, Q);
+	return C;
+}
+
+float AFpvWarAgent::GetRadius() const
+{
+	switch (Kind)
+	{
+	case EFpvWarKind::Person: return 35.0f;
+	case EFpvWarKind::Car: return 240.0f;
+	default: return 275.0f;
+	}
+}
+
+float AFpvWarAgent::GetHeight() const
+{
+	switch (Kind)
+	{
+	case EFpvWarKind::Person: return 180.0f * BodyScale;
+	case EFpvWarKind::Car: return 135.0f;
+	default: return 236.0f;
+	}
+}
+
+float AFpvWarAgent::DistanceTo(const FVector& P) const
+{
+	if (Kind == EFpvWarKind::Person && !bWreck)
+	{
+		// Capsule through the body (arms swing inside the radius).
+		const FVector Loc = GetActorLocation();
+		const FVector A = Loc + FVector(0.0f, 0.0f, 28.0f * BodyScale);
+		const FVector B = Loc + FVector(0.0f, 0.0f, 158.0f * BodyScale);
+		return static_cast<float>(FMath::PointDistToSegment(P, A, B)) - 30.0f * BodyScale;
+	}
+	FVector C, E;
+	FQuat Q;
+	GetBodyBox(C, E, Q);
+	const FVector L = Q.UnrotateVector(P - C);
+	const FVector D(FMath::Abs(L.X) - E.X, FMath::Abs(L.Y) - E.Y, FMath::Abs(L.Z) - E.Z);
+	const FVector Outside(FMath::Max(D.X, 0.0), FMath::Max(D.Y, 0.0), FMath::Max(D.Z, 0.0));
+	const float Inside = static_cast<float>(FMath::Min(FMath::Max3(D.X, D.Y, D.Z), 0.0));
+	return static_cast<float>(Outside.Size()) + Inside;
+}
+
+// =============================================================================================
+// Beacon
+// =============================================================================================
+
+AFpvWarBeacon::AFpvWarBeacon()
+{
+	PrimaryActorTick.bCanEverTick = false;
+	SetActorEnableCollision(false);
+	Root = CreateDefaultSubobject<USceneComponent>(TEXT("Root"));
+	Root->SetMobility(EComponentMobility::Movable);
+	RootComponent = Root;
+}
+
+void AFpvWarBeacon::Build(const FFpvWarKit& Kit)
+{
+	bGlowMaterial = Kit.Glow != nullptr;
+	UMaterialInterface* Base = Kit.Glow ? Kit.Glow : Kit.Lit;
+	if (Base)
+	{
+		RingMid = UMaterialInstanceDynamic::Create(Base, this);
+		BeamMid = UMaterialInstanceDynamic::Create(Base, this);
+	}
+	auto Make = [this](USceneComponent* Parent, UStaticMesh* Mesh, UMaterialInstanceDynamic* Mid) -> UStaticMeshComponent*
+	{
+		UStaticMeshComponent* C = NewObject<UStaticMeshComponent>(this);
+		C->SetMobility(EComponentMobility::Movable);
+		C->SetupAttachment(Parent);
+		if (Mesh)
+		{
+			C->SetStaticMesh(Mesh);
+		}
+		C->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		C->SetCollisionResponseToAllChannels(ECR_Ignore);
+		C->SetGenerateOverlapEvents(false);
+		C->SetCastShadow(false);
+		C->bReceivesDecals = false;
+		C->SetCanEverAffectNavigation(false);
+		if (Mid)
+		{
+			C->SetMaterial(0, Mid);
+		}
+		C->RegisterComponent();
+		return C;
+	};
+	for (int32 i = 0; i < 18; ++i)
+	{
+		Ring.Add(Make(Root, Kit.Cube, RingMid));
+	}
+	Beam = Make(Root, Kit.Cylinder ? Kit.Cylinder : Kit.Cube, BeamMid);
+	ChevronRoot = NewObject<USceneComponent>(this);
+	ChevronRoot->SetMobility(EComponentMobility::Movable);
+	ChevronRoot->SetupAttachment(Root);
+	ChevronRoot->RegisterComponent();
+	for (int32 i = 0; i < 2; ++i)
+	{
+		UStaticMeshComponent* C = Make(ChevronRoot, Kit.Cube, RingMid);
+		const float Sign = i == 0 ? 1.0f : -1.0f;
+		// "V" pointing down at the target.
+		C->SetRelativeLocation(FVector(0.0f, 26.0f * Sign, 30.0f));
+		C->SetRelativeRotation(FRotator(0.0f, 0.0f, 40.0f * Sign));
+		C->SetRelativeScale3D(FVector(0.16f, 0.16f, 0.85f));
+		Chevron.Add(C);
+	}
+}
+
+void AFpvWarBeacon::SetShown(bool bShown)
+{
+	bShownState = bShown;
+	SetActorHiddenInGame(!bShown);
+}
+
+void AFpvWarBeacon::UpdateBeacon(const FVector& Ground, float Radius, float Height, float DistanceM, float Time, bool bAnime)
+{
+	if (!bShownState)
+	{
+		return;
+	}
+	SetActorLocationAndRotation(Ground, FRotator(0.0f, FMath::Fmod(Time * 40.0f, 360.0f), 0.0f));
+	const int32 N = Ring.Num();
+	const float Seg = 2.0f * PI * Radius / N * 0.58f;
+	for (int32 i = 0; i < N; ++i)
+	{
+		const float A = 2.0f * PI * i / N;
+		Ring[i]->SetRelativeLocation(FVector(FMath::Cos(A) * Radius, FMath::Sin(A) * Radius, 10.0f));
+		Ring[i]->SetRelativeRotation(FRotator(0.0f, FMath::RadiansToDegrees(A) + 90.0f, 0.0f));
+		Ring[i]->SetRelativeScale3D(FVector(Seg / 100.0f, 0.16f, 0.05f));
+	}
+	// Beam: a thin column into the sky, only from afar (it would just be in the way up close).
+	const float BeamAlpha = FMath::Clamp((DistanceM - 45.0f) / 60.0f, 0.0f, 1.0f);
+	Beam->SetVisibility(BeamAlpha > 0.02f);
+	Beam->SetRelativeLocation(FVector(0.0f, 0.0f, Height + 3200.0f));
+	Beam->SetRelativeScale3D(FVector(0.55f, 0.55f, 60.0f));
+	const float Bob = FMath::Sin(Time * 3.2f) * 18.0f;
+	ChevronRoot->SetRelativeLocation(FVector(0.0f, 0.0f, Height + 150.0f + Bob));
+	const float ChevScale = FMath::Clamp(DistanceM / 60.0f, 1.0f, 3.5f);
+	ChevronRoot->SetRelativeScale3D(FVector(ChevScale));
+
+	const float K = bAnime ? 0.8f : 1.0f;
+	const float RingI = FMath::Lerp(1.8f, 6.5f, FMath::Clamp(DistanceM / 80.0f, 0.0f, 1.0f)) * K;
+	if (RingMid)
+	{
+		if (bGlowMaterial)
+		{
+			RingMid->SetVectorParameterValue(TEXT("Color"), BeaconColor);
+			RingMid->SetScalarParameterValue(TEXT("Intensity"), RingI);
+			RingMid->SetScalarParameterValue(TEXT("PulseSpeed"), 5.0f);
+		}
+		else
+		{
+			RingMid->SetVectorParameterValue(TEXT("Color"), BeaconColor);
+		}
+	}
+	if (BeamMid)
+	{
+		if (bGlowMaterial)
+		{
+			BeamMid->SetVectorParameterValue(TEXT("Color"), BeaconColor);
+			BeamMid->SetScalarParameterValue(TEXT("Intensity"), 4.0f * BeamAlpha * K);
+			BeamMid->SetScalarParameterValue(TEXT("PulseSpeed"), 2.0f);
+		}
+		else
+		{
+			BeamMid->SetVectorParameterValue(TEXT("Color"), BeaconColor * BeamAlpha);
+		}
+	}
+}
+
+// =============================================================================================
+// Impact effect
+// =============================================================================================
+
+AFpvWarFx::AFpvWarFx()
+{
+	PrimaryActorTick.bCanEverTick = true;
+	PrimaryActorTick.bStartWithTickEnabled = false;
+	SetActorEnableCollision(false);
+	Root = CreateDefaultSubobject<USceneComponent>(TEXT("Root"));
+	Root->SetMobility(EComponentMobility::Movable);
+	RootComponent = Root;
+}
+
+void AFpvWarFx::Build(const FFpvWarKit& Kit)
+{
+	bGlowMaterial = Kit.Glow != nullptr;
+	UMaterialInterface* GlowBase = Kit.Glow ? Kit.Glow : Kit.Lit;
+	if (GlowBase)
+	{
+		FlashMid = UMaterialInstanceDynamic::Create(GlowBase, this);
+		SparkMid = UMaterialInstanceDynamic::Create(GlowBase, this);
+	}
+	if (Kit.Lit)
+	{
+		DebrisMid = UMaterialInstanceDynamic::Create(Kit.Lit, this);
+		DebrisMid->SetVectorParameterValue(TEXT("Color"), Charcoal);
+		SmokeMid = UMaterialInstanceDynamic::Create(Kit.Lit, this);
+		SmokeMid->SetVectorParameterValue(TEXT("Color"), FLinearColor(0.035f, 0.033f, 0.032f, 1.0f));
+	}
+	auto Make = [this](UStaticMesh* Mesh, UMaterialInstanceDynamic* Mid) -> UStaticMeshComponent*
+	{
+		UStaticMeshComponent* C = NewObject<UStaticMeshComponent>(this);
+		C->SetMobility(EComponentMobility::Movable);
+		C->SetupAttachment(Root);
+		C->SetUsingAbsoluteLocation(true);
+		C->SetUsingAbsoluteRotation(true);
+		C->SetUsingAbsoluteScale(true);
+		if (Mesh)
+		{
+			C->SetStaticMesh(Mesh);
+		}
+		C->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		C->SetCollisionResponseToAllChannels(ECR_Ignore);
+		C->SetGenerateOverlapEvents(false);
+		C->SetCastShadow(false);
+		C->bReceivesDecals = false;
+		C->SetCanEverAffectNavigation(false);
+		if (Mid)
+		{
+			C->SetMaterial(0, Mid);
+		}
+		C->SetVisibility(false);
+		C->RegisterComponent();
+		return C;
+	};
+	UStaticMesh* Sphere = Kit.Sphere ? Kit.Sphere : Kit.Cube;
+	Flash = Make(Sphere, FlashMid);
+	for (int32 i = 0; i < 16; ++i)
+	{
+		Debris.Add(Make(Kit.Cube, DebrisMid));
+	}
+	for (int32 i = 0; i < 24; ++i)
+	{
+		Sparks.Add(Make(Kit.Cube, SparkMid));
+	}
+	for (int32 i = 0; i < 8; ++i)
+	{
+		Smoke.Add(Make(Sphere, SmokeMid));
+	}
+}
+
+void AFpvWarFx::Fire(const FVector& Location, EFpvWarFxStyle InStyle, int32 Seed)
+{
+	FRandomStream Rng(Seed);
+	Style = InStyle;
+	Origin = Location;
+	Age = 0.0f;
+	SetActorLocation(Location);
+	const bool bBoom = Style == EFpvWarFxStyle::Explosion;
+	const int32 NumDebris = bBoom ? Debris.Num() : (Style == EFpvWarFxStyle::Thud ? 8 : 6);
+	const int32 NumSparks = bBoom ? Sparks.Num() : (Style == EFpvWarFxStyle::Collateral ? 16 : 8);
+	const int32 NumSmoke = bBoom ? Smoke.Num() : (Style == EFpvWarFxStyle::Thud ? 2 : 0);
+	Life = bBoom ? 3.0f : 1.4f;
+
+	DebrisBits.Reset();
+	SparkBits.Reset();
+	SmokeBits.Reset();
+	for (int32 i = 0; i < Debris.Num(); ++i)
+	{
+		FBit B;
+		if (i < NumDebris)
+		{
+			const FVector Dir = (Rng.VRand() + FVector(0.0f, 0.0f, 0.9f)).GetSafeNormal();
+			B.Pos = Location;
+			B.Vel = Dir * Rng.FRandRange(bBoom ? 500.0f : 200.0f, bBoom ? 1700.0f : 600.0f);
+			B.Size = FVector(Rng.FRandRange(5.0f, bBoom ? 24.0f : 9.0f), Rng.FRandRange(4.0f, bBoom ? 18.0f : 7.0f), Rng.FRandRange(2.0f, 8.0f));
+			B.Rot = FRotator(Rng.FRandRange(0.0f, 360.0f), Rng.FRandRange(0.0f, 360.0f), 0.0f);
+			B.Spin = FRotator(Rng.FRandRange(-720.0f, 720.0f), Rng.FRandRange(-720.0f, 720.0f), Rng.FRandRange(-720.0f, 720.0f));
+			B.Life = Rng.FRandRange(1.2f, Life);
+			B.Drag = 0.4f;
+		}
+		else
+		{
+			B.Life = 0.0f;
+		}
+		DebrisBits.Add(B);
+	}
+	for (int32 i = 0; i < Sparks.Num(); ++i)
+	{
+		FBit B;
+		if (i < NumSparks)
+		{
+			const FVector Dir = (Rng.VRand() + FVector(0.0f, 0.0f, 0.5f)).GetSafeNormal();
+			B.Pos = Location;
+			B.Vel = Dir * Rng.FRandRange(bBoom ? 1400.0f : 600.0f, bBoom ? 3600.0f : 1500.0f);
+			B.Size = FVector(Rng.FRandRange(14.0f, 30.0f), 2.2f, 2.2f);
+			B.Life = Rng.FRandRange(0.35f, bBoom ? 0.95f : 0.6f);
+			B.Drag = 2.6f;
+			B.Gravity = 420.0f;
+		}
+		else
+		{
+			B.Life = 0.0f;
+		}
+		SparkBits.Add(B);
+	}
+	for (int32 i = 0; i < Smoke.Num(); ++i)
+	{
+		FBit B;
+		if (i < NumSmoke)
+		{
+			B.Pos = Location + Rng.VRand() * Rng.FRandRange(10.0f, 80.0f);
+			B.Vel = FVector(Rng.FRandRange(-60.0f, 60.0f), Rng.FRandRange(-60.0f, 60.0f), Rng.FRandRange(120.0f, 300.0f));
+			B.Size = FVector(bBoom ? Rng.FRandRange(120.0f, 200.0f) : 60.0f);
+			B.Grow = bBoom ? Rng.FRandRange(150.0f, 260.0f) : 60.0f;
+			B.Life = Rng.FRandRange(bBoom ? 2.0f : 0.8f, bBoom ? 3.0f : 1.2f);
+			B.Drag = 0.8f;
+			B.Gravity = 0.0f;
+		}
+		else
+		{
+			B.Life = 0.0f;
+		}
+		SmokeBits.Add(B);
+	}
+	if (SparkMid)
+	{
+		const FLinearColor SparkColor = Style == EFpvWarFxStyle::Collateral ? FLinearColor(1.0f, 0.05f, 0.03f, 1.0f)
+			: (Style == EFpvWarFxStyle::Thud ? FLinearColor(1.0f, 0.55f, 0.2f, 1.0f) : FLinearColor(1.0f, 0.62f, 0.12f, 1.0f));
+		SparkMid->SetVectorParameterValue(TEXT("Color"), SparkColor);
+		if (bGlowMaterial)
+		{
+			SparkMid->SetScalarParameterValue(TEXT("Intensity"), Style == EFpvWarFxStyle::Thud ? 4.0f : 12.0f);
+			SparkMid->SetScalarParameterValue(TEXT("PulseSpeed"), 0.0f);
+		}
+	}
+	SetActorTickEnabled(true);
+	Tick(0.0f);
+}
+
+void AFpvWarFx::Tick(float DeltaSeconds)
+{
+	Super::Tick(DeltaSeconds);
+	// Hit-stop: the first instant of the blast plays slowed down.
+	const float Dt = DeltaSeconds * (Age < 0.09f ? 0.22f : 1.0f);
+	Age += Dt;
+	if (Age >= Life)
+	{
+		Flash->SetVisibility(false);
+		for (UStaticMeshComponent* C : Debris) { C->SetVisibility(false); }
+		for (UStaticMeshComponent* C : Sparks) { C->SetVisibility(false); }
+		for (UStaticMeshComponent* C : Smoke) { C->SetVisibility(false); }
+		SetActorTickEnabled(false);
+		return;
+	}
+
+	// Flash / fireball.
+	const bool bBoom = Style == EFpvWarFxStyle::Explosion;
+	const float FlashLife = bBoom ? 0.55f : 0.22f;
+	const float FA = FMath::Clamp(1.0f - Age / FlashLife, 0.0f, 1.0f);
+	Flash->SetVisibility(FA > 0.0f && Style != EFpvWarFxStyle::Thud);
+	if (FA > 0.0f)
+	{
+		const float MaxSize = bBoom ? 620.0f : 190.0f;
+		const float Size = MaxSize * (0.35f + 0.65f * FMath::Sqrt(1.0f - FA));
+		Flash->SetWorldLocation(Origin + FVector(0.0f, 0.0f, bBoom ? Age * 160.0f : 0.0f));
+		Flash->SetWorldScale3D(FVector(Size / 100.0f));
+		if (FlashMid)
+		{
+			const FLinearColor Hot = bBoom ? FMath::Lerp(FLinearColor(0.9f, 0.18f, 0.02f, 1.0f), FLinearColor(1.0f, 0.75f, 0.35f, 1.0f), FA)
+				: FLinearColor(1.0f, 0.06f, 0.03f, 1.0f);
+			FlashMid->SetVectorParameterValue(TEXT("Color"), bGlowMaterial ? Hot : Hot * FA);
+			if (bGlowMaterial)
+			{
+				FlashMid->SetScalarParameterValue(TEXT("Intensity"), (bBoom ? 26.0f : 10.0f) * FA * FA + 0.5f);
+				FlashMid->SetScalarParameterValue(TEXT("PulseSpeed"), 0.0f);
+			}
+		}
+	}
+
+	auto Step = [Dt, this](TArray<FBit>& Bits, TArray<TObjectPtr<UStaticMeshComponent>>& Comps, bool bStretch, bool bGrow)
+	{
+		for (int32 i = 0; i < Bits.Num() && i < Comps.Num(); ++i)
+		{
+			FBit& B = Bits[i];
+			UStaticMeshComponent* C = Comps[i];
+			if (Age >= B.Life)
+			{
+				C->SetVisibility(false);
+				continue;
+			}
+			B.Vel *= FMath::Max(0.0f, 1.0f - B.Drag * Dt);
+			B.Vel.Z -= B.Gravity * Dt;
+			B.Pos += B.Vel * Dt;
+			B.Rot += B.Spin * Dt;
+			const float T = Age / FMath::Max(B.Life, 0.01f);
+			FVector Size = B.Size;
+			FRotator Rot = B.Rot;
+			if (bStretch)
+			{
+				Rot = B.Vel.Rotation();
+				Size.X *= FMath::Clamp(static_cast<float>(B.Vel.Size()) / 1800.0f, 0.3f, 1.6f) * (1.0f - T * 0.6f);
+			}
+			if (bGrow)
+			{
+				Size += FVector(B.Grow * Age);
+				Size *= (T > 0.75f) ? FMath::Max(0.05f, 1.0f - (T - 0.75f) * 4.0f) : 1.0f;
+			}
+			C->SetVisibility(true);
+			C->SetWorldLocationAndRotation(B.Pos, Rot);
+			C->SetWorldScale3D(Size / 100.0f);
+		}
+	};
+	Step(DebrisBits, Debris, false, false);
+	Step(SparkBits, Sparks, true, false);
+	Step(SmokeBits, Smoke, false, true);
+}
+
+// =============================================================================================
+// Director
+// =============================================================================================
+
+AFpvWarDirector::AFpvWarDirector()
+{
+	PrimaryActorTick.bCanEverTick = true;
+	// After the pawn (TG_PrePhysics): it has moved, armed or reset this frame.
+	PrimaryActorTick.TickGroup = TG_PostPhysics;
+	SetActorEnableCollision(false);
+
+	static ConstructorHelpers::FObjectFinder<UStaticMesh> CubeFinder(TEXT("/Engine/BasicShapes/Cube.Cube"));
+	static ConstructorHelpers::FObjectFinder<UStaticMesh> CylinderFinder(TEXT("/Engine/BasicShapes/Cylinder.Cylinder"));
+	static ConstructorHelpers::FObjectFinder<UStaticMesh> SphereFinder(TEXT("/Engine/BasicShapes/Sphere.Sphere"));
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> LitFinder(TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial"));
+	CubeMesh = CubeFinder.Succeeded() ? CubeFinder.Object : nullptr;
+	CylinderMesh = CylinderFinder.Succeeded() ? CylinderFinder.Object : nullptr;
+	SphereMesh = SphereFinder.Succeeded() ? SphereFinder.Object : nullptr;
+	LitMaterial = LitFinder.Succeeded() ? LitFinder.Object : nullptr;
+}
+
+void AFpvWarDirector::Bind(AFpvDronePawn* InPawn)
+{
+	Pawn = InPawn;
+	if (InPawn)
+	{
+		InPawn->OnDroneReset.AddUObject(this, &AFpvWarDirector::HandleDroneReset);
+	}
+	if (!GlowMaterial)
+	{
+		GlowMaterial = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Environment/Materials/M_FpvGate.M_FpvGate"));
+	}
+	Kit.Cube = CubeMesh;
+	Kit.Cylinder = CylinderMesh;
+	Kit.Sphere = SphereMesh;
+	Kit.Lit = LitMaterial;
+	Kit.Glow = GlowMaterial;
+	CrowdSetting = LoadCrowdSetting();
+	bPendingBuild = true;
+}
+
+void AFpvWarDirector::EndPlay(const EEndPlayReason::Type EndPlayReason)
+{
+	if (AFpvDronePawn* P = Pawn.Get())
+	{
+		P->OnDroneReset.RemoveAll(this);
+		P->SetSimFrozen(false);
+	}
+	for (AFpvWarAgent* A : Pool)
+	{
+		if (IsValid(A))
+		{
+			A->Destroy();
+		}
+	}
+	for (AFpvWarFx* Fx : FxPool)
+	{
+		if (IsValid(Fx))
+		{
+			Fx->Destroy();
+		}
+	}
+	if (IsValid(Beacon))
+	{
+		Beacon->Destroy();
+	}
+	ClearBuildings();
+	Pool.Reset();
+	FxPool.Reset();
+	Active.Reset();
+	Beacon = nullptr;
+	Super::EndPlay(EndPlayReason);
+}
+
+void AFpvWarDirector::HandleDroneReset()
+{
+	if (!bInternalReset)
+	{
+		RequestNewContract();
+	}
+}
+
+const TCHAR* AFpvWarDirector::KindName(EFpvWarKind Kind)
+{
+	switch (Kind)
+	{
+	case EFpvWarKind::Person: return TEXT("PERSON");
+	case EFpvWarKind::Car: return TEXT("CAR");
+	default: return TEXT("VAN");
+	}
+}
+
+float AFpvWarDirector::GetMultiplier() const
+{
+	return FMath::Clamp(1.0f + 0.25f * static_cast<float>(Streak - 1), 1.0f, 3.0f);
+}
+
+float AFpvWarDirector::Difficulty() const
+{
+	return FMath::Clamp(static_cast<float>(Kills) / 12.0f, 0.0f, 1.0f);
+}
+
+bool AFpvWarDirector::LoadBest(const FString& Map, int32& OutScore, int32& OutKills, int32& OutStreak)
+{
+	OutScore = 0;
+	OutKills = 0;
+	OutStreak = 0;
+	if (!GConfig || Map.IsEmpty())
+	{
+		return false;
+	}
+	GConfig->GetInt(FpvWarIniSection, *WarIniKey(Map, TEXT("BestScore")), OutScore, GGameUserSettingsIni);
+	GConfig->GetInt(FpvWarIniSection, *WarIniKey(Map, TEXT("BestKills")), OutKills, GGameUserSettingsIni);
+	GConfig->GetInt(FpvWarIniSection, *WarIniKey(Map, TEXT("BestStreak")), OutStreak, GGameUserSettingsIni);
+	return OutScore > 0 || OutKills > 0;
+}
+
+bool AFpvWarDirector::GetTarget(FVector& OutCenter, FVector& OutExtent, FQuat& OutRot, EFpvWarKind& OutKind) const
+{
+	const AFpvWarAgent* T = Target.Get();
+	if (!T || !T->bActive || T->bWreck || bPendingBuild)
+	{
+		return false;
+	}
+	T->GetBodyBox(OutCenter, OutExtent, OutRot);
+	OutKind = T->GetKind();
+	return true;
+}
+
+void AFpvWarDirector::GetNearbyCivilians(float MaxDistCm, TArray<FVector>& Out) const
+{
+	Out.Reset();
+	const AFpvDronePawn* P = Pawn.Get();
+	if (!P)
+	{
+		return;
+	}
+	const FVector Loc = P->GetActorLocation();
+	for (const TWeakObjectPtr<AFpvWarAgent>& W : Active)
+	{
+		const AFpvWarAgent* A = W.Get();
+		if (A && A->bActive && !A->bTarget && !A->bWreck && FVector::DistSquared(A->GetActorLocation(), Loc) < FMath::Square(MaxDistCm))
+		{
+			Out.Add(A->GetBodyCenter());
+		}
+	}
+}
+
+void AFpvWarDirector::AddPopup(const FString& Text, const FLinearColor& Color, float Scale, float Life)
+{
+	int32 Row = 0;
+	for (const FPopup& Existing : Popups)
+	{
+		if (Existing.Age < 0.15f)
+		{
+			Row = FMath::Max(Row, Existing.Row + 1);
+		}
+	}
+	FPopup Pop;
+	Pop.Text = Text;
+	Pop.Color = Color;
+	Pop.Scale = Scale;
+	Pop.Life = Life;
+	Pop.Row = Row;
+	Popups.Add(Pop);
+}
+
+// ---- pool -----------------------------------------------------------------------------------
+
+AFpvWarAgent* AFpvWarDirector::TakeAgent(EFpvWarKind Kind)
+{
+	for (AFpvWarAgent* A : Pool)
+	{
+		if (IsValid(A) && !A->bActive && A->GetKind() == Kind)
+		{
+			return A;
+		}
+	}
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return nullptr;
+	}
+	FActorSpawnParameters Params;
+	Params.Owner = this;
+	Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+	AFpvWarAgent* A = World->SpawnActor<AFpvWarAgent>(AFpvWarAgent::StaticClass(), FTransform::Identity, Params);
+	if (A)
+	{
+		A->Build(Kind, Kit, Rng.RandRange(1, 1 << 30));
+		A->SetActorHiddenInGame(true);
+		Pool.Add(A);
+	}
+	return A;
+}
+
+void AFpvWarDirector::ReleaseAgent(AFpvWarAgent* Agent)
+{
+	if (!IsValid(Agent))
+	{
+		return;
+	}
+	Agent->bActive = false;
+	Agent->bTarget = false;
+	Agent->bWreck = false;
+	Agent->bFleeing = false;
+	Agent->bOnRoad = false;
+	Agent->bIndoor = false;
+	Agent->bIndoorHidden = false;
+	Agent->Building.Reset();
+	Agent->RoadPath.Reset();
+	Agent->Waypoints.Reset();
+	Agent->WaypointRooms.Reset();
+	Agent->SetActorHiddenInGame(true);
+	Active.Remove(Agent);
+	if (Target.Get() == Agent)
+	{
+		Target.Reset();
+	}
+}
+
+void AFpvWarDirector::ClearAgents()
+{
+	for (AFpvWarAgent* A : Pool)
+	{
+		if (IsValid(A) && A->bActive)
+		{
+			ReleaseAgent(A);
+		}
+	}
+	Active.Reset();
+	Target.Reset();
+	if (Beacon)
+	{
+		Beacon->SetShown(false);
+	}
+}
+
+// ---- world queries --------------------------------------------------------------------------
+
+bool AFpvWarDirector::TopSurface(const FVector& P, FHitResult& OutHit) const
+{
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return false;
+	}
+	FCollisionQueryParams Q(SCENE_QUERY_STAT(FpvWarTop), false, Pawn.Get());
+	for (const TWeakObjectPtr<AActor>& A : IgnoredActors)
+	{
+		Q.AddIgnoredActor(A.Get());
+	}
+	const FVector Start(P.X, P.Y, RefGroundZ + 80000.0f);
+	const FVector End(P.X, P.Y, RefGroundZ - 80000.0f);
+	return World->LineTraceSingleByChannel(OutHit, Start, End, ECC_WorldStatic, Q);
+}
+
+bool AFpvWarDirector::GroundBelow(const FVector& P, float Up, float Down, FHitResult& OutHit) const
+{
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return false;
+	}
+	FCollisionQueryParams Q(SCENE_QUERY_STAT(FpvWarGround), false, Pawn.Get());
+	for (const TWeakObjectPtr<AActor>& A : IgnoredActors)
+	{
+		Q.AddIgnoredActor(A.Get());
+	}
+	return World->LineTraceSingleByChannel(OutHit, P + FVector(0.0f, 0.0f, Up), P - FVector(0.0f, 0.0f, Down), ECC_WorldStatic, Q);
+}
+
+bool AFpvWarDirector::IsWaterHit(const FHitResult& Hit) const
+{
+	const UPrimitiveComponent* C = Hit.GetComponent();
+	if (!C)
+	{
+		return false;
+	}
+	// Water planes / river slabs use MI_<Map>_Water (or the anime water master, or a dynamic instance of either).
+	const UMaterialInterface* M = C->GetMaterial(0);
+	for (int32 Depth = 0; M && Depth < 6; ++Depth)
+	{
+		if (M->GetName().Contains(TEXT("Water")))
+		{
+			return true;
+		}
+		const UMaterialInstance* Mi = Cast<UMaterialInstance>(M);
+		M = Mi ? Mi->Parent.Get() : nullptr;
+	}
+	return false;
+}
+
+bool AFpvWarDirector::IsGroundHit(const FHitResult& Hit, bool bStrict) const
+{
+	if (!Hit.bBlockingHit || Hit.ImpactNormal.Z < 0.82f || IsWaterHit(Hit) || IsBuildingHit(Hit))
+	{
+		return false;
+	}
+	FString Path;
+	FString Asset;
+	if (const UStaticMeshComponent* S = Cast<UStaticMeshComponent>(Hit.GetComponent()))
+	{
+		if (const UStaticMesh* Mesh = S->GetStaticMesh())
+		{
+			Path = Mesh->GetPathName();
+			Asset = Mesh->GetName();
+		}
+	}
+	// Map-build naming (Tools/fpvmaps): terrain tiles are /Terrain/<Map>/T_x_y, sidewalks / road fill are named so.
+	// Structure tokens are matched case-sensitively on the asset name only (folder names like "Alpine" contain "pine").
+	static const TCHAR* Bad[] = {
+		TEXT("Build"), TEXT("Roof"), TEXT("Bldg"), TEXT("Tower"), TEXT("Landmark"), TEXT("Backdrop"), TEXT("BD_"), TEXT("Arch"),
+		TEXT("Tree"), TEXT("Palm"), TEXT("Rock"), TEXT("Bridge"), TEXT("Deck"), TEXT("Pier"), TEXT("Wall"), TEXT("Bush"),
+		TEXT("Foliage"), TEXT("Pine"), TEXT("Stair"), TEXT("Silo"), TEXT("Hall"), TEXT("Chimney"), TEXT("Container"), TEXT("Tank")
+	};
+	for (const TCHAR* Token : Bad)
+	{
+		if (Asset.Contains(Token, ESearchCase::CaseSensitive))
+		{
+			return false;
+		}
+	}
+	if (Path.Contains(TEXT("/Terrain/"), ESearchCase::CaseSensitive))
+	{
+		return true;
+	}
+	static const TCHAR* Good[] = { TEXT("Sidewalk"), TEXT("RoadFill"), TEXT("Road"), TEXT("Street"), TEXT("Plaza") };
+	for (const TCHAR* Token : Good)
+	{
+		if (Asset.Contains(Token, ESearchCase::CaseSensitive))
+		{
+			return true;
+		}
+	}
+	// Unnamed (procedural map ground plane, basic shapes): only flat surfaces at the spawn ground level.
+	return FMath::Abs(static_cast<float>(Hit.ImpactPoint.Z) - RefGroundZ) < (bStrict ? 250.0f : 450.0f) && Hit.ImpactNormal.Z > 0.95f;
+}
+
+bool AFpvWarDirector::BodyClear(const FVector& Ground, float Yaw, EFpvWarKind Kind) const
+{
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return false;
+	}
+	FVector Ext;
+	switch (Kind)
+	{
+	case EFpvWarKind::Person: Ext = FVector(40.0f, 40.0f, 85.0f); break;
+	case EFpvWarKind::Car: Ext = FVector(250.0f, 110.0f, 60.0f); break;
+	default: Ext = FVector(285.0f, 120.0f, 105.0f); break;
+	}
+	FCollisionQueryParams Q(SCENE_QUERY_STAT(FpvWarBody), false, Pawn.Get());
+	for (const TWeakObjectPtr<AActor>& A : IgnoredActors)
+	{
+		Q.AddIgnoredActor(A.Get());
+	}
+	const FVector Center = Ground + FVector(0.0f, 0.0f, Ext.Z + 45.0f);
+	return !World->OverlapBlockingTestByChannel(Center, FRotator(0.0f, Yaw, 0.0f).Quaternion(), ECC_WorldStatic, FCollisionShape::MakeBox(Ext), Q);
+}
+
+float AFpvWarDirector::OpenDistance(const FVector& Ground, float Yaw, float Height, float MaxDist) const
+{
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return 0.0f;
+	}
+	FCollisionQueryParams Q(SCENE_QUERY_STAT(FpvWarOpen), false, Pawn.Get());
+	for (const TWeakObjectPtr<AActor>& A : IgnoredActors)
+	{
+		Q.AddIgnoredActor(A.Get());
+	}
+	const FVector From = Ground + FVector(0.0f, 0.0f, Height);
+	FHitResult Hit;
+	if (World->LineTraceSingleByChannel(Hit, From, From + FRotator(0.0f, Yaw, 0.0f).Vector() * MaxDist, ECC_WorldStatic, Q))
+	{
+		return static_cast<float>(Hit.Distance);
+	}
+	return MaxDist;
+}
+
+bool AFpvWarDirector::ProbeClear(const AFpvWarAgent* A, float Yaw, float Dist) const
+{
+	UWorld* World = GetWorld();
+	if (!World || !A)
+	{
+		return false;
+	}
+	const bool bPerson = A->GetKind() == EFpvWarKind::Person;
+	const FVector Dir = FRotator(0.0f, Yaw, 0.0f).Vector();
+	const FVector Loc = A->GetActorLocation();
+	FCollisionQueryParams Q(SCENE_QUERY_STAT(FpvWarProbe), false, Pawn.Get());
+	for (const TWeakObjectPtr<AActor>& Ig : IgnoredActors)
+	{
+		Q.AddIgnoredActor(Ig.Get());
+	}
+	// Box sweep from knee height up (low props like benches / bins block, curbs don't).
+	const FVector Ext = bPerson ? FVector(15.0f, 24.0f, 55.0f) : FVector(50.0f, 88.0f, 55.0f);
+	const FVector From = Loc + FVector(0.0f, 0.0f, 35.0f + Ext.Z) + Dir * (bPerson ? 10.0f : A->GetRadius() * 0.5f);
+	if (World->SweepTestByChannel(From, From + Dir * Dist, FRotator(0.0f, Yaw, 0.0f).Quaternion(), ECC_WorldStatic, FCollisionShape::MakeBox(Ext), Q))
+	{
+		return false;
+	}
+	// Ground continues (no drop off a ledge, no wall of terrain, no water).
+	FHitResult G;
+	const FVector Ahead = Loc + Dir * Dist;
+	if (!GroundBelow(Ahead, 250.0f, 600.0f, G))
+	{
+		return false;
+	}
+	if (G.ImpactNormal.Z < 0.75f || IsWaterHit(G) || IsBuildingHit(G))
+	{
+		return false;
+	}
+	return FMath::Abs(static_cast<float>(G.ImpactPoint.Z - Loc.Z)) < FMath::Max(110.0f, Dist * 0.28f);
+}
+
+// ---- spawning -------------------------------------------------------------------------------
+
+bool AFpvWarDirector::PlaceAgent(AFpvWarAgent* Agent, const FVector& Center, float MinR, float MaxR, float MinDroneDist)
+{
+	if (!Agent)
+	{
+		return false;
+	}
+	const AFpvDronePawn* P = Pawn.Get();
+	const FVector DroneLoc = P ? P->GetActorLocation() : Center;
+	const EFpvWarKind Kind = Agent->GetKind();
+	const bool bPerson = Kind == EFpvWarKind::Person;
+	for (int32 Try = 0; Try < 16; ++Try)
+	{
+		const float Angle = Rng.FRandRange(0.0f, 2.0f * PI);
+		const float R = FMath::Sqrt(Rng.FRandRange(MinR * MinR, MaxR * MaxR));
+		const FVector Probe = Center + FVector(FMath::Cos(Angle) * R, FMath::Sin(Angle) * R, 0.0f);
+		FHitResult Hit;
+		if (!TopSurface(Probe, Hit) || !IsGroundHit(Hit, false))
+		{
+			continue;
+		}
+		const FVector G = Hit.ImpactPoint;
+		if (FVector::Dist2D(G, DroneLoc) < MinDroneDist)
+		{
+			continue;
+		}
+		if (bPerson && Roads.IsValid() && Roads.OnRoad(G, -80.0f))
+		{
+			// People spawn on sidewalks / plazas, not in traffic.
+			continue;
+		}
+		bool bCrowded = false;
+		for (const TWeakObjectPtr<AFpvWarAgent>& W : Active)
+		{
+			const AFpvWarAgent* O = W.Get();
+			if (O && O != Agent && FVector::Dist2D(O->GetActorLocation(), G) < O->GetRadius() + Agent->GetRadius() + (bPerson ? 120.0f : 400.0f))
+			{
+				bCrowded = true;
+				break;
+			}
+		}
+		if (bCrowded)
+		{
+			continue;
+		}
+		// Face the most open way (vehicles need a real lane ahead of them).
+		float BestYaw = Rng.FRandRange(-180.0f, 180.0f);
+		float BestOpen = -1.0f;
+		const float Base = BestYaw;
+		for (int32 k = 0; k < 8; ++k)
+		{
+			const float Yaw = Base + 45.0f * k;
+			const float Open = OpenDistance(G, Yaw, bPerson ? 100.0f : 85.0f, bPerson ? 800.0f : 2500.0f);
+			if (Open > BestOpen)
+			{
+				BestOpen = Open;
+				BestYaw = Yaw;
+			}
+		}
+		if (BestOpen < (bPerson ? 250.0f : 1100.0f))
+		{
+			continue;
+		}
+		if (!BodyClear(G, BestYaw, Kind))
+		{
+			continue;
+		}
+		Agent->SetActorLocationAndRotation(G, FRotator(0.0f, BestYaw, 0.0f));
+		Agent->SetActorHiddenInGame(false);
+		Agent->ResetPose();
+		Agent->SetTargetLook(false, bAnime);
+		Agent->bActive = true;
+		Agent->bTarget = false;
+		Agent->bWreck = false;
+		Agent->bFleeing = false;
+		Agent->Heading = BestYaw;
+		Agent->DesiredHeading = BestYaw;
+		Agent->LastGroundZ = static_cast<float>(G.Z);
+		Agent->GroundNormal = Hit.ImpactNormal;
+		Agent->StuckTime = 0.0f;
+		Agent->WreckAge = 0.0f;
+		Agent->LodAccum = 0.0f;
+		Agent->ProbeTimer = Rng.FRandRange(0.0f, 0.25f);
+		Agent->WanderTimer = Rng.FRandRange(2.0f, 7.0f);
+		Agent->WeavePhase = Rng.FRandRange(0.0f, 6.0f);
+		switch (Kind)
+		{
+		case EFpvWarKind::Person: Agent->Cruise = Rng.FRand() < 0.15f ? Rng.FRandRange(270.0f, 330.0f) : Rng.FRandRange(105.0f, 165.0f); break;
+		case EFpvWarKind::Car: Agent->Cruise = Rng.FRandRange(750.0f, 1300.0f); break;
+		default: Agent->Cruise = Rng.FRandRange(650.0f, 1050.0f); break;
+		}
+		Agent->Speed = Agent->Cruise * Rng.FRandRange(0.3f, 1.0f);
+		Active.AddUnique(Agent);
+		return true;
+	}
+	return false;
+}
+
+bool AFpvWarDirector::SpawnTarget(const FVector& From, float MinR, float MaxR)
+{
+	AFpvWarAgent* A = TakeAgent(TargetKind);
+	if (!A)
+	{
+		return false;
+	}
+	const bool bRoad = Roads.IsValid() && TargetKind != EFpvWarKind::Person;
+	const bool bPlaced = bRoad
+		? (PlaceOnRoad(A, From, MinR, MaxR, MinR * 0.85f) || PlaceOnRoad(A, From, MinR * 0.5f, MaxR * 1.5f, MinR * 0.5f))
+		: (PlaceAgent(A, From, MinR, MaxR, MinR * 0.85f) || PlaceAgent(A, From, MinR, MaxR, MinR * 0.85f));
+	if (!bPlaced)
+	{
+		ReleaseAgent(A);
+		return false;
+	}
+	A->bTarget = true;
+	A->SetTargetLook(true, bAnime);
+	switch (TargetKind)
+	{
+	case EFpvWarKind::Person: A->Cruise = Rng.FRandRange(150.0f, 200.0f); break;
+	case EFpvWarKind::Car: A->Cruise = Rng.FRandRange(1000.0f, 1300.0f); break;
+	default: A->Cruise = Rng.FRandRange(900.0f, 1150.0f); break;
+	}
+	Target = A;
+	ZoneCenter = A->GetActorLocation();
+	if (Beacon)
+	{
+		Beacon->SetShown(true);
+	}
+	return true;
+}
+
+void AFpvWarDirector::SpawnPopulation(bool bInitial)
+{
+	int32 People = 0;
+	int32 Vehicles = 0;
+	for (const TWeakObjectPtr<AFpvWarAgent>& W : Active)
+	{
+		const AFpvWarAgent* A = W.Get();
+		if (A && A->bActive && !A->bTarget && !A->bWreck && !A->bIndoor)
+		{
+			(A->GetKind() == EFpvWarKind::Person ? People : Vehicles) += 1;
+		}
+	}
+	const FVector TargetLoc = Target.IsValid() ? Target->GetActorLocation() : ZoneCenter;
+	const float NearShare = 0.25f + 0.2f * Difficulty();
+	// Busy plazas: a share of the crowd gathers around a few hotspots, side streets stay quieter.
+	const float HotShare = Hotspots.Num() == 0 ? 0.0f : (CrowdLevel == EFpvWarCrowd::Light ? 0.25f : (CrowdLevel == EFpvWarCrowd::Moderate ? 0.35f : (CrowdLevel == EFpvWarCrowd::Heavy ? 0.45f : 0.55f)));
+	const float MinDrone = bInitial ? 2500.0f : 5500.0f;
+	const bool bBig = CrowdLevel >= EFpvWarCrowd::Heavy;
+	int32 Budget = bInitial ? 400 : (bBig ? 10 : 4);
+	while (People < WantPeople && Budget-- > 0)
+	{
+		AFpvWarAgent* A = TakeAgent(EFpvWarKind::Person);
+		const float Roll = Rng.FRand();
+		const bool bOk = Roll < HotShare ? PlaceAgent(A, Hotspots[Rng.RandRange(0, Hotspots.Num() - 1)], 0.0f, 1800.0f, MinDrone * 0.6f)
+			: (Roll < HotShare + NearShare ? PlaceAgent(A, TargetLoc, 900.0f, 4500.0f, MinDrone) : PlaceAgent(A, ZoneCenter, 2000.0f, 17000.0f, MinDrone));
+		if (!bOk)
+		{
+			ReleaseAgent(A);
+			++SpawnFailures;
+			if (!bInitial)
+			{
+				break;
+			}
+			continue;
+		}
+		++People;
+	}
+	Budget = bInitial ? 160 : (bBig ? 6 : 3);
+	while (Vehicles < WantVehicles && Budget-- > 0)
+	{
+		AFpvWarAgent* A = TakeAgent(Rng.FRand() < 0.62f ? EFpvWarKind::Car : EFpvWarKind::Van);
+		const bool bNear = Rng.FRand() < NearShare + 0.1f;
+		const bool bOk = Roads.IsValid()
+			? (bNear ? PlaceOnRoad(A, TargetLoc, 1000.0f, 6000.0f, MinDrone) : PlaceOnRoad(A, ZoneCenter, 2000.0f, 18000.0f, MinDrone))
+			: (bNear ? PlaceAgent(A, TargetLoc, 1500.0f, 6000.0f, MinDrone) : PlaceAgent(A, ZoneCenter, 2500.0f, 18000.0f, MinDrone));
+		if (!bOk)
+		{
+			ReleaseAgent(A);
+			++SpawnFailures;
+			if (!bInitial)
+			{
+				break;
+			}
+			continue;
+		}
+		++Vehicles;
+	}
+}
+
+// ---- contract lifecycle ---------------------------------------------------------------------
+
+void AFpvWarDirector::BuildContract()
+{
+	bPendingBuild = false;
+	AFpvDronePawn* P = Pawn.Get();
+	UWorld* World = GetWorld();
+	if (!P || !World)
+	{
+		return;
+	}
+	const double T0 = FPlatformTime::Seconds();
+	Rng.Initialize(static_cast<int32>(FPlatformTime::Cycles() ^ static_cast<uint32>(GFrameCounter * 2654435761u)));
+
+	if (!Beacon)
+	{
+		FActorSpawnParameters Params;
+		Params.Owner = this;
+		Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		Beacon = World->SpawnActor<AFpvWarBeacon>(AFpvWarBeacon::StaticClass(), FTransform::Identity, Params);
+		if (Beacon)
+		{
+			Beacon->Build(Kit);
+		}
+		for (int32 i = 0; i < 3; ++i)
+		{
+			AFpvWarFx* Fx = World->SpawnActor<AFpvWarFx>(AFpvWarFx::StaticClass(), FTransform::Identity, Params);
+			if (Fx)
+			{
+				Fx->Build(Kit);
+				FxPool.Add(Fx);
+			}
+		}
+	}
+
+	ClearAgents();
+	ClearBuildings();
+	Popups.Reset();
+	State = EFpvWarState::Ready;
+	EndCause = EFpvWarEnd::None;
+	TimeLeft = StartTime;
+	RunSeconds = 0.0f;
+	HuntSeconds = 0.0f;
+	StrikeTimer = 0.0f;
+	InvulnTimer = 0.0f;
+	FailFlash = 0.0f;
+	KillFlash = 0.0f;
+	Score = 0;
+	Kills = 0;
+	Streak = 0;
+	BestStreak = 0;
+	bNewBest = false;
+	LastBeepSecond = -1;
+	SpawnFailures = 0;
+	Recycled = 0;
+	bHavePrev = false;
+	P->SetSimFrozen(false);
+
+	if (const UFpvDisplaySubsystem* Display = World->GetSubsystem<UFpvDisplaySubsystem>())
+	{
+		bAnime = Display->GetRenderStyle() == 1;
+	}
+
+	MapName = UGameplayStatics::GetCurrentLevelName(this, true);
+	LoadBest(MapName, BestScore, BestKillsSaved, BestStreakSaved);
+	if (RoadsMap != MapName)
+	{
+		RoadsMap = MapName;
+		EdgeDrive.Reset();
+		EdgeLaneOk.Reset();
+		const double TR = FPlatformTime::Seconds();
+		if (Roads.Load(MapName))
+		{
+			UE_LOG(LogTemp, Log, TEXT("FPV war: road graph %s: %d nodes, %d edges, %s-hand traffic (%.0f ms)"), *MapName, Roads.Nodes.Num(), Roads.Edges.Num(),
+				Roads.bLeftHand ? TEXT("left") : TEXT("right"), (FPlatformTime::Seconds() - TR) * 1000.0);
+		}
+		else
+		{
+			UE_LOG(LogTemp, Log, TEXT("FPV war: no road graph for %s, open-ground traffic"), *MapName);
+		}
+	}
+	CrowdSetting = LoadCrowdSetting();
+	IndoorTargets = 0;
+	TargetsSpawned = 0;
+	PrevBestScore = BestScore;
+
+	IgnoredActors.Reset();
+	for (TActorIterator<AVolume> It(World); It; ++It)
+	{
+		IgnoredActors.Add(*It);
+	}
+
+	SpawnPoint = P->GetSpawnLocation();
+	FHitResult G;
+	RefGroundZ = static_cast<float>(SpawnPoint.Z) - 500.0f;
+	{
+		FCollisionQueryParams Q(SCENE_QUERY_STAT(FpvWarRef), false, P);
+		if (World->LineTraceSingleByChannel(G, SpawnPoint + FVector(0.0f, 0.0f, 200.0f), SpawnPoint - FVector(0.0f, 0.0f, 100000.0f), ECC_WorldStatic, Q))
+		{
+			RefGroundZ = static_cast<float>(G.ImpactPoint.Z);
+		}
+	}
+	ZoneCenter = SpawnPoint;
+	ResolveCrowd(true);
+
+	// 2-3 enterable buildings on clear flat ground around the area (plazas, parks, lots, waterfronts).
+	{
+		const double TB = FPlatformTime::Seconds();
+		const int32 WantBuildings = Rng.RandRange(2, 3);
+		for (int32 i = 0; i < WantBuildings; ++i)
+		{
+			if (!PlaceBuilding(SpawnPoint, 3500.0f, 20000.0f) && !PlaceBuilding(SpawnPoint, 2500.0f, 30000.0f, true) && !PlaceBuilding(SpawnPoint, 2500.0f, 50000.0f, true))
+			{
+				if (!PlaceBuilding(SpawnPoint, 2500.0f, 80000.0f, true))
+				{
+					// Hillside / dense fallback: allow a taller plinth.
+					PlaceBuilding(SpawnPoint, 2500.0f, 80000.0f, true, 650.0f);
+				}
+			}
+		}
+		UE_LOG(LogTemp, Log, TEXT("FPV war: %d buildings placed in %.0f ms (rejects: spawn %d, apart %d, ground %d, road %d, slope %d, blocked %d)"), Buildings.Num(), (FPlatformTime::Seconds() - TB) * 1000.0,
+			DbgBld[0], DbgBld[1], DbgBld[2], DbgBld[3], DbgBld[4], DbgBld[5]);
+		FMemory::Memzero(DbgBld, sizeof(DbgBld));
+	}
+
+	TargetKind = static_cast<EFpvWarKind>(Rng.RandRange(0, 2));
+	LastKind = TargetKind;
+	if (!SpawnAnyTarget(SpawnPoint, 11000.0f, 23000.0f) && !SpawnTarget(SpawnPoint, 4000.0f, 42000.0f) && !SpawnTarget(SpawnPoint, 1500.0f, 60000.0f))
+	{
+		UE_LOG(LogTemp, Warning, TEXT("FPV war: no open ground found for a %s target on %s"), KindName(TargetKind), *MapName);
+		for (int32 k = 0; k < 8; ++k)
+		{
+			const FVector Probe = SpawnPoint + FRotator(0.0f, 45.0f * k, 0.0f).Vector() * 8000.0f;
+			FHitResult H;
+			if (TopSurface(Probe, H))
+			{
+				const UStaticMeshComponent* SC = Cast<UStaticMeshComponent>(H.GetComponent());
+				UE_LOG(LogTemp, Warning, TEXT("FPV war:   probe %d hit %s mesh %s nz %.2f dz %.0f"), k, H.GetComponent() ? *H.GetComponent()->GetPathName() : TEXT("-"),
+					(SC && SC->GetStaticMesh()) ? *SC->GetStaticMesh()->GetPathName() : TEXT("-"), H.ImpactNormal.Z, H.ImpactPoint.Z - RefGroundZ);
+			}
+		}
+	}
+	if (const AFpvWarAgent* T = Target.Get())
+	{
+		const float Yaw = static_cast<float>((T->GetActorLocation() - SpawnPoint).Rotation().Yaw);
+		P->SetSpawnYaw(Yaw);
+		bInternalReset = true;
+		P->ResetDrone();
+		bInternalReset = false;
+	}
+	ChooseHotspots();
+	SpawnPopulation(true);
+
+	int32 People = 0, Vehicles = 0, Indoor = 0;
+	for (const TWeakObjectPtr<AFpvWarAgent>& W : Active)
+	{
+		if (const AFpvWarAgent* A = W.Get())
+		{
+			if (!A->bTarget)
+			{
+				(A->bIndoor ? Indoor : (A->GetKind() == EFpvWarKind::Person ? People : Vehicles)) += 1;
+			}
+		}
+	}
+	const float TargetDistM = Target.IsValid() ? static_cast<float>(FVector::Dist(Target->GetActorLocation(), SpawnPoint)) / 100.0f : -1.0f;
+	int32 TFloor = 0;
+	const bool bTIndoor = IsTargetIndoor(TFloor);
+	UE_LOG(LogTemp, Log, TEXT("FPV war: new contract on %s, target %s%s at %.0f m, crowd %s: %d civilians + %d vehicles + %d indoors placed in %.1f ms (best %d)"),
+		*MapName, KindName(TargetKind), bTIndoor ? *FString::Printf(TEXT(" (indoor %dF)"), TFloor + 1) : TEXT(""), TargetDistM, CrowdName(CrowdLevel),
+		People, Vehicles, Indoor, (FPlatformTime::Seconds() - T0) * 1000.0, BestScore);
+
+	if (FParse::Param(FCommandLine::Get(), TEXT("FpvWarSelfTest")))
+	{
+		SelfTest();
+	}
+}
+
+void AFpvWarDirector::FireFx(const FVector& Location, EFpvWarFxStyle Style)
+{
+	AFpvWarFx* Use = nullptr;
+	for (AFpvWarFx* Fx : FxPool)
+	{
+		if (IsValid(Fx) && !Fx->IsBusy())
+		{
+			Use = Fx;
+			break;
+		}
+	}
+	if (!Use && FxPool.Num() > 0)
+	{
+		Use = FxPool[0];
+	}
+	if (Use)
+	{
+		Use->Fire(Location, Style, Rng.RandRange(1, 1 << 30));
+	}
+}
+
+void AFpvWarDirector::OnKill(AFpvWarAgent* Agent, const FVector& Point, bool bBladeTip)
+{
+	AFpvDronePawn* P = Pawn.Get();
+	if (!P || !Agent)
+	{
+		return;
+	}
+	++Kills;
+	Streak = (Streak == 0 || HuntSeconds < 30.0f) ? Streak + 1 : 1;
+	BestStreak = FMath::Max(BestStreak, Streak);
+	const float SpeedKmh = static_cast<float>(P->GetVelocityCms().Size()) * 0.036f;
+	const float Mult = GetMultiplier();
+	const float Base = 1000.0f + FMath::Max(0.0f, SpeedKmh - 30.0f) * 6.0f + FMath::Max(0.0f, 30.0f - HuntSeconds) * 40.0f + (bBladeTip ? 350.0f : 0.0f);
+	const int32 Points = FMath::RoundToInt(Base * Mult);
+	Score += Points;
+	const float Bonus = FMath::Max(10.0f, 22.0f - 1.2f * static_cast<float>(Kills - 1));
+	TimeLeft = FMath::Min(TimeLeft + Bonus, MaxTime);
+	LastBeepSecond = -1;
+
+	Agent->bWreck = true;
+	Agent->bFleeing = false;
+	Agent->Speed = 0.0f;
+	Agent->WreckAge = 0.0f;
+	Agent->SetWrecked(true);
+	Target.Reset();
+	if (Beacon)
+	{
+		Beacon->SetShown(false);
+	}
+	FireFx(Point, EFpvWarFxStyle::Explosion);
+	KillFlash = 1.0f;
+	P->SetSimFrozen(true);
+	P->AddCameraKick(1.0f);
+	PlayKillCue();
+
+	AddPopup(TEXT("TARGET ELIMINATED"), FLinearColor(1.0f, 0.32f, 0.08f, 1.0f), 2.6f, 1.7f);
+	AddPopup(FString::Printf(TEXT("+%s"), *FText::AsNumber(Points).ToString()), FLinearColor(1.0f, 0.85f, 0.25f, 1.0f), 1.9f, 1.6f);
+	AddPopup(FString::Printf(TEXT("+%.0fs"), Bonus), FLinearColor(0.35f, 1.0f, 0.5f, 1.0f), 1.4f, 1.6f);
+	if (bBladeTip)
+	{
+		AddPopup(TEXT("PRECISION STRIKE"), FLinearColor(1.0f, 0.4f, 0.85f, 1.0f), 1.5f, 1.6f);
+	}
+	if (Streak > 1)
+	{
+		AddPopup(FString::Printf(TEXT("CHAIN %d   x%.2f"), Streak, GetMultiplier()), FLinearColor(0.4f, 0.85f, 1.0f, 1.0f), 1.5f, 1.7f);
+	}
+	UE_LOG(LogTemp, Log, TEXT("FPV war: KILL %d (%s) +%d at %.0f km/h, hunt %.1f s%s, chain %d"),
+		Kills, KindName(Agent->GetKind()), Points, SpeedKmh, HuntSeconds, bBladeTip ? TEXT(", precision") : TEXT(""), Streak);
+
+	State = EFpvWarState::Strike;
+	StrikeTimer = 1.25f;
+	KillPoint = Point;
+
+	// Next, harder target: a different kind, somewhere new.
+	const int32 Shift = Rng.RandRange(1, 2);
+	TargetKind = static_cast<EFpvWarKind>((static_cast<int32>(LastKind) + Shift) % 3);
+	LastKind = TargetKind;
+	// The streets change with the hunt: re-roll / escalate the crowd (Varying), new hotspots.
+	ZoneCenter = Point;
+	ResolveCrowd(false);
+	ChooseHotspots();
+	RebalanceIndoor();
+	if (!SpawnAnyTarget(Point, 13000.0f, 24000.0f) && !SpawnTarget(Point, 5000.0f, 40000.0f) && !SpawnTarget(SpawnPoint, 2000.0f, 50000.0f))
+	{
+		UE_LOG(LogTemp, Warning, TEXT("FPV war: could not place the next %s target"), KindName(TargetKind));
+	}
+	const AFpvWarAgent* Next = Target.Get();
+	const FVector NextLoc = Next ? Next->GetActorLocation() : SpawnPoint;
+	FVector FromDir = (Point - NextLoc).GetSafeNormal2D();
+	if (FromDir.IsNearlyZero())
+	{
+		FromDir = FVector::ForwardVector;
+	}
+	FindRelaunchPoint(NextLoc, FromDir, RelaunchLoc, RelaunchYaw);
+}
+
+void AFpvWarDirector::Relaunch()
+{
+	AFpvDronePawn* P = Pawn.Get();
+	if (!P)
+	{
+		return;
+	}
+	const FVector Fwd = FRotator(0.0f, RelaunchYaw, 0.0f).Vector();
+	P->Relaunch(RelaunchLoc, RelaunchYaw, Fwd * 700.0f);
+	P->SetSimFrozen(false);
+	InvulnTimer = 1.6f;
+	State = EFpvWarState::Hunting;
+	HuntSeconds = 0.0f;
+	bHavePrev = false;
+	if (Target.IsValid())
+	{
+		const float DistM = static_cast<float>(FVector::Dist(Target->GetActorLocation(), RelaunchLoc)) / 100.0f;
+		int32 TFloor = 0;
+		const FString Where = IsTargetIndoor(TFloor) ? FString::Printf(TEXT(" (INDOOR %dF)"), TFloor + 1) : FString();
+		AddPopup(FString::Printf(TEXT("NEXT TARGET: %s%s   %.0f m"), KindName(TargetKind), *Where, DistM), FLinearColor(1.0f, 0.55f, 0.12f, 1.0f), 1.6f, 2.0f);
+		AddPopup(FString::Printf(TEXT("CROWD: %s"), CrowdName(CrowdLevel)), FLinearColor(0.75f, 0.85f, 0.9f, 1.0f), 1.1f, 2.0f);
+	}
+	PlayPing(true);
+}
+
+bool AFpvWarDirector::FindRelaunchPoint(const FVector& TargetLoc, const FVector& FromDir, FVector& OutLoc, float& OutYaw) const
+{
+	UWorld* World = GetWorld();
+	FCollisionQueryParams Q(SCENE_QUERY_STAT(FpvWarRelaunch), false, Pawn.Get());
+	for (const TWeakObjectPtr<AActor>& A : IgnoredActors)
+	{
+		Q.AddIgnoredActor(A.Get());
+	}
+	FRandomStream Local(static_cast<int32>(TargetLoc.X * 7.0 + TargetLoc.Y * 13.0) ^ Kills);
+	bool bFound = false;
+	float BestCost = 1.0e12f;
+	FVector Best = TargetLoc + FromDir * 7000.0f + FVector(0.0f, 0.0f, 4500.0f);
+	for (int32 i = 0; World && i < 18; ++i)
+	{
+		const float Off = i == 0 ? 0.0f : Local.FRandRange(-75.0f, 75.0f);
+		const FVector Dir = FromDir.RotateAngleAxis(Off, FVector::UpVector);
+		const float Dist = Local.FRandRange(7000.0f, 11500.0f);
+		const FVector Probe = TargetLoc + Dir * Dist;
+		FHitResult Top;
+		if (!TopSurface(Probe, Top))
+		{
+			continue;
+		}
+		const float TopZ = static_cast<float>(Top.ImpactPoint.Z);
+		const float Z = FMath::Max(static_cast<float>(TargetLoc.Z) + 2600.0f, TopZ + 1400.0f);
+		if (Z - TargetLoc.Z > 9000.0f)
+		{
+			continue;
+		}
+		const FVector Cand(Probe.X, Probe.Y, Z);
+		if (World->OverlapBlockingTestByChannel(Cand, FQuat::Identity, ECC_WorldStatic, FCollisionShape::MakeSphere(450.0f), Q))
+		{
+			continue;
+		}
+		FHitResult Los;
+		const bool bLos = !World->LineTraceSingleByChannel(Los, Cand, TargetLoc + FVector(0.0f, 0.0f, 150.0f), ECC_WorldStatic, Q);
+		const float Cost = static_cast<float>(Z - TargetLoc.Z) + (bLos ? 0.0f : 3500.0f) + FMath::Abs(Off) * 4.0f;
+		if (Cost < BestCost)
+		{
+			BestCost = Cost;
+			Best = Cand;
+			bFound = true;
+		}
+	}
+	OutLoc = Best;
+	OutYaw = static_cast<float>((TargetLoc - Best).Rotation().Yaw);
+	return bFound;
+}
+
+void AFpvWarDirector::EndContract(EFpvWarEnd Cause, AFpvWarAgent* Agent, const FVector& Point)
+{
+	AFpvDronePawn* P = Pawn.Get();
+	State = EFpvWarState::Over;
+	EndCause = Cause;
+	TimeLeft = FMath::Max(TimeLeft, 0.0f);
+	bNewBest = Score > BestScore && Score > 0;
+	if (bNewBest)
+	{
+		BestScore = Score;
+	}
+	const bool bMoreKills = Kills > BestKillsSaved;
+	const bool bBetterStreak = BestStreak > BestStreakSaved;
+	BestKillsSaved = FMath::Max(BestKillsSaved, Kills);
+	BestStreakSaved = FMath::Max(BestStreakSaved, BestStreak);
+	if (GConfig && !MapName.IsEmpty() && (bNewBest || bMoreKills || bBetterStreak))
+	{
+		GConfig->SetInt(FpvWarIniSection, *WarIniKey(MapName, TEXT("BestScore")), BestScore, GGameUserSettingsIni);
+		GConfig->SetInt(FpvWarIniSection, *WarIniKey(MapName, TEXT("BestKills")), BestKillsSaved, GGameUserSettingsIni);
+		GConfig->SetInt(FpvWarIniSection, *WarIniKey(MapName, TEXT("BestStreak")), BestStreakSaved, GGameUserSettingsIni);
+		GConfig->Flush(false, GGameUserSettingsIni);
+	}
+	switch (Cause)
+	{
+	case EFpvWarEnd::Collateral:
+		if (Agent)
+		{
+			Agent->bWreck = true;
+			Agent->Speed = 0.0f;
+			Agent->WreckAge = 0.0f;
+			Agent->SetWrecked(false);
+		}
+		FireFx(Point, EFpvWarFxStyle::Collateral);
+		FailFlash = 1.0f;
+		break;
+	case EFpvWarEnd::NoBlade:
+		FireFx(Point, EFpvWarFxStyle::Thud);
+		FailFlash = 0.75f;
+		break;
+	case EFpvWarEnd::Crashed:
+		FireFx(Point, EFpvWarFxStyle::Thud);
+		FailFlash = 0.5f;
+		break;
+	default:
+		break;
+	}
+	if (P)
+	{
+		P->SetSimFrozen(true);
+		if (Cause != EFpvWarEnd::TimeExpired)
+		{
+			P->AddCameraKick(0.75f);
+		}
+	}
+	Popups.Reset();
+	PlayFailCue(Cause);
+	static const TCHAR* Names[] = { TEXT("none"), TEXT("collateral"), TEXT("blade not deployed"), TEXT("crashed"), TEXT("time expired") };
+	UE_LOG(LogTemp, Log, TEXT("FPV war: contract over (%s) score %d, %d kills, best chain %d%s"),
+		Names[static_cast<int32>(Cause)], Score, Kills, BestStreak, bNewBest ? TEXT(", NEW BEST") : TEXT(""));
+}
+
+// ---- per frame ------------------------------------------------------------------------------
+
+EFpvWarContact AFpvWarDirector::ClassifyPoint(const FVector& P, bool bBlade, AFpvWarAgent** OutAgent) const
+{
+	AFpvWarAgent* HitTarget = nullptr;
+	for (const TWeakObjectPtr<AFpvWarAgent>& W : Active)
+	{
+		AFpvWarAgent* A = W.Get();
+		if (!A || !A->bActive || A->bWreck || A->DistanceTo(P) > DroneRadius)
+		{
+			continue;
+		}
+		if (!A->bTarget)
+		{
+			// Zero tolerance: touching a civilian always wins.
+			if (OutAgent)
+			{
+				*OutAgent = A;
+			}
+			return EFpvWarContact::Collateral;
+		}
+		HitTarget = A;
+	}
+	if (HitTarget)
+	{
+		if (OutAgent)
+		{
+			*OutAgent = HitTarget;
+		}
+		return bBlade ? EFpvWarContact::Kill : EFpvWarContact::NoBlade;
+	}
+	return EFpvWarContact::None;
+}
+
+EFpvWarContact AFpvWarDirector::CheckContact(AFpvWarAgent*& OutAgent, FVector& OutPoint, bool& bOutBladeTip) const
+{
+	OutAgent = nullptr;
+	bOutBladeTip = false;
+	const AFpvDronePawn* P = Pawn.Get();
+	if (!P)
+	{
+		return EFpvWarContact::None;
+	}
+	const FVector Now = P->GetActorLocation();
+	const FVector Prev = bHavePrev ? PrevLocation : Now;
+	const float Travel = static_cast<float>(FVector::Dist(Prev, Now));
+	if (Travel > 3000.0f)
+	{
+		// Teleport (reset / re-launch), not flight.
+		return EFpvWarContact::None;
+	}
+	// Agents close enough to matter this frame.
+	TArray<AFpvWarAgent*, TInlineAllocator<16>> Near;
+	for (const TWeakObjectPtr<AFpvWarAgent>& W : Active)
+	{
+		AFpvWarAgent* A = W.Get();
+		if (A && A->bActive && !A->bWreck && FVector::Dist(A->GetBodyCenter(), Now) < Travel + A->GetRadius() + 400.0f)
+		{
+			Near.Add(A);
+		}
+	}
+	if (Near.Num() == 0)
+	{
+		return EFpvWarContact::None;
+	}
+	const bool bBlade = P->IsBladeDeployed();
+	auto Test = [&](const FVector& X, float Radius, bool bTip) -> EFpvWarContact
+	{
+		AFpvWarAgent* HitTarget = nullptr;
+		for (AFpvWarAgent* A : Near)
+		{
+			if (A->DistanceTo(X) > Radius)
+			{
+				continue;
+			}
+			if (!A->bTarget)
+			{
+				OutAgent = A;
+				OutPoint = X;
+				return EFpvWarContact::Collateral;
+			}
+			HitTarget = A;
+		}
+		if (HitTarget)
+		{
+			OutAgent = HitTarget;
+			OutPoint = X;
+			bOutBladeTip = bTip;
+			return bBlade ? EFpvWarContact::Kill : EFpvWarContact::NoBlade;
+		}
+		return EFpvWarContact::None;
+	};
+	// Blade first (it leads the quad), then the body swept along this frame's path.
+	if (bBlade)
+	{
+		FVector Base, Tip;
+		P->GetBladeSegment(Base, Tip);
+		for (int32 k = 6; k >= 0; --k)
+		{
+			const EFpvWarContact C = Test(FMath::Lerp(Base, Tip, k / 6.0f), 3.0f, k >= 4);
+			if (C != EFpvWarContact::None)
+			{
+				return C;
+			}
+		}
+	}
+	const int32 Steps = FMath::Clamp(FMath::CeilToInt(Travel / 12.0f), 1, 64);
+	for (int32 s = 1; s <= Steps; ++s)
+	{
+		const EFpvWarContact C = Test(FMath::Lerp(Prev, Now, static_cast<float>(s) / Steps), DroneRadius, false);
+		if (C != EFpvWarContact::None)
+		{
+			return C;
+		}
+	}
+	return EFpvWarContact::None;
+}
+
+void AFpvWarDirector::SteerAgent(AFpvWarAgent* A, const FVector& DroneLoc)
+{
+	const bool bPerson = A->GetKind() == EFpvWarKind::Person;
+	const FVector Loc = A->GetActorLocation();
+	const float Look = bPerson ? FMath::Max(260.0f, A->Speed * 1.4f) : FMath::Max(1000.0f, A->Speed * 1.6f);
+	float Desired = A->DesiredHeading;
+
+	if (!A->bTarget && FVector::Dist2D(Loc, ZoneCenter) > 19000.0f)
+	{
+		// Leash: drift back toward the area of the hunt.
+		Desired = static_cast<float>((ZoneCenter - Loc).Rotation().Yaw) + Rng.FRandRange(-30.0f, 30.0f);
+	}
+	else if (A->bFleeing)
+	{
+		const float Away = static_cast<float>((Loc - DroneLoc).Rotation().Yaw);
+		Desired = A->Heading + FMath::FindDeltaAngleDegrees(A->Heading, Away) * 0.55f;
+	}
+	else if (!A->bTarget && bPerson && FVector::Dist(Loc, DroneLoc) < 1500.0f)
+	{
+		// Pedestrians scatter from a drone buzzing them.
+		const float Away = static_cast<float>((Loc - DroneLoc).Rotation().Yaw);
+		Desired = A->Heading + FMath::FindDeltaAngleDegrees(A->Heading, Away) * 0.5f;
+	}
+	A->WanderTimer -= 0.25f;
+	if (A->WanderTimer <= 0.0f)
+	{
+		A->WanderTimer = Rng.FRandRange(3.0f, 8.0f);
+		Desired += bPerson ? Rng.FRandRange(-40.0f, 40.0f) : Rng.FRandRange(-12.0f, 12.0f);
+	}
+
+	if (!ProbeClear(A, Desired, Look))
+	{
+		static const float Offsets[] = { 35.0f, 70.0f, 110.0f, 150.0f };
+		const float Sign = Rng.FRand() < 0.5f ? -1.0f : 1.0f;
+		bool bFound = false;
+		for (float O : Offsets)
+		{
+			for (int32 s = 0; s < 2 && !bFound; ++s)
+			{
+				const float Yaw = Desired + O * (s == 0 ? Sign : -Sign);
+				if (ProbeClear(A, Yaw, O > 100.0f ? Look * 0.6f : Look))
+				{
+					Desired = Yaw;
+					bFound = true;
+				}
+			}
+			if (bFound)
+			{
+				break;
+			}
+		}
+		++DbgDetours;
+		if (!bFound)
+		{
+			++DbgReversals;
+			Desired += 180.0f;
+			A->Speed *= 0.25f;
+			A->StuckTime += 0.25f;
+		}
+	}
+	A->DesiredHeading = FRotator::NormalizeAxis(Desired);
+}
+
+void AFpvWarDirector::UpdateAgent(AFpvWarAgent* A, float Dt, const FVector& DroneLoc, bool bAnimate)
+{
+	if (A->bWreck)
+	{
+		A->WreckAge += Dt;
+		A->AnimateWreck(Dt);
+		return;
+	}
+	if (A->bIndoor)
+	{
+		UpdateIndoorAgent(A, Dt, DroneLoc, bAnimate);
+		return;
+	}
+	if (A->bOnRoad)
+	{
+		UpdateRoadAgent(A, Dt, DroneLoc, bAnimate);
+		return;
+	}
+	const bool bPerson = A->GetKind() == EFpvWarKind::Person;
+	const FVector Loc = A->GetActorLocation();
+	const float DroneDist = static_cast<float>(FVector::Dist(Loc, DroneLoc));
+	if (A->bTarget)
+	{
+		A->bFleeing = State == EFpvWarState::Hunting && DroneDist < (bPerson ? 3200.0f : 4800.0f);
+	}
+
+	A->ProbeTimer -= Dt;
+	if (A->ProbeTimer <= 0.0f)
+	{
+		A->ProbeTimer = (bPerson && !A->bFleeing && !A->bTarget) ? 0.32f + Rng.FRand() * 0.1f : 0.22f + Rng.FRand() * 0.08f;
+		SteerAgent(A, DroneLoc);
+	}
+
+	// Turn toward the steering heading.
+	float Turn = bPerson ? 260.0f : (A->GetKind() == EFpvWarKind::Car ? 58.0f : 46.0f);
+	if (A->bFleeing)
+	{
+		Turn *= 1.5f;
+	}
+	float Goal = A->DesiredHeading;
+	if (A->bFleeing && !bPerson)
+	{
+		// Evasive weave.
+		A->WeavePhase += Dt * 1.6f;
+		Goal += FMath::Sin(A->WeavePhase) * 14.0f;
+	}
+	const float Delta = FMath::FindDeltaAngleDegrees(A->Heading, Goal);
+	A->Heading = FRotator::NormalizeAxis(A->Heading + FMath::Clamp(Delta, -Turn * Dt, Turn * Dt));
+
+	// Speed.
+	float Want = A->Cruise;
+	if (A->bTarget)
+	{
+		Want *= 1.0f + 0.5f * Difficulty();
+		if (A->bFleeing)
+		{
+			Want = bPerson ? FMath::Min(Want * 2.6f, 640.0f) : FMath::Min(Want * 1.6f, 2300.0f);
+		}
+	}
+	else if (bPerson && DroneDist < 1500.0f)
+	{
+		Want = FMath::Max(Want, 320.0f);
+	}
+	const FVector Fwd = FRotator(0.0f, A->Heading, 0.0f).Vector();
+	if (!bPerson)
+	{
+		Want *= FMath::Lerp(1.0f, 0.4f, FMath::Clamp(FMath::Abs(Delta) / 60.0f, 0.0f, 1.0f));
+		// Keep a gap to whoever is in the lane ahead.
+		for (const TWeakObjectPtr<AFpvWarAgent>& W : Active)
+		{
+			const AFpvWarAgent* O = W.Get();
+			if (!O || O == A || !O->bActive)
+			{
+				continue;
+			}
+			const FVector D = O->GetActorLocation() - Loc;
+			const float Along = static_cast<float>(FVector::DotProduct(D, Fwd));
+			if (Along <= 0.0f || Along > 1400.0f)
+			{
+				continue;
+			}
+			const float Lateral = static_cast<float>((D - Fwd * Along).Size2D());
+			if (Lateral < (O->GetKind() == EFpvWarKind::Person ? 170.0f : 250.0f))
+			{
+				Want = FMath::Min(Want, FMath::Max(0.0f, Along - 600.0f) * 1.3f);
+			}
+		}
+	}
+	const float Rate = Want < A->Speed ? (bPerson ? 600.0f : 900.0f) : (bPerson ? 300.0f : 420.0f);
+	A->Speed = FMath::FInterpConstantTo(A->Speed, Want, Dt, Rate);
+
+	// Move and stay on the ground.
+	FVector NewLoc = Loc + Fwd * A->Speed * Dt;
+	A->GroundTimer -= Dt;
+	if (bPerson && !A->bTarget && A->GroundTimer > 0.0f)
+	{
+		// Between ground traces: keep the last ground height (people move < 30 cm in 0.1 s).
+		NewLoc.Z = A->LastGroundZ;
+		A->SetActorLocationAndRotation(NewLoc, FRotator(0.0f, A->Heading, 0.0f));
+		if (bAnimate)
+		{
+			A->Animate(Dt, A->Speed);
+		}
+		return;
+	}
+	A->GroundTimer = 0.1f;
+	FHitResult G;
+	const float MaxStep = FMath::Max(45.0f, A->Speed * Dt * 0.9f + 25.0f);
+	const bool bGroundHit = GroundBelow(NewLoc, 160.0f, 500.0f, G);
+	if (!bGroundHit) { ++DbgWhy[0]; }
+	else if (G.ImpactNormal.Z <= 0.7f) { ++DbgWhy[1]; }
+	else if (IsWaterHit(G)) { ++DbgWhy[2]; if (DbgWaterName.IsEmpty() && G.GetComponent()) { DbgWaterName = FString::Printf(TEXT("%s mat %s agentZ-hitZ %.0f"), *G.GetComponent()->GetPathName(), G.GetComponent()->GetMaterial(0) ? *G.GetComponent()->GetMaterial(0)->GetName() : TEXT("-"), A->LastGroundZ - G.ImpactPoint.Z); } }
+	else if (static_cast<float>(G.ImpactPoint.Z) - A->LastGroundZ >= MaxStep) { ++DbgWhy[3]; if (DbgWhyName.IsEmpty() && G.GetComponent()) { DbgWhyName = G.GetComponent()->GetPathName(); } }
+	else if (A->LastGroundZ - static_cast<float>(G.ImpactPoint.Z) >= MaxStep) { ++DbgWhy[4]; }
+	if (bGroundHit && G.ImpactNormal.Z > 0.7f && !IsWaterHit(G) && !IsBuildingHit(G)
+		&& FMath::Abs(static_cast<float>(G.ImpactPoint.Z) - A->LastGroundZ) < MaxStep)
+	{
+		NewLoc.Z = G.ImpactPoint.Z;
+		A->LastGroundZ = static_cast<float>(G.ImpactPoint.Z);
+		A->GroundNormal = FMath::Lerp(A->GroundNormal, FVector(G.ImpactNormal), FMath::Min(1.0f, Dt * 6.0f)).GetSafeNormal();
+		A->StuckTime = FMath::Max(0.0f, A->StuckTime - Dt * 0.5f);
+	}
+	else
+	{
+		++DbgGroundRejects;
+		NewLoc = Loc;
+		A->Speed *= 0.3f;
+		A->DesiredHeading = FRotator::NormalizeAxis(A->Heading + (Rng.FRand() < 0.5f ? 140.0f : -140.0f));
+		A->ProbeTimer = 0.3f;
+		A->StuckTime += Dt;
+	}
+	FRotator Rot(0.0f, A->Heading, 0.0f);
+	if (!bPerson)
+	{
+		Rot = FRotationMatrix::MakeFromZX(A->GroundNormal, Fwd).Rotator();
+	}
+	A->SetActorLocationAndRotation(NewLoc, Rot);
+	if (bAnimate)
+	{
+		A->Animate(Dt, A->Speed);
+	}
+}
+
+void AFpvWarDirector::UpdateAgents(float Dt, bool bLod)
+{
+	const AFpvDronePawn* P = Pawn.Get();
+	const FVector DroneLoc = P ? P->GetActorLocation() : SpawnPoint;
+	TArray<TWeakObjectPtr<AFpvWarAgent>> Snapshot = Active;
+	for (const TWeakObjectPtr<AFpvWarAgent>& W : Snapshot)
+	{
+		AFpvWarAgent* A = W.Get();
+		if (!A || !A->bActive)
+		{
+			continue;
+		}
+		const float Dist = static_cast<float>(FVector::Dist(A->GetActorLocation(), DroneLoc));
+		if (A->bIndoor && !A->bTarget)
+		{
+			// Indoor crowds: hidden from far away (walls hide them anyway), low rate unless the drone is close.
+			const bool bHide = bLod && Dist > 22000.0f;
+			if (bHide != A->bIndoorHidden)
+			{
+				A->bIndoorHidden = bHide;
+				A->SetActorHiddenInGame(bHide);
+			}
+			if (bLod && Dist > 9000.0f)
+			{
+				A->LodAccum += Dt;
+				if (A->LodAccum >= 0.2f)
+				{
+					UpdateAgent(A, A->LodAccum, DroneLoc, false);
+					A->LodAccum = 0.0f;
+				}
+				continue;
+			}
+			UpdateAgent(A, Dt, DroneLoc, true);
+			continue;
+		}
+		if (bLod && Dist > 7000.0f && !A->bTarget)
+		{
+			// Mid range: 20 Hz (animated), far: ~8 Hz (no limb animation). Keeps PACKED crowds cheap.
+			const float Interval = Dist > 25000.0f ? 0.12f : 0.05f;
+			A->LodAccum += Dt;
+			if (A->LodAccum < Interval)
+			{
+				continue;
+			}
+			UpdateAgent(A, A->LodAccum, DroneLoc, Dist < 15000.0f);
+			A->LodAccum = 0.0f;
+			continue;
+		}
+		UpdateAgent(A, Dt, DroneLoc, Dist < 15000.0f);
+	}
+}
+
+void AFpvWarDirector::UpdateBeacon(float Time)
+{
+	const AFpvWarAgent* T = Target.Get();
+	if (!Beacon)
+	{
+		return;
+	}
+	if (!T || !T->bActive || T->bWreck)
+	{
+		Beacon->SetShown(false);
+		return;
+	}
+	const AFpvDronePawn* P = Pawn.Get();
+	const float DistM = P ? static_cast<float>(FVector::Dist(P->GetActorLocation(), T->GetActorLocation())) / 100.0f : 100.0f;
+	const float Radius = T->GetKind() == EFpvWarKind::Person ? 230.0f : (T->GetKind() == EFpvWarKind::Car ? 420.0f : 480.0f);
+	Beacon->SetShown(true);
+	Beacon->UpdateBeacon(T->GetActorLocation(), Radius, T->GetHeight(), DistM, Time, bAnime);
+}
+
+void AFpvWarDirector::Tick(float DeltaSeconds)
+{
+	Super::Tick(DeltaSeconds);
+	const float Dt = FMath::Min(DeltaSeconds, 0.1f);
+
+	for (int32 i = Popups.Num() - 1; i >= 0; --i)
+	{
+		Popups[i].Age += Dt;
+		if (Popups[i].Age >= Popups[i].Life)
+		{
+			Popups.RemoveAt(i);
+		}
+	}
+	FailFlash = FMath::Max(0.0f, FailFlash - Dt * 1.3f);
+	KillFlash = FMath::Max(0.0f, KillFlash - Dt * 2.2f);
+
+	AFpvDronePawn* P = Pawn.Get();
+	if (!P)
+	{
+		return;
+	}
+	if (bPendingBuild)
+	{
+		BuildContract();
+		return;
+	}
+	const float Now = GetWorld() ? static_cast<float>(GetWorld()->GetTimeSeconds()) : 0.0f;
+	LodTimer -= Dt;
+	if (LodTimer <= 0.0f)
+	{
+		LodTimer = 0.5f;
+		if (const UFpvDisplaySubsystem* Display = GetWorld() ? GetWorld()->GetSubsystem<UFpvDisplaySubsystem>() : nullptr)
+		{
+			const bool bNowAnime = Display->GetRenderStyle() == 1;
+			if (bNowAnime != bAnime)
+			{
+				bAnime = bNowAnime;
+				for (const TWeakObjectPtr<AFpvWarAgent>& W : Active)
+				{
+					if (AFpvWarAgent* A = W.Get())
+					{
+						if (!A->bWreck)
+						{
+							A->SetTargetLook(A->bTarget, bAnime);
+						}
+					}
+				}
+			}
+		}
+	}
+
+	const FVector Loc = P->GetActorLocation();
+	if (!bHavePrev)
+	{
+		PrevLocation = Loc;
+		bHavePrev = true;
+	}
+
+	UpdateAgents(Dt, true);
+	if (const AFpvWarAgent* T = Target.Get())
+	{
+		ZoneCenter = T->GetActorLocation();
+	}
+	UpdateBeacon(Now);
+
+	RecycleTimer -= Dt;
+	if (RecycleTimer <= 0.0f)
+	{
+		RecycleTimer = 0.5f;
+		TArray<TWeakObjectPtr<AFpvWarAgent>> Snapshot = Active;
+		for (const TWeakObjectPtr<AFpvWarAgent>& W : Snapshot)
+		{
+			AFpvWarAgent* A = W.Get();
+			if (!A || A->bTarget || (A->bIndoor && !A->bWreck))
+			{
+				continue;
+			}
+			const bool bFar = FVector::Dist2D(A->GetActorLocation(), ZoneCenter) > 26000.0f && FVector::Dist2D(A->GetActorLocation(), Loc) > 9000.0f;
+			const bool bStuck = !A->bWreck && A->StuckTime > 3.0f && FVector::Dist2D(A->GetActorLocation(), Loc) > 4000.0f;
+			const bool bOldWreck = A->bWreck && A->WreckAge > 25.0f && State != EFpvWarState::Over;
+			if (bFar || bStuck || bOldWreck)
+			{
+				ReleaseAgent(A);
+				++Recycled;
+			}
+		}
+		if (State != EFpvWarState::Over)
+		{
+			TrimPopulation();
+			SpawnPopulation(false);
+		}
+	}
+
+	// Nearest civilian (HUD caution).
+	NearestCivilianM = 1000.0f;
+	for (const TWeakObjectPtr<AFpvWarAgent>& W : Active)
+	{
+		const AFpvWarAgent* A = W.Get();
+		if (A && A->bActive && !A->bTarget && !A->bWreck && FVector::DistSquared(A->GetActorLocation(), Loc) < FMath::Square(3500.0f))
+		{
+			NearestCivilianM = FMath::Min(NearestCivilianM, FMath::Max(0.0f, A->DistanceTo(Loc)) / 100.0f);
+		}
+	}
+
+	switch (State)
+	{
+	case EFpvWarState::Ready:
+		if (P->IsArmed() && (P->GetVelocityCms().Size() > 150.0f || FVector::Dist(Loc, SpawnPoint) > 300.0f))
+		{
+			State = EFpvWarState::Hunting;
+			HuntSeconds = 0.0f;
+			AddPopup(TEXT("HUNT"), FLinearColor(1.0f, 0.3f, 0.1f, 1.0f), 2.4f, 1.0f);
+			PlayPing(false);
+		}
+		break;
+	case EFpvWarState::Hunting:
+	{
+		RunSeconds += Dt;
+		HuntSeconds += Dt;
+		TimeLeft -= Dt;
+		if (TimeLeft > 0.0f && TimeLeft < 10.0f)
+		{
+			const int32 Sec = FMath::CeilToInt(TimeLeft);
+			if (Sec != LastBeepSecond)
+			{
+				LastBeepSecond = Sec;
+				PlayBeep(Sec <= 3);
+			}
+		}
+		if (TimeLeft <= 0.0f)
+		{
+			TimeLeft = 0.0f;
+			EndContract(EFpvWarEnd::TimeExpired, nullptr, Loc);
+			PrevLocation = Loc;
+			return;
+		}
+		if (P->IsCrashed())
+		{
+			EndContract(EFpvWarEnd::Crashed, nullptr, Loc);
+			PrevLocation = Loc;
+			return;
+		}
+		break;
+	}
+	case EFpvWarState::Strike:
+		StrikeTimer -= Dt;
+		if (StrikeTimer <= 0.0f)
+		{
+			Relaunch();
+			PrevLocation = P->GetActorLocation();
+			return;
+		}
+		break;
+	case EFpvWarState::Over:
+		if (APlayerController* PC = Cast<APlayerController>(P->GetController()))
+		{
+			if (PC->WasInputKeyJustPressed(EKeys::Enter) || PC->WasInputKeyJustPressed(EKeys::Gamepad_FaceButton_Bottom))
+			{
+				P->ResetDrone();
+			}
+		}
+		PrevLocation = Loc;
+		return;
+	}
+
+	InvulnTimer = FMath::Max(0.0f, InvulnTimer - Dt);
+	const bool bLive = (State == EFpvWarState::Hunting || (State == EFpvWarState::Ready && P->IsArmed())) && !P->IsSimFrozen();
+	if (bLive && InvulnTimer <= 0.0f)
+	{
+		AFpvWarAgent* Hit = nullptr;
+		FVector Point = Loc;
+		bool bTip = false;
+		switch (CheckContact(Hit, Point, bTip))
+		{
+		case EFpvWarContact::Kill:
+			if (State == EFpvWarState::Ready)
+			{
+				State = EFpvWarState::Hunting;
+			}
+			OnKill(Hit, Point, bTip);
+			break;
+		case EFpvWarContact::NoBlade:
+			EndContract(EFpvWarEnd::NoBlade, Hit, Point);
+			break;
+		case EFpvWarContact::Collateral:
+			EndContract(EFpvWarEnd::Collateral, Hit, Point);
+			break;
+		default:
+			break;
+		}
+	}
+	if (State == EFpvWarState::Hunting && NearestCivilianM < 3.0f)
+	{
+		CautionTimer -= Dt;
+		if (CautionTimer <= 0.0f)
+		{
+			CautionTimer = 0.18f + NearestCivilianM * 0.12f;
+			RecentSounds.Add(FpvSynth::Play(this, { FpvSynth::Tone(1250.0f, 0.0f, 0.03f, 0.10f, 20.0f, FpvSynth::EWave::Square) }, 0.35f));
+		}
+	}
+	PrevLocation = P->GetActorLocation();
+	while (RecentSounds.Num() > 10)
+	{
+		RecentSounds.RemoveAt(0);
+	}
+}
+
+// ---- audio ----------------------------------------------------------------------------------
+
+void AFpvWarDirector::PlayKillCue()
+{
+	using namespace FpvSynth;
+	RecentSounds.Add(Play(this, {
+		Noise(0.0f, 1.2f, 0.95f, 3.0f, 0.10f),
+		Noise(0.0f, 0.22f, 0.75f, 14.0f, 1.0f),
+		Sweep(90.0f, 30.0f, 0.0f, 0.95f, 0.85f, 3.2f),
+		Tone(988.0f, 0.34f, 0.07f, 0.26f, 8.0f),
+		Tone(1319.0f, 0.42f, 0.07f, 0.26f, 8.0f),
+		Tone(1760.0f, 0.50f, 0.24f, 0.30f, 6.0f)
+	}, 0.85f));
+}
+
+void AFpvWarDirector::PlayFailCue(EFpvWarEnd Cause)
+{
+	using namespace FpvSynth;
+	TArray<FVoice> V;
+	switch (Cause)
+	{
+	case EFpvWarEnd::Collateral:
+		V.Add(Noise(0.0f, 0.3f, 0.6f, 10.0f, 0.5f));
+		V.Add(Sweep(320.0f, 90.0f, 0.0f, 0.4f, 0.5f, 6.0f));
+		for (int32 k = 0; k < 6; ++k)
+		{
+			V.Add(Tone(k % 2 == 0 ? 880.0f : 622.0f, 0.06f + 0.17f * k, 0.15f, 0.30f, 1.0f, EWave::Square));
+		}
+		break;
+	case EFpvWarEnd::NoBlade:
+		V.Add(Sweep(115.0f, 52.0f, 0.0f, 0.32f, 0.95f, 11.0f));
+		V.Add(Noise(0.0f, 0.15f, 0.55f, 24.0f, 0.35f));
+		V.Add(Tone(420.0f, 0.0f, 0.26f, 0.28f, 16.0f));
+		V.Add(Tone(633.0f, 0.0f, 0.22f, 0.18f, 20.0f));
+		V.Add(Tone(330.0f, 0.38f, 0.15f, 0.28f, 6.0f));
+		V.Add(Tone(220.0f, 0.55f, 0.35f, 0.28f, 5.0f));
+		break;
+	case EFpvWarEnd::Crashed:
+		V.Add(Noise(0.0f, 0.5f, 0.8f, 8.0f, 0.4f));
+		V.Add(Sweep(95.0f, 40.0f, 0.0f, 0.45f, 0.8f, 7.0f));
+		V.Add(Tone(330.0f, 0.40f, 0.15f, 0.26f, 6.0f));
+		V.Add(Tone(220.0f, 0.57f, 0.35f, 0.26f, 5.0f));
+		break;
+	default:
+		V.Add(Tone(440.0f, 0.0f, 0.14f, 0.3f, 6.0f));
+		V.Add(Tone(330.0f, 0.16f, 0.14f, 0.3f, 6.0f));
+		V.Add(Tone(220.0f, 0.32f, 0.35f, 0.3f, 5.0f));
+		break;
+	}
+	RecentSounds.Add(Play(this, V, 0.8f));
+}
+
+void AFpvWarDirector::PlayPing(bool bHigh)
+{
+	using namespace FpvSynth;
+	const float K = bHigh ? 1.0f : 0.84f;
+	RecentSounds.Add(Play(this, { Tone(1568.0f * K, 0.0f, 0.08f, 0.28f, 10.0f), Tone(2093.0f * K, 0.10f, 0.28f, 0.30f, 7.0f) }, 0.55f));
+}
+
+void AFpvWarDirector::PlayBeep(bool bUrgent)
+{
+	RecentSounds.Add(FpvSynth::Play(this, { FpvSynth::Tone(bUrgent ? 1046.0f : 880.0f, 0.0f, 0.07f, 0.3f, 4.0f) }, 0.4f));
+}
+
+
+// ---- crowd density --------------------------------------------------------------------------
+
+const TCHAR* AFpvWarDirector::CrowdName(EFpvWarCrowd Crowd)
+{
+	switch (Crowd)
+	{
+	case EFpvWarCrowd::Light: return TEXT("LIGHT");
+	case EFpvWarCrowd::Moderate: return TEXT("MODERATE");
+	case EFpvWarCrowd::Heavy: return TEXT("HEAVY");
+	case EFpvWarCrowd::Packed: return TEXT("PACKED");
+	default: return TEXT("VARYING");
+	}
+}
+
+EFpvWarCrowd AFpvWarDirector::LoadCrowdSetting()
+{
+	FString Value;
+	if (GConfig && GConfig->GetString(FpvWarIniSection, TEXT("Crowd"), Value, GGameUserSettingsIni))
+	{
+		for (int32 i = 0; i < 5; ++i)
+		{
+			if (Value.Equals(CrowdName(static_cast<EFpvWarCrowd>(i)), ESearchCase::IgnoreCase))
+			{
+				return static_cast<EFpvWarCrowd>(i);
+			}
+		}
+	}
+	return EFpvWarCrowd::Varying;
+}
+
+void AFpvWarDirector::SaveCrowdSetting(EFpvWarCrowd Crowd)
+{
+	if (GConfig)
+	{
+		GConfig->SetString(FpvWarIniSection, TEXT("Crowd"), CrowdName(Crowd), GGameUserSettingsIni);
+		GConfig->Flush(false, GGameUserSettingsIni);
+	}
+}
+
+void AFpvWarDirector::SetCrowdSetting(EFpvWarCrowd Crowd)
+{
+	SaveCrowdSetting(Crowd);
+	CrowdSetting = Crowd;
+	ResolveCrowd(false);
+	ChooseHotspots();
+	RebalanceIndoor();
+}
+
+void AFpvWarDirector::ResolveCrowd(bool bFirst)
+{
+	if (CrowdSetting != EFpvWarCrowd::Varying)
+	{
+		CrowdLevel = CrowdSetting;
+	}
+	else if (bFirst)
+	{
+		const float R = Rng.FRand();
+		CrowdLevel = R < 0.22f ? EFpvWarCrowd::Light : (R < 0.60f ? EFpvWarCrowd::Moderate : (R < 0.88f ? EFpvWarCrowd::Heavy : EFpvWarCrowd::Packed));
+	}
+	else
+	{
+		// Escalate as the hunt goes on, sometimes a fresh roll (quiet districts / rush hour).
+		const float R = Rng.FRand();
+		if (R < 0.45f)
+		{
+			CrowdLevel = CrowdLevel == EFpvWarCrowd::Packed ? EFpvWarCrowd::Moderate : static_cast<EFpvWarCrowd>(static_cast<int32>(CrowdLevel) + 1);
+		}
+		else if (R < 0.70f)
+		{
+			CrowdLevel = static_cast<EFpvWarCrowd>(Rng.RandRange(1, 4));
+		}
+	}
+	switch (CrowdLevel)
+	{
+	case EFpvWarCrowd::Light:    WantPeople = Rng.RandRange(8, 12);  WantVehicles = Rng.RandRange(4, 6);   WantIndoorBase = Rng.RandRange(12, 16); break;
+	case EFpvWarCrowd::Heavy:    WantPeople = Rng.RandRange(40, 55); WantVehicles = Rng.RandRange(16, 20); WantIndoorBase = Rng.RandRange(26, 34); break;
+	case EFpvWarCrowd::Packed:   WantPeople = Rng.RandRange(70, 95); WantVehicles = Rng.RandRange(22, 28); WantIndoorBase = Rng.RandRange(36, 46); break;
+	default:                     WantPeople = Rng.RandRange(22, 28); WantVehicles = Rng.RandRange(10, 12); WantIndoorBase = Rng.RandRange(18, 24); break;
+	}
+	UE_LOG(LogTemp, Log, TEXT("FPV war: crowd %s (%s): %d people, %d vehicles, ~%d indoor per building"),
+		CrowdName(CrowdLevel), CrowdName(CrowdSetting), WantPeople, WantVehicles, WantIndoorBase);
+}
+
+void AFpvWarDirector::ChooseHotspots()
+{
+	Hotspots.Reset();
+	const int32 Want = CrowdLevel >= EFpvWarCrowd::Heavy ? 3 : 2;
+	for (int32 Try = 0; Try < 40 && Hotspots.Num() < Want; ++Try)
+	{
+		const float A = Rng.FRandRange(0.0f, 2.0f * PI);
+		const float R = Rng.FRandRange(1500.0f, 9000.0f);
+		const FVector P = ZoneCenter + FVector(FMath::Cos(A) * R, FMath::Sin(A) * R, 0.0f);
+		FHitResult Hit;
+		if (!TopSurface(P, Hit) || !IsGroundHit(Hit, false))
+		{
+			continue;
+		}
+		if (Roads.IsValid() && Roads.OnRoad(Hit.ImpactPoint, 150.0f))
+		{
+			continue;
+		}
+		bool bOpen = true;
+		for (int32 k = 0; k < 4 && bOpen; ++k)
+		{
+			bOpen = OpenDistance(Hit.ImpactPoint, 90.0f * k, 100.0f, 1200.0f) >= 1000.0f;
+		}
+		bool bApart = true;
+		for (const FVector& H : Hotspots)
+		{
+			bApart &= FVector::Dist2D(H, Hit.ImpactPoint) > 3000.0f;
+		}
+		if (bOpen && bApart)
+		{
+			Hotspots.Add(Hit.ImpactPoint);
+		}
+	}
+}
+
+void AFpvWarDirector::TrimPopulation()
+{
+	// Crowd went down (setting or roll): drop extras the player can't see (far from the drone).
+	const AFpvDronePawn* P = Pawn.Get();
+	const FVector DroneLoc = P ? P->GetActorLocation() : SpawnPoint;
+	int32 People = 0, Vehicles = 0;
+	for (const TWeakObjectPtr<AFpvWarAgent>& W : Active)
+	{
+		const AFpvWarAgent* A = W.Get();
+		if (A && A->bActive && !A->bTarget && !A->bWreck && !A->bIndoor)
+		{
+			(A->GetKind() == EFpvWarKind::Person ? People : Vehicles) += 1;
+		}
+	}
+	int32 Budget = 8;
+	TArray<TWeakObjectPtr<AFpvWarAgent>> Snapshot = Active;
+	for (const TWeakObjectPtr<AFpvWarAgent>& W : Snapshot)
+	{
+		AFpvWarAgent* A = W.Get();
+		if (!A || A->bTarget || A->bWreck || A->bIndoor || Budget <= 0)
+		{
+			continue;
+		}
+		const bool bPerson = A->GetKind() == EFpvWarKind::Person;
+		if ((bPerson ? People - WantPeople : Vehicles - WantVehicles) <= 2 || FVector::Dist(A->GetActorLocation(), DroneLoc) < 6000.0f)
+		{
+			continue;
+		}
+		ReleaseAgent(A);
+		(bPerson ? People : Vehicles) -= 1;
+		--Budget;
+	}
+}
+
+// ---- targets --------------------------------------------------------------------------------
+
+bool AFpvWarDirector::SpawnAnyTarget(const FVector& From, float MinR, float MaxR)
+{
+	++TargetsSpawned;
+	if (Buildings.Num() > 0 && Rng.FRand() < 0.40f)
+	{
+		// Indoor person: a building in range, or move one there.
+		TArray<AFpvWarBuilding*> InRange;
+		for (AFpvWarBuilding* B : Buildings)
+		{
+			const float D = IsValid(B) ? static_cast<float>(FVector::Dist2D(B->GetActorLocation(), From)) : 0.0f;
+			if (IsValid(B) && D > MinR * 0.3f && D < MaxR * 1.4f)
+			{
+				InRange.Add(B);
+			}
+		}
+		AFpvWarBuilding* Use = InRange.Num() > 0 ? InRange[Rng.RandRange(0, InRange.Num() - 1)] : PlaceBuilding(From, MinR * 0.6f, MaxR);
+		if (Use)
+		{
+			TargetKind = EFpvWarKind::Person;
+			if (SpawnIndoorTarget(Use, -1))
+			{
+				++IndoorTargets;
+				return true;
+			}
+		}
+	}
+	return SpawnTarget(From, MinR, MaxR);
+}
+
+bool AFpvWarDirector::IsTargetIndoor(int32& OutFloor) const
+{
+	const AFpvWarAgent* T = Target.Get();
+	if (!T || !T->bIndoor || T->bWreck)
+	{
+		return false;
+	}
+	OutFloor = T->Floor;
+	return true;
+}
+
+bool AFpvWarDirector::GetEntryHint(FVector& OutPoint, FString& OutLabel) const
+{
+	const AFpvWarAgent* T = Target.Get();
+	const AFpvDronePawn* P = Pawn.Get();
+	if (!T || !P || !T->bIndoor || T->bWreck)
+	{
+		return false;
+	}
+	const AFpvWarBuilding* B = T->Building.Get();
+	if (!B)
+	{
+		return false;
+	}
+	const FVector Drone = P->GetActorLocation();
+	if (B->IsInside(Drone, -60.0f))
+	{
+		return false;
+	}
+	float Best = 1.0e12f;
+	for (const FFpvWarOpening& O : B->GetOpenings())
+	{
+		const FVector W = B->LocalToWorld3(O.Center) + B->DirToWorld(O.Normal) * 80.0f;
+		const float Cost = static_cast<float>(FVector::Dist(W, Drone)) + 900.0f * FMath::Abs(O.Floor - T->Floor)
+			// Only openings that face the drone (no "fly through the wall" hints).
+			+ (FVector::DotProduct(B->DirToWorld(O.Normal), (Drone - W).GetSafeNormal()) < -0.2f ? 2500.0f : 0.0f);
+		if (Cost < Best)
+		{
+			Best = Cost;
+			OutPoint = W;
+			OutLabel = O.Kind == EFpvWarOpeningKind::Entrance ? TEXT("ENTRY") : (O.Kind == EFpvWarOpeningKind::Window ? TEXT("ENTRY  BALCONY") : TEXT("ENTRY  SKYLIGHT"));
+		}
+	}
+	return Best < 1.0e11f;
+}
+
+// ---- roads ----------------------------------------------------------------------------------
+
+FVector AFpvWarDirector::LaneSide(const FVector& Dir) const
+{
+	// UE is left-handed (X fwd, Y right): the right of (x, y) is (-y, x).
+	return Roads.bLeftHand ? FVector(Dir.Y, -Dir.X, 0.0f) : FVector(-Dir.Y, Dir.X, 0.0f);
+}
+
+bool AFpvWarDirector::EdgeDrivable(int32 E)
+{
+	if (const bool* Known = EdgeDrive.Find(E))
+	{
+		return *Known;
+	}
+	// Sample both lanes along the edge: every sample must land on carriageway (not park/plaza/sidewalk/water/buildings).
+	const FFpvRoadGraph::FEdge& Ed = Roads.Edges[E];
+	const FVector NA = Roads.Nodes[Ed.A];
+	const FVector NB = Roads.Nodes[Ed.B];
+	const FVector Side = LaneSide(Roads.EdgeDir(E, Ed.A)) * Roads.LaneOffset(E);
+	const int32 Steps = FMath::Clamp(FMath::CeilToInt32(Ed.Length / 200.0f), 1, 80);
+	bool bOk = false;
+	for (int32 Sgn = -1; Sgn <= 1 && !bOk; Sgn += 2)
+	{
+		bool bLane = true;
+		for (int32 i = 0; i <= Steps && bLane; ++i)
+		{
+			const FVector C = FMath::Lerp(NA, NB, 0.03f + 0.94f * static_cast<float>(i) / static_cast<float>(Steps));
+			bLane = SurfaceDrivable(C + Side * static_cast<float>(Sgn));
+		}
+		EdgeLaneOk.Add(E * 2 + (Sgn > 0 ? 1 : 0), bLane);
+		bOk = bLane;
+	}
+	EdgeDrive.Add(E, bOk);
+	return bOk;
+}
+
+bool AFpvWarDirector::LaneDrivable(int32 E, int32 From)
+{
+	EdgeDrivable(E);
+	const FFpvRoadGraph::FEdge& Ed = Roads.Edges[E];
+	const FVector Side = LaneSide(Roads.EdgeDir(E, From)) * Roads.LaneOffset(E);
+	const FVector SideA = LaneSide(Roads.EdgeDir(E, Ed.A)) * Roads.LaneOffset(E);
+	const bool bPlus = FVector::DotProduct(Side, SideA) > 0.0;
+	if (const bool* Known = EdgeLaneOk.Find(E * 2 + (bPlus ? 1 : 0)))
+	{
+		return *Known;
+	}
+	return false;
+}
+
+bool AFpvWarDirector::CarriagewayPoint(const FVector& Pos, FVector& Out) const
+{
+	Out = Pos;
+	if (SurfaceDrivable(Pos))
+	{
+		return true;
+	}
+	float Dist = 0.0f, T = 0.0f;
+	const int32 E = Roads.Nearest(Pos, 1500.0f, Dist, T);
+	if (E < 0)
+	{
+		return false;
+	}
+	const FFpvRoadGraph::FEdge& Ed = Roads.Edges[E];
+	const FVector C = FMath::Lerp(Roads.Nodes[Ed.A], Roads.Nodes[Ed.B], T);
+	FVector ToC(C.X - Pos.X, C.Y - Pos.Y, 0.0);
+	const float Len = static_cast<float>(ToC.Size2D());
+	FVector Dir;
+	if (Len > 5.0f)
+	{
+		Dir = ToC / Len;
+	}
+	else
+	{
+		const FVector D = Roads.EdgeDir(E, Ed.A);
+		Dir = FVector(-D.Y, D.X, 0.0);
+	}
+	const float MaxS = Len > 5.0f ? Len + Ed.HalfWidth * 0.5f : Ed.HalfWidth * 0.5f;
+	for (float S = 20.0f; S <= MaxS; S += 20.0f)
+	{
+		for (int32 K = 0; K < 2; ++K)
+		{
+			if (Len <= 5.0f || K == 0)
+			{
+				FVector Q = Pos + Dir * (K == 0 ? S : -S);
+				Q.Z = Pos.Z;
+				if (Roads.OnRoad(Q, 0.0f) && SurfaceDrivable(Q))
+				{
+					Out = Q;
+					return true;
+				}
+			}
+			if (Len > 5.0f)
+			{
+				break;
+			}
+		}
+	}
+	return false;
+}
+
+bool AFpvWarDirector::SurfaceDrivable(const FVector& At) const
+{
+	FHitResult G;
+	return GroundBelow(At, 150.0f, 300.0f, G) && IsRoadHit(G, At);
+}
+
+bool AFpvWarDirector::IsRoadHit(const FHitResult& Hit, const FVector& At) const
+{
+	if (!Hit.bBlockingHit || IsWaterHit(Hit) || IsBuildingHit(Hit))
+	{
+		return false;
+	}
+	if (const UStaticMeshComponent* S = Cast<UStaticMeshComponent>(Hit.GetComponent()))
+	{
+		if (const UStaticMesh* Mesh = S->GetStaticMesh())
+		{
+			static const TCHAR* Off[] = { TEXT("Sidewalk"), TEXT("Plaza"), TEXT("Park"), TEXT("Grass"), TEXT("Curb"), TEXT("Lawn") };
+			const FString Asset = Mesh->GetName();
+			for (const TCHAR* Token : Off)
+			{
+				if (Asset.Contains(Token, ESearchCase::CaseSensitive))
+				{
+					return false;
+				}
+			}
+		}
+	}
+	return Roads.OnRoad(At, 40.0f);
+}
+
+float AFpvWarDirector::RoadRemaining(const AFpvWarAgent* A) const
+{
+	float Sum = -A->RoadFrac;
+	for (int32 i = A->RoadSeg; i + 1 < A->RoadPath.Num(); ++i)
+	{
+		Sum += static_cast<float>(FVector::Dist(A->RoadPath[i], A->RoadPath[i + 1]));
+	}
+	return Sum;
+}
+
+FVector AFpvWarDirector::RoadPointAhead(const AFpvWarAgent* A, float Ahead) const
+{
+	const TArray<FVector>& Path = A->RoadPath;
+	if (Path.Num() < 2)
+	{
+		return A->GetActorLocation();
+	}
+	int32 Seg = FMath::Min(A->RoadSeg, Path.Num() - 2);
+	float Frac = A->RoadFrac + Ahead;
+	while (Seg < Path.Num() - 1)
+	{
+		const float L = static_cast<float>(FVector::Dist(Path[Seg], Path[Seg + 1]));
+		if (Frac <= L || Seg == Path.Num() - 2)
+		{
+			return FMath::Lerp(Path[Seg], Path[Seg + 1], L > 1.0f ? FMath::Clamp(Frac / L, 0.0f, 1.0f) : 1.0f);
+		}
+		Frac -= L;
+		++Seg;
+	}
+	return Path.Last();
+}
+
+void AFpvWarDirector::ExtendRoadPath(AFpvWarAgent* A, const FVector& DroneLoc)
+{
+	for (int32 Guard = 0; Guard < 6 && A->RoadNode >= 0 && RoadRemaining(A) < 5000.0f; ++Guard)
+	{
+		const int32 N = A->RoadNode;
+		const int32 Prev = A->RoadEdge;
+		const int32 PrevFrom = Roads.Other(Prev, N);
+		const FVector D1 = (Roads.Nodes[N] - Roads.Nodes[PrevFrom]).GetSafeNormal2D();
+		// Candidate exits (no U-turn unless it is a dead end).
+		TArray<int32, TInlineAllocator<8>> Exits;
+		TArray<int32, TInlineAllocator<8>> Blocked;
+		for (int32 E : Roads.NodeEdges[N])
+		{
+			if (E != Prev && Roads.CanLeave(E, N))
+			{
+				(EdgeDrivable(E) && LaneDrivable(E, N) ? Exits : Blocked).Add(E);
+			}
+		}
+		// Never turn into a park / plaza / sidewalk path: U-turn instead when possible.
+		if (Exits.Num() == 0 && !Roads.CanLeave(Prev, N))
+		{
+			Exits = Blocked;
+		}
+		int32 Next = -1;
+		if (Exits.Num() == 0)
+		{
+			if (!Roads.CanLeave(Prev, N))
+			{
+				A->RoadNode = -1; // one-way dead end: the path ends here
+				return;
+			}
+			Next = Prev;
+		}
+		else if (A->bTarget && A->bFleeing)
+		{
+			float BestValue = -1.0e12f;
+			for (int32 E : Exits)
+			{
+				const float Away = static_cast<float>(FVector::Dist2D(Roads.Nodes[Roads.Other(E, N)], DroneLoc));
+				const float Value = Away + 600.0f * static_cast<float>(FVector::DotProduct(D1, Roads.EdgeDir(E, N)));
+				if (Value > BestValue)
+				{
+					BestValue = Value;
+					Next = E;
+				}
+			}
+		}
+		else if (!A->bTarget && FVector::Dist2D(Roads.Nodes[N], ZoneCenter) > 16000.0f && Rng.FRand() < 0.75f)
+		{
+			// Leash: head back toward the hunt.
+			float BestD = 1.0e12f;
+			for (int32 E : Exits)
+			{
+				const float Dd = static_cast<float>(FVector::Dist2D(Roads.Nodes[Roads.Other(E, N)], ZoneCenter));
+				if (Dd < BestD)
+				{
+					BestD = Dd;
+					Next = E;
+				}
+			}
+		}
+		else
+		{
+			float Total = 0.0f;
+			TArray<float, TInlineAllocator<8>> W;
+			for (int32 E : Exits)
+			{
+				const float Dot = static_cast<float>(FVector::DotProduct(D1, Roads.EdgeDir(E, N)));
+				const float Wt = 0.3f + 2.4f * FMath::Square(FMath::Max(0.0f, Dot)) + (Roads.Edges[E].Length < 400.0f ? 0.6f : 0.0f);
+				W.Add(Wt);
+				Total += Wt;
+			}
+			float Pick = Rng.FRand() * Total;
+			Next = Exits.Last();
+			for (int32 i = 0; i < Exits.Num(); ++i)
+			{
+				Pick -= W[i];
+				if (Pick <= 0.0f)
+				{
+					Next = Exits[i];
+					break;
+				}
+			}
+		}
+
+		const int32 M = Roads.Other(Next, N);
+		const FVector D2 = Roads.EdgeDir(Next, N);
+		const FVector S1 = LaneSide(D1) * Roads.LaneOffset(Prev);
+		const FVector S2 = LaneSide(D2) * Roads.LaneOffset(Next);
+		const FVector NodeP = Roads.Nodes[N];
+		const FVector L1 = NodeP + S1;
+		const FVector L2 = NodeP + S2;
+		// Smooth corner: quadratic Bezier from r before the node on the old lane to r after it on the new lane.
+		const float LastLen = A->RoadPath.Num() >= 2 ? static_cast<float>(FVector::Dist2D(A->RoadPath.Last(), A->RoadPath[A->RoadPath.Num() - 2])) : 0.0f;
+		const float OnLast = (A->RoadSeg >= A->RoadPath.Num() - 2) ? A->RoadFrac : 0.0f;
+		float Rr = FMath::Min3(650.0f, Roads.Edges[Prev].Length * 0.4f, Roads.Edges[Next].Length * 0.4f);
+		Rr = FMath::Max(0.0f, FMath::Min(Rr, LastLen - OnLast - 60.0f));
+		const float Cross = static_cast<float>(D1.X * D2.Y - D1.Y * D2.X);
+		FVector Pin, Pout, Ctrl;
+		auto Corner = [&](float Radius)
+		{
+			Pin = L1 - D1 * Radius;
+			Pout = L2 + D2 * Radius;
+			Ctrl = (L1 + L2) * 0.5f;
+			if (FMath::Abs(Cross) > 0.15f)
+			{
+				const FVector Dl = L2 - L1;
+				float T = static_cast<float>(Dl.X * D2.Y - Dl.Y * D2.X) / Cross;
+				T = FMath::Clamp(T, -Radius, Radius);
+				Ctrl = L1 + D1 * T;
+			}
+		};
+		// Tighten the corner until its apex stays on carriageway (never shortcut across a sidewalk corner).
+		Corner(Rr);
+		for (int32 Tight = 0; Tight < 2 && Rr > 50.0f && FMath::Abs(Cross) > 0.15f; ++Tight)
+		{
+			const FVector Apex = 0.25f * Pin + 0.5f * Ctrl + 0.25f * Pout;
+			const FVector Mid1 = 0.5625f * Pin + 0.375f * Ctrl + 0.0625f * Pout;
+			const FVector Mid2 = 0.0625f * Pin + 0.375f * Ctrl + 0.5625f * Pout;
+			if (SurfaceDrivable(FVector(Apex.X, Apex.Y, NodeP.Z)) && SurfaceDrivable(FVector(Mid1.X, Mid1.Y, NodeP.Z)) && SurfaceDrivable(FVector(Mid2.X, Mid2.Y, NodeP.Z)))
+			{
+				break;
+			}
+			Rr *= 0.4f;
+			Corner(Rr);
+		}
+		auto Snap = [this](FVector& P)
+		{
+			FVector Fixed;
+			if (CarriagewayPoint(P, Fixed))
+			{
+				P.X = Fixed.X;
+				P.Y = Fixed.Y;
+			}
+		};
+		Snap(Pin);
+		Snap(Pout);
+		const float Zn = static_cast<float>(NodeP.Z);
+		const float Zm = static_cast<float>(Roads.Nodes[M].Z);
+		if (A->RoadPath.Num() > 0)
+		{
+			A->RoadPath.Last() = FVector(Pin.X, Pin.Y, A->RoadPath.Last().Z);
+		}
+		for (int32 k = 1; k <= 3; ++k)
+		{
+			const float T = k / 4.0f;
+			FVector Q = (1 - T) * (1 - T) * Pin + 2 * (1 - T) * T * Ctrl + T * T * Pout;
+			Q.Z = Zn;
+			Snap(Q);
+			A->RoadPath.Add(FVector(Q.X, Q.Y, Zn));
+		}
+		const float L2Len = FMath::Max(1.0f, Roads.Edges[Next].Length);
+		A->RoadPath.Add(FVector(Pout.X, Pout.Y, FMath::Lerp(Zn, Zm, FMath::Clamp(Rr / L2Len, 0.0f, 1.0f))));
+		// Lane interior points: a long edge can have sidewalk / water / plaza over part of its lane.
+		const float OutLen = FMath::Max(1.0f, Roads.Edges[Next].Length - Rr);
+		const int32 Pieces = FMath::Clamp(FMath::CeilToInt32(OutLen / 300.0f), 1, 60);
+		const FVector LaneEnd(Roads.Nodes[M].X + S2.X, Roads.Nodes[M].Y + S2.Y, Zm);
+		for (int32 k = 1; k < Pieces; ++k)
+		{
+			FVector Q = FMath::Lerp(Pout, LaneEnd, static_cast<float>(k) / static_cast<float>(Pieces));
+			Snap(Q);
+			A->RoadPath.Add(Q);
+		}
+		{
+			FVector Q = LaneEnd;
+			Snap(Q);
+			A->RoadPath.Add(Q);
+		}
+		A->RoadEdge = Next;
+		A->RoadNode = M;
+	}
+	// Drop consumed points.
+	if (A->RoadSeg > 6)
+	{
+		const int32 Drop = A->RoadSeg - 1;
+		A->RoadPath.RemoveAt(0, Drop);
+		A->RoadSeg -= Drop;
+	}
+}
+
+bool AFpvWarDirector::PlaceOnRoad(AFpvWarAgent* Agent, const FVector& Center, float MinR, float MaxR, float MinDroneDist)
+{
+	if (!Agent || !Roads.IsValid())
+	{
+		return false;
+	}
+	const AFpvDronePawn* P = Pawn.Get();
+	const FVector DroneLoc = P ? P->GetActorLocation() : Center;
+	TArray<int32> Cand;
+	Roads.EdgesInRing(Center, MinR, MaxR, Cand, 400);
+	// Sparse network around the hunt: widen the ring until there is enough road to spread traffic over.
+	float RingR = MaxR;
+	for (int32 Widen = 0; Widen < 3 && Cand.Num() < 40; ++Widen)
+	{
+		RingR *= 1.8f;
+		Cand.Reset();
+		Roads.EdgesInRing(Center, MinR, RingR, Cand, 400);
+	}
+	if (Cand.Num() == 0)
+	{
+		++DbgPlace[0];
+		return false;
+	}
+	for (int32 Try = 0; Try < 18; ++Try)
+	{
+		const int32 E = Cand[Rng.RandRange(0, Cand.Num() - 1)];
+		const FFpvRoadGraph::FEdge& Ed = Roads.Edges[E];
+		if (Ed.Length < 900.0f || !EdgeDrivable(E))
+		{
+			++DbgPlace[1];
+			continue;
+		}
+		int32 From = Ed.A;
+		if (!Ed.bOneWay && Rng.FRand() < 0.5f)
+		{
+			From = Ed.B;
+		}
+		if (!LaneDrivable(E, From))
+		{
+			if (Ed.bOneWay || !LaneDrivable(E, Roads.Other(E, From)))
+			{
+				++DbgPlace[1];
+				continue;
+			}
+			From = Roads.Other(E, From);
+		}
+		const int32 To = Roads.Other(E, From);
+		const FVector Dir = Roads.EdgeDir(E, From);
+		const FVector Side = LaneSide(Dir) * Roads.LaneOffset(E);
+		const FVector P0 = Roads.Nodes[From] + Side;
+		const FVector P1 = Roads.Nodes[To] + Side;
+		const float S = Rng.FRandRange(250.0f, Ed.Length - 250.0f);
+		FVector Pos = FMath::Lerp(P0, P1, S / Ed.Length);
+		{
+			FVector Fixed;
+			if (!CarriagewayPoint(Pos, Fixed))
+			{
+				++DbgPlace[1];
+				continue;
+			}
+			Pos = Fixed;
+		}
+		if (FVector::Dist2D(Pos, DroneLoc) < MinDroneDist)
+		{
+			++DbgPlace[2];
+			continue;
+		}
+		bool bCrowded = false;
+		for (const TWeakObjectPtr<AFpvWarAgent>& W : Active)
+		{
+			const AFpvWarAgent* O = W.Get();
+			if (O && O != Agent && FVector::Dist2D(O->GetActorLocation(), Pos) < O->GetRadius() + Agent->GetRadius() + 700.0f)
+			{
+				bCrowded = true;
+				break;
+			}
+		}
+		if (bCrowded)
+		{
+			++DbgPlace[3];
+			continue;
+		}
+		FHitResult G;
+		FVector Normal = FVector::UpVector;
+		if (GroundBelow(Pos, 250.0f, 450.0f, G) && !IsBuildingHit(G) && G.ImpactNormal.Z > 0.7f && FMath::Abs(G.ImpactPoint.Z - Pos.Z) < 200.0f)
+		{
+			Pos.Z = G.ImpactPoint.Z;
+			Normal = G.ImpactNormal;
+		}
+		const float Yaw = static_cast<float>(Dir.Rotation().Yaw);
+		if (!BodyClear(Pos, Yaw, Agent->GetKind()))
+		{
+			++DbgPlace[4];
+			continue;
+		}
+		InitAgentCommon(Agent, Pos, Yaw, Normal);
+		Agent->bOnRoad = true;
+		Agent->RoadPath.Reset();
+		{
+			FVector Q0 = P0, Q1 = P1, Fixed;
+			if (CarriagewayPoint(Q0, Fixed)) { Q0.X = Fixed.X; Q0.Y = Fixed.Y; }
+			if (CarriagewayPoint(Q1, Fixed)) { Q1.X = Fixed.X; Q1.Y = Fixed.Y; }
+			Agent->RoadPath.Add(Q0);
+			const int32 Pieces = FMath::Clamp(FMath::CeilToInt32(Ed.Length / 300.0f), 1, 60);
+			for (int32 k = 1; k < Pieces; ++k)
+			{
+				FVector Q = FMath::Lerp(Q0, Q1, static_cast<float>(k) / static_cast<float>(Pieces));
+				if (CarriagewayPoint(Q, Fixed))
+				{
+					Q.X = Fixed.X;
+					Q.Y = Fixed.Y;
+				}
+				Agent->RoadPath.Add(Q);
+			}
+			Agent->RoadPath.Add(Q1);
+		}
+		// Start S cm along the (subdivided) lane polyline.
+		Agent->RoadSeg = 0;
+		Agent->RoadFrac = 0.0f;
+		{
+			float Left = S;
+			while (Agent->RoadSeg < Agent->RoadPath.Num() - 2)
+			{
+				const float L = static_cast<float>(FVector::Dist(Agent->RoadPath[Agent->RoadSeg], Agent->RoadPath[Agent->RoadSeg + 1]));
+				if (Left <= L)
+				{
+					break;
+				}
+				Left -= L;
+				++Agent->RoadSeg;
+			}
+			Agent->RoadFrac = Left;
+		}
+		Agent->RoadEdge = E;
+		Agent->RoadNode = To;
+		ExtendRoadPath(Agent, DroneLoc);
+		return true;
+	}
+	return false;
+}
+
+void AFpvWarDirector::UpdateRoadAgent(AFpvWarAgent* A, float Dt, const FVector& DroneLoc, bool bAnimate)
+{
+	const FVector Loc = A->GetActorLocation();
+	const float DroneDist = static_cast<float>(FVector::Dist(Loc, DroneLoc));
+	if (A->bTarget)
+	{
+		A->bFleeing = State == EFpvWarState::Hunting && DroneDist < 4800.0f;
+	}
+	ExtendRoadPath(A, DroneLoc);
+
+	const FVector Fwd = FRotator(0.0f, A->Heading, 0.0f).Vector();
+	float Want = A->Cruise;
+	if (A->bTarget)
+	{
+		Want *= 1.0f + 0.5f * Difficulty();
+		if (A->bFleeing)
+		{
+			Want = FMath::Min(Want * 1.6f, 2300.0f);
+		}
+	}
+	// Slow for the bend ahead.
+	const FVector Ahead = RoadPointAhead(A, FMath::Max(1200.0f, A->Speed * 1.1f));
+	const float Bend = FMath::Abs(FMath::FindDeltaAngleDegrees(A->Heading, static_cast<float>((Ahead - Loc).Rotation().Yaw)));
+	Want *= FMath::Lerp(1.0f, 0.32f, FMath::Clamp(Bend / 75.0f, 0.0f, 1.0f));
+	// Keep a gap to whoever is in the lane ahead (incl. wrecks and people on the road).
+	for (const TWeakObjectPtr<AFpvWarAgent>& W : Active)
+	{
+		const AFpvWarAgent* O = W.Get();
+		if (!O || O == A || !O->bActive || O->bIndoor)
+		{
+			continue;
+		}
+		const FVector D = O->GetActorLocation() - Loc;
+		const float Along = static_cast<float>(FVector::DotProduct(D, Fwd));
+		if (Along <= 0.0f || Along > 1400.0f)
+		{
+			continue;
+		}
+		const float Lateral = static_cast<float>((D - Fwd * Along).Size2D());
+		if (Lateral < (O->GetKind() == EFpvWarKind::Person ? 170.0f : 230.0f))
+		{
+			Want = FMath::Min(Want, FMath::Max(0.0f, Along - 600.0f) * 1.3f);
+		}
+	}
+	if (A->RoadNode < 0 && RoadRemaining(A) < 800.0f)
+	{
+		Want = 0.0f;
+	}
+	const float Rate = Want < A->Speed ? 900.0f : 420.0f;
+	A->Speed = FMath::FInterpConstantTo(A->Speed, Want, Dt, Rate);
+
+	// Advance along the lane path.
+	float Step = A->Speed * Dt;
+	while (Step > 0.0f && A->RoadSeg < A->RoadPath.Num() - 1)
+	{
+		const float L = static_cast<float>(FVector::Dist(A->RoadPath[A->RoadSeg], A->RoadPath[A->RoadSeg + 1]));
+		if (A->RoadFrac + Step <= L)
+		{
+			A->RoadFrac += Step;
+			Step = 0.0f;
+		}
+		else
+		{
+			Step -= L - A->RoadFrac;
+			A->RoadFrac = 0.0f;
+			if (A->RoadSeg + 2 >= A->RoadPath.Num())
+			{
+				A->RoadFrac = L;
+				break;
+			}
+			++A->RoadSeg;
+		}
+	}
+	FVector Pos = RoadPointAhead(A, 0.0f);
+	{
+		// Chords between snapped path points can still graze a sidewalk corner / water edge: stay on carriageway.
+		FVector Fixed;
+		if (CarriagewayPoint(Pos, Fixed))
+			{
+			Pos.X = Fixed.X;
+			Pos.Y = Fixed.Y;
+			}
+		}
+	const FVector Look = RoadPointAhead(A, 380.0f);
+	if (FVector::Dist2D(Look, Pos) > 20.0f)
+	{
+		const float Goal = static_cast<float>((Look - Pos).Rotation().Yaw);
+		const float Delta = FMath::FindDeltaAngleDegrees(A->Heading, Goal);
+		A->Heading = FRotator::NormalizeAxis(A->Heading + FMath::Clamp(Delta, -200.0f * Dt, 200.0f * Dt));
+	}
+	// Height: the graph's ground, refined by the carriageway under the wheels (never a deck above or a prop on top).
+	FHitResult G;
+	if (GroundBelow(Pos, 150.0f, 350.0f, G) && !IsBuildingHit(G) && G.ImpactNormal.Z > 0.7f && FMath::Abs(G.ImpactPoint.Z - Pos.Z) < 150.0f)
+	{
+		Pos.Z = G.ImpactPoint.Z;
+		A->GroundNormal = FMath::Lerp(A->GroundNormal, FVector(G.ImpactNormal), FMath::Min(1.0f, Dt * 6.0f)).GetSafeNormal();
+	}
+	else
+	{
+		++DbgGroundRejects;
+	}
+	A->LastGroundZ = static_cast<float>(Pos.Z);
+	A->StuckTime = (A->Speed < 60.0f) ? A->StuckTime + Dt : FMath::Max(0.0f, A->StuckTime - Dt);
+	const FVector NewFwd = FRotator(0.0f, A->Heading, 0.0f).Vector();
+	A->SetActorLocationAndRotation(Pos, FRotationMatrix::MakeFromZX(A->GroundNormal, NewFwd).Rotator());
+	if (bAnimate)
+	{
+		A->Animate(Dt, A->Speed);
+	}
+}
+
+// ---- buildings / indoors --------------------------------------------------------------------
+
+bool AFpvWarDirector::IsBuildingHit(const FHitResult& Hit) const
+{
+	const AActor* Act = Hit.GetActor();
+	return Act && Act->IsA<AFpvWarBuilding>();
+}
+
+void AFpvWarDirector::ClearBuildings()
+{
+	for (AFpvWarBuilding* B : Buildings)
+	{
+		if (IsValid(B))
+		{
+			B->Destroy();
+		}
+	}
+	Buildings.Reset();
+}
+
+AFpvWarBuilding* AFpvWarDirector::PlaceBuilding(const FVector& Center, float MinR, float MaxR, bool bCompact, float MaxSlope)
+{
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return nullptr;
+	}
+	FCollisionQueryParams Q(SCENE_QUERY_STAT(FpvWarBuilding), false, Pawn.Get());
+	for (const TWeakObjectPtr<AActor>& A : IgnoredActors)
+	{
+		Q.AddIgnoredActor(A.Get());
+	}
+	for (int32 Try = 0; Try < 70; ++Try)
+	{
+		const float Ang = Rng.FRandRange(0.0f, 2.0f * PI);
+		const float R = FMath::Sqrt(Rng.FRandRange(MinR * MinR, MaxR * MaxR));
+		const FVector P = Center + FVector(FMath::Cos(Ang) * R, FMath::Sin(Ang) * R, 0.0f);
+		// Compact footprint for dense cities (small lots / plazas between towers).
+		const float SizeX = bCompact ? Rng.FRandRange(2000.0f, 2300.0f) : Rng.FRandRange(2400.0f, 3100.0f);
+		const float SizeY = bCompact ? Rng.FRandRange(1700.0f, 1900.0f) : Rng.FRandRange(2000.0f, 2400.0f);
+		const int32 Floors = Rng.RandRange(2, 4);
+		const float FloorH = Rng.FRandRange(380.0f, 420.0f);
+		const float Hx = SizeX * 0.5f, Hy = SizeY * 0.5f;
+		const float Rad = FMath::Sqrt(Hx * Hx + Hy * Hy);
+		if (FVector::Dist2D(P, SpawnPoint) < Rad + 2500.0f)
+		{
+			++DbgBld[0];
+			continue;
+		}
+		bool bApart = true;
+		for (const AFpvWarBuilding* O : Buildings)
+		{
+			bApart &= !IsValid(O) || FVector::Dist2D(O->GetActorLocation(), P) > Rad + O->GetRadius() + 1500.0f;
+		}
+		if (!bApart)
+		{
+			++DbgBld[1];
+			continue;
+		}
+		// Face the nearest road (or any way on open maps).
+		float Yaw = Rng.FRandRange(0.0f, 180.0f);
+		if (Roads.IsValid())
+		{
+			float Dd, Tt;
+			const int32 E = Roads.Nearest(P, 8000.0f, Dd, Tt);
+			if (E >= 0)
+			{
+				Yaw = static_cast<float>((Roads.Nodes[Roads.Edges[E].B] - Roads.Nodes[Roads.Edges[E].A]).Rotation().Yaw);
+			}
+		}
+		const FQuat Rot = FRotator(0.0f, Yaw, 0.0f).Quaternion();
+		// Flat, open ground under the whole footprint (+3 m apron), no road, no water, no buildings.
+		float MinZ = 1.0e9f, MaxZ = -1.0e9f;
+		bool bOk = true;
+		for (int32 i = 0; i < 5 && bOk; ++i)
+		{
+			for (int32 j = 0; j < 5 && bOk; ++j)
+			{
+				const FVector L(-(Hx + 300.0f) + i * (2.0f * Hx + 600.0f) / 4.0f, -(Hy + 300.0f) + j * (2.0f * Hy + 600.0f) / 4.0f, 0.0f);
+				const FVector W = P + Rot.RotateVector(L);
+				FHitResult Hit;
+				if (!TopSurface(W, Hit) || !IsGroundHit(Hit, false))
+				{
+					++DbgBld[2];
+					bOk = false;
+					break;
+				}
+				if (Roads.IsValid() && Roads.OnRoad(Hit.ImpactPoint, 120.0f))
+				{
+					++DbgBld[3];
+					bOk = false;
+					break;
+				}
+				MinZ = FMath::Min(MinZ, static_cast<float>(Hit.ImpactPoint.Z));
+				MaxZ = FMath::Max(MaxZ, static_cast<float>(Hit.ImpactPoint.Z));
+			}
+		}
+		if (!bOk)
+		{
+			continue;
+		}
+		if (MaxZ - MinZ > MaxSlope)
+		{
+			++DbgBld[4];
+			continue;
+		}
+		const float H = Floors * FloorH + 120.0f;
+		const FVector BoxC(P.X, P.Y, MaxZ + 40.0f + H * 0.5f);
+		if (World->OverlapBlockingTestByChannel(BoxC, Rot, ECC_WorldStatic, FCollisionShape::MakeBox(FVector(Hx + 150.0f, Hy + 150.0f, H * 0.5f)), Q))
+		{
+			++DbgBld[5];
+			continue;
+		}
+		FActorSpawnParameters Params;
+		Params.Owner = this;
+		Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		const FVector Origin(P.X, P.Y, MaxZ + 12.0f);
+		AFpvWarBuilding* B = World->SpawnActor<AFpvWarBuilding>(AFpvWarBuilding::StaticClass(), FTransform(Rot, Origin), Params);
+		if (!B)
+		{
+			return nullptr;
+		}
+		B->Build(Kit, Rng.RandRange(1, 1 << 30), SizeX, SizeY, Floors, FloorH, MaxZ - MinZ + 150.0f);
+		B->bHotspot = Buildings.Num() == 0 || Rng.FRand() < 0.3f;
+		Buildings.Add(B);
+		// Anyone outside standing where the building now is goes elsewhere.
+		TArray<TWeakObjectPtr<AFpvWarAgent>> Snapshot = Active;
+		for (const TWeakObjectPtr<AFpvWarAgent>& Wk : Snapshot)
+		{
+			AFpvWarAgent* Ag = Wk.Get();
+			if (Ag && !Ag->bIndoor && !Ag->bTarget && B->IsInside(Ag->GetActorLocation() + FVector(0, 0, 50.0f), -350.0f))
+			{
+				ReleaseAgent(Ag);
+			}
+		}
+		UE_LOG(LogTemp, Log, TEXT("FPV war: building %d (%s, %d floors x %.1f m, %.0f x %.0f m) at %.0f m from the hunt, %d instances, %d lights"),
+			Buildings.Num(), B->GetStyleName(), Floors, FloorH / 100.0f, SizeX / 100.0f, SizeY / 100.0f, R / 100.0f, B->GetInstanceCount(), B->GetLightCount());
+		const int32 Want = FMath::RoundToInt(WantIndoorBase * (B->bHotspot ? 1.3f : 1.0f));
+		B->WantIndoor = Want;
+		SpawnIndoorPopulation(B, Want);
+		return B;
+	}
+	return nullptr;
+}
+
+void AFpvWarDirector::InitAgentCommon(AFpvWarAgent* A, const FVector& Loc, float Yaw, const FVector& Normal)
+{
+	A->SetActorLocationAndRotation(Loc, FRotator(0.0f, Yaw, 0.0f));
+	A->SetActorHiddenInGame(false);
+	A->ResetPose();
+	A->SetTargetLook(false, bAnime);
+	A->bActive = true;
+	A->bTarget = false;
+	A->bWreck = false;
+	A->bFleeing = false;
+	A->bOnRoad = false;
+	A->bIndoor = false;
+	A->bIndoorHidden = false;
+	A->Building.Reset();
+	A->Waypoints.Reset();
+	A->WaypointRooms.Reset();
+	A->IdleTimer = 0.0f;
+	A->PanicTimer = 0.0f;
+	A->Heading = Yaw;
+	A->DesiredHeading = Yaw;
+	A->LastGroundZ = static_cast<float>(Loc.Z);
+	A->GroundNormal = Normal;
+	A->StuckTime = 0.0f;
+	A->WreckAge = 0.0f;
+	A->LodAccum = 0.0f;
+	A->ProbeTimer = Rng.FRandRange(0.0f, 0.25f);
+	A->WanderTimer = Rng.FRandRange(2.0f, 7.0f);
+	A->WeavePhase = Rng.FRandRange(0.0f, 6.0f);
+	switch (A->GetKind())
+	{
+	case EFpvWarKind::Person: A->Cruise = Rng.FRand() < 0.15f ? Rng.FRandRange(270.0f, 330.0f) : Rng.FRandRange(105.0f, 165.0f); break;
+	case EFpvWarKind::Car: A->Cruise = Rng.FRandRange(750.0f, 1300.0f); break;
+	default: A->Cruise = Rng.FRandRange(650.0f, 1050.0f); break;
+	}
+	A->Speed = A->Cruise * Rng.FRandRange(0.3f, 1.0f);
+	Active.AddUnique(A);
+}
+
+void AFpvWarDirector::InitIndoorAgent(AFpvWarAgent* A, AFpvWarBuilding* B, int32 Room, const FVector2D& Local)
+{
+	const int32 Floor = B->GetRooms()[Room].Floor;
+	const float Yaw = Rng.FRandRange(-180.0f, 180.0f);
+	InitAgentCommon(A, B->LocalToWorld(Local, Floor), Yaw, FVector::UpVector);
+	A->bIndoor = true;
+	A->Building = B;
+	A->Floor = Floor;
+	A->Room = Room;
+	A->Cruise = Rng.FRandRange(75.0f, 140.0f);
+	A->Speed = 0.0f;
+	A->IdleTimer = Rng.FRand() < 0.55f ? Rng.FRandRange(0.5f, 6.0f) : 0.0f;
+}
+
+void AFpvWarDirector::SpawnIndoorPopulation(AFpvWarBuilding* B, int32 Count)
+{
+	if (!B)
+	{
+		return;
+	}
+	const TArray<FFpvWarRoom>& Rooms = B->GetRooms();
+	TArray<float> Weight;
+	float Total = 0.0f;
+	for (const FFpvWarRoom& Rm : Rooms)
+	{
+		const FVector2D S = Rm.Walk.GetSize();
+		const float W = FMath::Max(0.0f, static_cast<float>(S.X * S.Y)) * (Rm.bLobby ? 2.2f : 1.0f);
+		Weight.Add(W);
+		Total += W;
+	}
+	if (Total <= 0.0f)
+	{
+		return;
+	}
+	TArray<FVector> Taken;
+	for (const TWeakObjectPtr<AFpvWarAgent>& W : Active)
+	{
+		if (const AFpvWarAgent* A = W.Get())
+		{
+			if (A->bIndoor && A->Building.Get() == B)
+			{
+				Taken.Add(A->GetActorLocation());
+			}
+		}
+	}
+	int32 Placed = 0;
+	for (int32 n = 0; n < Count; ++n)
+	{
+		float Pick = Rng.FRand() * Total;
+		int32 Room = Rooms.Num() - 1;
+		for (int32 i = 0; i < Rooms.Num(); ++i)
+		{
+			Pick -= Weight[i];
+			if (Pick <= 0.0f)
+			{
+				Room = i;
+				break;
+			}
+		}
+		for (int32 Try = 0; Try < 8; ++Try)
+		{
+			const FVector2D L = B->RandomWalkPoint(Room, Rng);
+			const FVector Wp = B->LocalToWorld(L, Rooms[Room].Floor);
+			bool bFree = true;
+			for (const FVector& T : Taken)
+			{
+				if (FVector::DistSquared(T, Wp) < FMath::Square(85.0f))
+				{
+					bFree = false;
+					break;
+				}
+			}
+			if (!bFree)
+			{
+				continue;
+			}
+			AFpvWarAgent* A = TakeAgent(EFpvWarKind::Person);
+			if (!A)
+			{
+				return;
+			}
+			InitIndoorAgent(A, B, Room, L);
+			Taken.Add(Wp);
+			++Placed;
+			break;
+		}
+	}
+}
+
+void AFpvWarDirector::RebalanceIndoor()
+{
+	for (AFpvWarBuilding* B : Buildings)
+	{
+		if (!IsValid(B))
+		{
+			continue;
+		}
+		B->WantIndoor = FMath::RoundToInt(WantIndoorBase * (B->bHotspot ? 1.3f : 1.0f));
+		int32 Have = 0;
+		TArray<AFpvWarAgent*> Mine;
+		for (const TWeakObjectPtr<AFpvWarAgent>& W : Active)
+		{
+			AFpvWarAgent* A = W.Get();
+			if (A && A->bIndoor && !A->bTarget && !A->bWreck && A->Building.Get() == B)
+			{
+				Mine.Add(A);
+			}
+		}
+		Have = Mine.Num();
+		if (Have < B->WantIndoor)
+		{
+			SpawnIndoorPopulation(B, B->WantIndoor - Have);
+		}
+		else
+		{
+			for (int32 i = 0; i < Have - B->WantIndoor; ++i)
+			{
+				ReleaseAgent(Mine[i]);
+			}
+		}
+	}
+}
+
+bool AFpvWarDirector::SpawnIndoorTarget(AFpvWarBuilding* B, int32 ForceFloor)
+{
+	if (!B)
+	{
+		return false;
+	}
+	const int32 Floors = B->GetFloors();
+	const int32 Floor = ForceFloor >= 0 ? FMath::Min(ForceFloor, Floors - 1) : (Rng.FRand() < 0.7f ? Rng.RandRange(1, Floors - 1) : 0);
+	TArray<int32> Rooms;
+	for (int32 i = 0; i < B->GetRooms().Num(); ++i)
+	{
+		const FFpvWarRoom& Rm = B->GetRooms()[i];
+		if (Rm.Floor == Floor && Rm.Walk.GetSize().X > 150.0f && Rm.Walk.GetSize().Y > 150.0f)
+		{
+			Rooms.Add(i);
+		}
+	}
+	if (Rooms.Num() == 0)
+	{
+		return false;
+	}
+	AFpvWarAgent* A = TakeAgent(EFpvWarKind::Person);
+	if (!A)
+	{
+		return false;
+	}
+	for (int32 Try = 0; Try < 12; ++Try)
+	{
+		const int32 Room = Rooms[Rng.RandRange(0, Rooms.Num() - 1)];
+		const FVector2D L = B->RandomWalkPoint(Room, Rng);
+		const FVector Wp = B->LocalToWorld(L, Floor);
+		bool bFree = true;
+		for (const TWeakObjectPtr<AFpvWarAgent>& W : Active)
+		{
+			const AFpvWarAgent* O = W.Get();
+			if (O && O != A && FVector::DistSquared(O->GetActorLocation(), Wp) < FMath::Square(160.0f))
+			{
+				bFree = false;
+				break;
+			}
+		}
+		if (!bFree && Try < 11)
+		{
+			continue;
+		}
+		TargetKind = EFpvWarKind::Person;
+		InitIndoorAgent(A, B, Room, L);
+		A->bTarget = true;
+		A->SetTargetLook(true, bAnime);
+		A->Cruise = Rng.FRandRange(120.0f, 165.0f);
+		A->IdleTimer = Rng.FRandRange(0.0f, 2.0f);
+		Target = A;
+		ZoneCenter = Wp;
+		if (Beacon)
+		{
+			Beacon->SetShown(true);
+		}
+		UE_LOG(LogTemp, Log, TEXT("FPV war: indoor target on floor %dF of a %d-floor %s building"), Floor + 1, Floors, B->GetStyleName());
+		return true;
+	}
+	ReleaseAgent(A);
+	return false;
+}
+
+void AFpvWarDirector::PlanIndoor(AFpvWarAgent* A, AFpvWarBuilding* B, const FVector& DroneLoc)
+{
+	const TArray<FFpvWarRoom>& Rooms = B->GetRooms();
+	if (!Rooms.IsValidIndex(A->Room))
+	{
+		A->Room = B->RoomAt(B->WorldToLocal(A->GetActorLocation()), A->Floor, 60.0f);
+		if (!Rooms.IsValidIndex(A->Room))
+		{
+			return;
+		}
+	}
+	const FVector2D DroneL = B->WorldToLocal(DroneLoc);
+	TArray<int32, TInlineAllocator<6>> MyDoors;
+	for (int32 i = 0; i < B->GetDoors().Num(); ++i)
+	{
+		const FFpvWarDoor& D = B->GetDoors()[i];
+		if (D.A == A->Room || D.B == A->Room)
+		{
+			MyDoors.Add(i);
+		}
+	}
+	const bool bMove = MyDoors.Num() > 0 && (A->bFleeing || Rng.FRand() < 0.45f);
+	if (!bMove)
+	{
+		FVector2D Best = B->RandomWalkPoint(A->Room, Rng);
+		if (A->PanicTimer > 0.0f)
+		{
+			// Run to the far side of the room from the drone.
+			for (int32 k = 0; k < 4; ++k)
+			{
+				const FVector2D C = B->RandomWalkPoint(A->Room, Rng);
+				if (FVector2D::DistSquared(C, DroneL) > FVector2D::DistSquared(Best, DroneL))
+				{
+					Best = C;
+				}
+			}
+		}
+		A->Waypoints.Add(Best);
+		A->WaypointRooms.Add(A->Room);
+		return;
+	}
+	int32 DoorIdx = MyDoors[Rng.RandRange(0, MyDoors.Num() - 1)];
+	if (A->bFleeing)
+	{
+		float BestD = -1.0f;
+		for (int32 i : MyDoors)
+		{
+			const FFpvWarDoor& D = B->GetDoors()[i];
+			const int32 Other = D.A == A->Room ? D.B : D.A;
+			const float Dd = static_cast<float>(FVector2D::Distance(Rooms[Other].Walk.GetCenter(), DroneL)) + Rng.FRandRange(0.0f, 300.0f);
+			if (Dd > BestD)
+			{
+				BestD = Dd;
+				DoorIdx = i;
+			}
+		}
+	}
+	const FFpvWarDoor& D = B->GetDoors()[DoorIdx];
+	const int32 Other = D.A == A->Room ? D.B : D.A;
+	auto ClampTo = [](const FVector2D& P, const FBox2D& Bx)
+	{
+		return FVector2D(FMath::Clamp(P.X, Bx.Min.X, Bx.Max.X), FMath::Clamp(P.Y, Bx.Min.Y, Bx.Max.Y));
+	};
+	// Straight through the middle of the doorway: walk-rect edge -> door centre -> walk-rect edge -> somewhere inside.
+	A->Waypoints.Add(ClampTo(D.P, Rooms[A->Room].Walk));
+	A->WaypointRooms.Add(A->Room);
+	A->Waypoints.Add(D.P);
+	A->WaypointRooms.Add(Other);
+	A->Waypoints.Add(ClampTo(D.P, Rooms[Other].Walk));
+	A->WaypointRooms.Add(Other);
+	A->Waypoints.Add(B->RandomWalkPoint(Other, Rng));
+	A->WaypointRooms.Add(Other);
+}
+
+void AFpvWarDirector::UpdateIndoorAgent(AFpvWarAgent* A, float Dt, const FVector& DroneLoc, bool bAnimate)
+{
+	AFpvWarBuilding* B = A->Building.Get();
+	if (!B)
+	{
+		ReleaseAgent(A);
+		return;
+	}
+	const FVector Loc = A->GetActorLocation();
+	const float DroneDist = static_cast<float>(FVector::Dist(Loc, DroneLoc));
+	if (A->bTarget)
+	{
+		const bool bWasFleeing = A->bFleeing;
+		A->bFleeing = State == EFpvWarState::Hunting && DroneDist < 3000.0f;
+		if (A->bFleeing && !bWasFleeing)
+		{
+			A->Waypoints.Reset();
+			A->WaypointRooms.Reset();
+			A->IdleTimer = 0.0f;
+		}
+	}
+	else if (DroneDist < 700.0f && A->PanicTimer <= 0.0f)
+	{
+		A->PanicTimer = 3.0f;
+		A->IdleTimer = 0.0f;
+		// Keep only a pending doorway crossing, otherwise replan away from the drone.
+		if (A->WaypointRooms.Num() == 0 || A->WaypointRooms[0] == A->Room)
+		{
+			A->Waypoints.Reset();
+			A->WaypointRooms.Reset();
+		}
+	}
+	A->PanicTimer = FMath::Max(0.0f, A->PanicTimer - Dt);
+	if (A->IdleTimer > 0.0f && !A->bFleeing && A->PanicTimer <= 0.0f)
+	{
+		A->IdleTimer -= Dt;
+		A->Speed = FMath::FInterpConstantTo(A->Speed, 0.0f, Dt, 400.0f);
+		if (bAnimate)
+		{
+			A->Animate(Dt, A->Speed);
+		}
+		return;
+	}
+	if (A->Waypoints.Num() == 0)
+	{
+		PlanIndoor(A, B, DroneLoc);
+	}
+	float Want = A->Cruise;
+	if (A->bFleeing)
+	{
+		Want = FMath::Min(A->Cruise * 2.6f * (1.0f + 0.3f * Difficulty()), 520.0f);
+	}
+	else if (A->PanicTimer > 0.0f)
+	{
+		Want = 300.0f;
+	}
+	A->Speed = FMath::FInterpConstantTo(A->Speed, Want, Dt, Want < A->Speed ? 600.0f : 350.0f);
+	FVector2D L = B->WorldToLocal(Loc);
+	float Step = A->Speed * Dt;
+	FVector2D Dir = FVector2D::ZeroVector;
+	while (Step > 0.0f && A->Waypoints.Num() > 0)
+	{
+		const FVector2D Delta = A->Waypoints[0] - L;
+		const float D = static_cast<float>(Delta.Size());
+		if (D > 1.0f)
+		{
+			Dir = Delta / D;
+		}
+		if (D <= Step)
+		{
+			L = A->Waypoints[0];
+			Step -= D;
+			A->Room = A->WaypointRooms[0];
+			A->Waypoints.RemoveAt(0);
+			A->WaypointRooms.RemoveAt(0);
+			if (A->Waypoints.Num() == 0)
+			{
+				if (!A->bFleeing && A->PanicTimer <= 0.0f && Rng.FRand() < 0.5f)
+				{
+					A->IdleTimer = Rng.FRandRange(1.0f, 5.0f);
+				}
+				break;
+			}
+		}
+		else
+		{
+			L += Dir * Step;
+			Step = 0.0f;
+		}
+	}
+	if (!Dir.IsNearlyZero())
+	{
+		const float Goal = static_cast<float>(B->GetActorRotation().Yaw) + FMath::RadiansToDegrees(FMath::Atan2(Dir.Y, Dir.X));
+		const float Delta = FMath::FindDeltaAngleDegrees(A->Heading, Goal);
+		A->Heading = FRotator::NormalizeAxis(A->Heading + FMath::Clamp(Delta, -480.0f * Dt, 480.0f * Dt));
+	}
+	const FVector Pos = B->LocalToWorld(L, A->Floor);
+	A->LastGroundZ = static_cast<float>(Pos.Z);
+	A->SetActorLocationAndRotation(Pos, FRotator(0.0f, A->Heading, 0.0f));
+	if (bAnimate)
+	{
+		A->Animate(Dt, A->Speed);
+	}
+}
+
+// ---- self-test ------------------------------------------------------------------------------
+
+void AFpvWarDirector::SelfTestWorld(FString& Out, int32& Pass, int32& Total)
+{
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return;
+	}
+	auto Check = [&](const TCHAR* Name, bool bOk)
+	{
+		++Total;
+		Pass += bOk ? 1 : 0;
+		Out += FString::Printf(TEXT("%s%s=%s"), Out.IsEmpty() ? TEXT("") : TEXT(" "), Name, bOk ? TEXT("ok") : TEXT("FAIL"));
+	};
+	FCollisionQueryParams Q(SCENE_QUERY_STAT(FpvWarSelfTestWorld), false, Pawn.Get());
+	for (const TWeakObjectPtr<AActor>& A : IgnoredActors)
+	{
+		Q.AddIgnoredActor(A.Get());
+	}
+
+	// ---- buildings: every opening is completely empty, shafts are open floor to roof.
+	int32 OpenOk = 0, OpenTotal = 0, ShaftOk = 0, ShaftTotal = 0, Instances = 0, Lights = 0;
+	FString FirstBlocked;
+	for (const AFpvWarBuilding* B : Buildings)
+	{
+		if (!IsValid(B))
+		{
+			continue;
+		}
+		Instances += B->GetInstanceCount();
+		Lights += B->GetLightCount();
+		for (const FFpvWarOpening& O : B->GetOpenings())
+		{
+			if (O.Kind == EFpvWarOpeningKind::Skylight)
+			{
+				continue;
+			}
+			const FVector C = B->LocalToWorld3(O.Center);
+			const FVector N = B->DirToWorld(O.Normal);
+			++OpenTotal;
+			FHitResult H;
+			const bool bBlocked = World->SweepSingleByChannel(H, C + N * 250.0f, C - N * 250.0f, FQuat::Identity, ECC_WorldStatic, FCollisionShape::MakeSphere(25.0f), Q);
+			OpenOk += bBlocked ? 0 : 1;
+			if (bBlocked && FirstBlocked.IsEmpty())
+			{
+				FirstBlocked = FString::Printf(TEXT("%s floor %d by %s"), O.Kind == EFpvWarOpeningKind::Entrance ? TEXT("entrance") : TEXT("window"), O.Floor + 1,
+					H.GetComponent() ? *H.GetComponent()->GetName() : TEXT("?"));
+			}
+		}
+		const FVector2D Sc = B->GetShaftFlightCenter();
+		++ShaftTotal;
+		ShaftOk += World->SweepTestByChannel(B->LocalToWorld(Sc, B->GetFloors(), 300.0f), B->LocalToWorld(Sc, 0, 100.0f), FQuat::Identity, ECC_WorldStatic, FCollisionShape::MakeSphere(30.0f), Q) ? 0 : 1;
+		for (int32 F = 1; F < B->GetFloors(); ++F)
+		{
+			// From the east corridor over the railing into the shaft.
+			const FVector2D From(B->GetShaft().Max.X + 140.0f, Sc.Y);
+			++ShaftTotal;
+			ShaftOk += World->SweepTestByChannel(B->LocalToWorld(From, F, 220.0f), B->LocalToWorld(Sc, F, 220.0f), FQuat::Identity, ECC_WorldStatic, FCollisionShape::MakeSphere(25.0f), Q) ? 0 : 1;
+		}
+	}
+	Check(TEXT("buildings"), Buildings.Num() >= 2);
+	Check(TEXT("doorways"), OpenTotal > 0 && OpenOk == OpenTotal);
+	Check(TEXT("shafts"), ShaftTotal > 0 && ShaftOk == ShaftTotal);
+	UE_LOG(LogTemp, Log, TEXT("FPV war selftest: %s buildings %d (%d instances, %d lights): openings clear %d/%d%s, shaft sweeps clear %d/%d"),
+		*MapName, Buildings.Num(), Instances, Lights, OpenOk, OpenTotal, FirstBlocked.IsEmpty() ? TEXT("") : *FString::Printf(TEXT(" (blocked: %s)"), *FirstBlocked), ShaftOk, ShaftTotal);
+
+	// ---- indoor civilians: 8 s of walking room to room, then floors / walls / bounds.
+	for (int32 i = 0; i < 160; ++i)
+	{
+		UpdateAgents(0.05f, false);
+	}
+	int32 IndoorN = 0, Clip = 0, OutOfBounds = 0, MaxFloors = 0, Moving = 0;
+	float MaxFloorErr = 0.0f;
+	TMap<const AFpvWarBuilding*, int32> FloorMask;
+	for (const TWeakObjectPtr<AFpvWarAgent>& W : Active)
+	{
+		const AFpvWarAgent* A = W.Get();
+		const AFpvWarBuilding* B = A ? A->Building.Get() : nullptr;
+		if (!A || !A->bIndoor || !B || A->bWreck)
+		{
+			continue;
+		}
+		++IndoorN;
+		FloorMask.FindOrAdd(B) |= 1 << A->Floor;
+		Moving += A->Speed > 20.0f ? 1 : 0;
+		const FVector L = A->GetActorLocation();
+		FHitResult G;
+		const float Err = GroundBelow(L, 120.0f, 300.0f, G) ? FMath::Abs(static_cast<float>(G.ImpactPoint.Z - L.Z)) : 999.0f;
+		MaxFloorErr = FMath::Max(MaxFloorErr, Err);
+		if (World->OverlapBlockingTestByChannel(L + FVector(0.0f, 0.0f, 100.0f), FQuat::Identity, ECC_WorldStatic, FCollisionShape::MakeCapsule(26.0f, 76.0f), Q))
+		{
+			++Clip;
+		}
+		// Inside a walk rect, or on the straight line through a doorway of this floor.
+		const FVector2D Lp = B->WorldToLocal(L);
+		bool bIn = B->RoomAt(Lp, A->Floor, 3.0f) >= 0;
+		for (const FFpvWarDoor& D : B->GetDoors())
+		{
+			if (!bIn && B->GetRooms()[D.A].Floor == A->Floor)
+			{
+				const FVector2D T(-D.N.Y, D.N.X);
+				bIn = FMath::Abs(FVector2D::DotProduct(Lp - D.P, T)) < 5.0f && FMath::Abs(FVector2D::DotProduct(Lp - D.P, D.N)) < 260.0f;
+			}
+		}
+		OutOfBounds += bIn ? 0 : 1;
+	}
+	for (const TPair<const AFpvWarBuilding*, int32>& KV : FloorMask)
+	{
+		MaxFloors = FMath::Max(MaxFloors, FMath::CountBits64((KV.Value)));
+	}
+	Check(TEXT("indoor-crowd"), IndoorN >= 10 && MaxFloors >= 2);
+	Check(TEXT("indoor-floor"), MaxFloorErr < 1.0f);
+	Check(TEXT("indoor-walls"), Clip == 0 && OutOfBounds == 0);
+	UE_LOG(LogTemp, Log, TEXT("FPV war selftest: %s indoor civilians %d (%d walking) on up to %d floors per building, floor error max %.1f cm, wall clipping %d, out of bounds %d"),
+		*MapName, IndoorN, Moving, MaxFloors, MaxFloorErr, Clip, OutOfBounds);
+
+	// ---- indoor target on the top floor: label, entry hint, flee within the floor, blade rules.
+	AFpvWarBuilding* Tall = nullptr;
+	for (AFpvWarBuilding* B : Buildings)
+	{
+		if (IsValid(B) && (!Tall || B->GetFloors() > Tall->GetFloors()))
+		{
+			Tall = B;
+		}
+	}
+	FString TargetInfo = TEXT("n/a");
+	if (Tall)
+	{
+		if (AFpvWarAgent* Old = Target.Get())
+		{
+			if (!Old->bWreck)
+			{
+				ReleaseAgent(Old);
+			}
+		}
+		const EFpvWarState SavedState = State;
+		State = EFpvWarState::Hunting;
+		const bool bSpawned = SpawnIndoorTarget(Tall, Tall->GetFloors() - 1);
+		AFpvWarAgent* T = Target.Get();
+		int32 Fl = -1;
+		const bool bIndoor = bSpawned && T && IsTargetIndoor(Fl) && Fl == Tall->GetFloors() - 1;
+		Check(TEXT("indoor-target"), bIndoor);
+		if (bIndoor)
+		{
+			const AFpvDronePawn* P = Pawn.Get();
+			const float DistM = P ? static_cast<float>(FVector::Dist(P->GetActorLocation(), T->GetActorLocation())) / 100.0f : 0.0f;
+			FVector EP;
+			FString EL;
+			const bool bEntry = GetEntryHint(EP, EL);
+			Check(TEXT("entry-hint"), bEntry);
+			Check(TEXT("indoor-kill"), ClassifyPoint(T->GetBodyCenter(), true) == EFpvWarContact::Kill);
+			Check(TEXT("indoor-no-blade"), ClassifyPoint(T->GetBodyCenter(), false) == EFpvWarContact::NoBlade);
+			AFpvWarAgent* Civ = nullptr;
+			for (const TWeakObjectPtr<AFpvWarAgent>& W : Active)
+			{
+				AFpvWarAgent* A = W.Get();
+				if (A && A->bIndoor && !A->bTarget && !A->bWreck)
+				{
+					Civ = A;
+					break;
+				}
+			}
+			Check(TEXT("indoor-collateral"), Civ && ClassifyPoint(Civ->GetBodyCenter(), true) == EFpvWarContact::Collateral);
+			// Flee: the drone "appears" 1.5 m away; the target runs room to room but stays on its floor, inside.
+			const FVector Start = T->GetActorLocation();
+			const FVector FakeDrone = Start + FVector(150.0f, 0.0f, 50.0f);
+			for (int32 i = 0; i < 100; ++i)
+			{
+				UpdateIndoorAgent(T, 0.05f, FakeDrone, false);
+			}
+			const float Fled = static_cast<float>(FVector::Dist2D(T->GetActorLocation(), Start)) / 100.0f;
+			const bool bSameFloor = T->Floor == Fl && FMath::Abs(T->GetActorLocation().Z - Tall->FloorWorldZ(Fl)) < 1.0f && Tall->IsInside(T->GetActorLocation(), 20.0f);
+			Check(TEXT("indoor-flee"), Fled > 2.0f && bSameFloor && T->bFleeing);
+			TargetInfo = FString::Printf(TEXT("TARGET: PERSON (INDOOR %dF)  %.0f m, entry %s %.0f m, fled %.1f m on its floor %s"), Fl + 1, DistM,
+				bEntry ? *EL : TEXT("-"), bEntry && P ? FVector::Dist(EP, P->GetActorLocation()) / 100.0f : 0.0f, Fled, bSameFloor ? TEXT("ok") : TEXT("FAIL"));
+		}
+		State = SavedState;
+	}
+	UE_LOG(LogTemp, Log, TEXT("FPV war selftest: %s indoor target: %s (indoor share so far %d/%d contracts)"), *MapName, *TargetInfo, IndoorTargets, TargetsSpawned);
+
+	// ---- crowd tiers.
+	const EFpvWarCrowd SavedSetting = CrowdSetting;
+	const EFpvWarCrowd SavedLevel = CrowdLevel;
+	bool bTiers = true;
+	FString Tiers;
+	static const int32 Lo[5][2] = { { 0, 0 }, { 8, 4 }, { 22, 10 }, { 40, 16 }, { 70, 22 } };
+	static const int32 Hi[5][2] = { { 0, 0 }, { 12, 6 }, { 28, 12 }, { 55, 20 }, { 95, 28 } };
+	for (int32 t = 1; t < 5; ++t)
+	{
+		CrowdSetting = static_cast<EFpvWarCrowd>(t);
+		ResolveCrowd(false);
+		const bool bOk = CrowdLevel == CrowdSetting && WantPeople >= Lo[t][0] && WantPeople <= Hi[t][0] && WantVehicles >= Lo[t][1] && WantVehicles <= Hi[t][1];
+		bTiers &= bOk;
+		Tiers += FString::Printf(TEXT("%s %d+%d+%d/bldg%s  "), CrowdName(CrowdLevel), WantPeople, WantVehicles, WantIndoorBase, bOk ? TEXT("") : TEXT("(FAIL)"));
+	}
+	CrowdSetting = EFpvWarCrowd::Varying;
+	CrowdLevel = EFpvWarCrowd::Moderate;
+	uint32 Seen = 0;
+	for (int32 k = 0; k < 16; ++k)
+	{
+		ResolveCrowd(false);
+		Seen |= 1u << static_cast<uint32>(CrowdLevel);
+	}
+	Check(TEXT("crowd-tiers"), bTiers);
+	Check(TEXT("crowd-varying"), FMath::CountBits64((Seen)) >= 3);
+
+	// PACKED for real: populate and time the per-frame crowd update.
+	CrowdSetting = EFpvWarCrowd::Packed;
+	ResolveCrowd(false);
+	ChooseHotspots();
+	SpawnPopulation(true);
+	RebalanceIndoor();
+	int32 People = 0, Vehicles = 0, Indoor = 0;
+	for (const TWeakObjectPtr<AFpvWarAgent>& W : Active)
+	{
+		const AFpvWarAgent* A = W.Get();
+		if (A && A->bActive && !A->bTarget && !A->bWreck)
+		{
+			(A->bIndoor ? Indoor : (A->GetKind() == EFpvWarKind::Person ? People : Vehicles)) += 1;
+		}
+	}
+	const double TP = FPlatformTime::Seconds();
+	for (int32 i = 0; i < 60; ++i)
+	{
+		UpdateAgents(1.0f / 60.0f, true);
+	}
+	const float FrameMs = static_cast<float>((FPlatformTime::Seconds() - TP) * 1000.0 / 60.0);
+	Check(TEXT("packed-perf"), FrameMs < 6.0f && People >= 50);
+	UE_LOG(LogTemp, Log, TEXT("FPV war selftest: %s crowd tiers: %s| varying saw %d tiers | PACKED placed %d people + %d vehicles + %d indoors, crowd update %.2f ms/frame"),
+		*MapName, *Tiers, FMath::CountBits64((Seen)), People, Vehicles, Indoor, FrameMs);
+	CrowdSetting = SavedSetting;
+	CrowdLevel = SavedLevel;
+}
+
+
+void AFpvWarDirector::SelfTest()
+{
+	const double T0 = FPlatformTime::Seconds();
+	AFpvWarAgent* T = Target.Get();
+	int32 People = 0, Vehicles = 0;
+	auto GroundError = [this](const AFpvWarAgent* A) -> float
+	{
+		FHitResult G;
+		if (!GroundBelow(A->GetActorLocation(), 160.0f, 500.0f, G))
+		{
+			return 9999.0f;
+		}
+		return FMath::Abs(static_cast<float>(G.ImpactPoint.Z - A->GetActorLocation().Z));
+	};
+	float MaxErr0 = 0.0f;
+	TMap<AFpvWarAgent*, FVector> Start;
+	for (const TWeakObjectPtr<AFpvWarAgent>& W : Active)
+	{
+		AFpvWarAgent* A = W.Get();
+		if (!A)
+		{
+			continue;
+		}
+		if (!A->bTarget)
+		{
+			(A->GetKind() == EFpvWarKind::Person ? People : Vehicles) += 1;
+		}
+		MaxErr0 = FMath::Max(MaxErr0, GroundError(A));
+		Start.Add(A, A->GetActorLocation());
+	}
+
+	// 20 s of crowd / traffic simulation at 20 Hz (the drone parked at the spawn).
+	const int32 RecycledBefore = Recycled;
+	DbgReversals = DbgGroundRejects = DbgDetours = 0;
+	DbgRoadSamples = DbgRoadOff = DbgRoadSurface = 0;
+	DbgRoadWorst = -1.0e9f;
+	DbgRoadSurfaceName.Reset();
+	int32 OffGraphVehicles = 0;
+	int32 VehicleSamples = 0;
+	for (int32 i = 0; i < 400; ++i)
+	{
+		UpdateAgents(0.05f, false);
+		if (Roads.IsValid() && i % 10 == 9)
+		{
+			// Every vehicle position must be on a carriageway (graph lane within the road's half width, road surface below).
+			for (const TWeakObjectPtr<AFpvWarAgent>& W : Active)
+			{
+				const AFpvWarAgent* A = W.Get();
+				if (!A || !A->bActive || A->bWreck || A->bIndoor || A->GetKind() == EFpvWarKind::Person)
+				{
+					continue;
+				}
+				++VehicleSamples;
+				if (!A->bOnRoad)
+				{
+					++OffGraphVehicles;
+					continue;
+				}
+				++DbgRoadSamples;
+				const FVector L = A->GetActorLocation();
+				float Excess = 0.0f;
+				Roads.OnRoad(L, 0.0f, &Excess);
+				DbgRoadWorst = FMath::Max(DbgRoadWorst, Excess);
+				if (Excess > 40.0f)
+				{
+					++DbgRoadOff;
+					continue;
+				}
+				FHitResult G;
+				if (GroundBelow(L, 100.0f, 300.0f, G) && !IsRoadHit(G, L))
+				{
+					++DbgRoadSurface;
+					if (DbgRoadSurfaceName.IsEmpty() && G.GetComponent())
+					{
+						const UStaticMeshComponent* SMC = Cast<UStaticMeshComponent>(G.GetComponent());
+				DbgRoadSurfaceName = G.GetComponent()->GetPathName() + TEXT(" [") + ((SMC && SMC->GetStaticMesh()) ? SMC->GetStaticMesh()->GetName() : FString(TEXT("?"))) + TEXT("]");
+					}
+				}
+			}
+		}
+	}
+	float MaxErr = 0.0f;
+	float Moved = 0.0f;
+	int32 Counted = 0;
+	int32 Stuck = 0;
+	float TargetMoved = 0.0f;
+	float KindMoved[3] = { 0.0f, 0.0f, 0.0f };
+	int32 KindCount[3] = { 0, 0, 0 };
+	for (const TPair<AFpvWarAgent*, FVector>& KV : Start)
+	{
+		AFpvWarAgent* A = KV.Key;
+		if (!IsValid(A) || !A->bActive)
+		{
+			continue;
+		}
+		const float Err = GroundError(A);
+		if (Err > MaxErr && Err > 50.0f)
+		{
+			UE_LOG(LogTemp, Log, TEXT("FPV war selftest: %s ground error %.0f cm on a %s%s%s at %s (path z %.0f)"), *MapName, Err, KindName(A->GetKind()),
+				A->bOnRoad ? TEXT(" (road)") : TEXT(""), A->bIndoor ? TEXT(" (indoor)") : TEXT(""), *A->GetActorLocation().ToCompactString(), A->LastGroundZ);
+		}
+		MaxErr = FMath::Max(MaxErr, Err);
+		const float M = static_cast<float>(FVector::Dist2D(A->GetActorLocation(), KV.Value)) / 100.0f;
+		Moved += M;
+		++Counted;
+		const int32 Ki = static_cast<int32>(A->GetKind());
+		KindMoved[Ki] += M;
+		KindCount[Ki] += 1;
+		Stuck += (M < 2.0f || A->StuckTime > 1.5f) ? 1 : 0;
+		if (A == T)
+		{
+			TargetMoved = M;
+		}
+	}
+
+	// Contact rules.
+	FString Logic;
+	int32 Pass = 0, Total = 0;
+	auto Check = [&](const TCHAR* Name, bool bOk)
+	{
+		++Total;
+		Pass += bOk ? 1 : 0;
+		Logic += FString::Printf(TEXT("%s%s=%s"), Logic.IsEmpty() ? TEXT("") : TEXT(" "), Name, bOk ? TEXT("ok") : TEXT("FAIL"));
+	};
+	AFpvWarAgent* Civ = nullptr;
+	for (const TWeakObjectPtr<AFpvWarAgent>& W : Active)
+	{
+		AFpvWarAgent* A = W.Get();
+		if (A && !A->bTarget && !A->bWreck && (!Civ || A->GetKind() != EFpvWarKind::Person))
+		{
+			// Prefer a vehicle (box graze test), any civilian otherwise.
+			Civ = A;
+			if (A->GetKind() != EFpvWarKind::Person)
+			{
+				break;
+			}
+		}
+	}
+	if (T)
+	{
+		// Make sure no civilian overlaps the probe points.
+		Check(TEXT("blade-kill"), ClassifyPoint(T->GetBodyCenter(), true) == EFpvWarContact::Kill
+			|| ClassifyPoint(T->GetBodyCenter(), true) == EFpvWarContact::Collateral);
+		Check(TEXT("no-blade"), ClassifyPoint(T->GetBodyCenter(), false) != EFpvWarContact::Kill);
+		Check(TEXT("miss"), ClassifyPoint(T->GetBodyCenter() + FVector(0.0f, 0.0f, T->GetHeight() + 400.0f), true) == EFpvWarContact::None);
+	}
+	if (Civ)
+	{
+		Check(TEXT("collateral"), ClassifyPoint(Civ->GetBodyCenter(), false) == EFpvWarContact::Collateral);
+		Check(TEXT("collateral-blade"), ClassifyPoint(Civ->GetBodyCenter(), true) == EFpvWarContact::Collateral);
+		FVector C, E;
+		FQuat Q;
+		Civ->GetBodyBox(C, E, Q);
+		const FVector Side = Q.RotateVector(FVector(0.0f, 1.0f, 0.0f));
+		const float Half = Civ->GetKind() == EFpvWarKind::Person ? 30.0f : static_cast<float>(E.Y);
+		Check(TEXT("graze"), ClassifyPoint(C + Side * (Half + DroneRadius - 3.0f), false) == EFpvWarContact::Collateral);
+		Check(TEXT("clear"), ClassifyPoint(C + Side * (Half + DroneRadius + 60.0f), false) == EFpvWarContact::None
+			|| ClassifyPoint(C + Side * (Half + DroneRadius + 60.0f), false) == EFpvWarContact::Collateral);
+	}
+
+	// Re-launch vantage point for this target.
+	FString RelaunchInfo = TEXT("n/a");
+	if (T)
+	{
+		FVector RL;
+		float Yaw = 0.0f;
+		const FVector From = (SpawnPoint - T->GetActorLocation()).GetSafeNormal2D();
+		const bool bFound = FindRelaunchPoint(T->GetActorLocation(), From.IsNearlyZero() ? FVector::ForwardVector : From, RL, Yaw);
+		RelaunchInfo = FString::Printf(TEXT("%s %.0f m up, %.0f m out"), bFound ? TEXT("ok") : TEXT("fallback"),
+			(RL.Z - T->GetActorLocation().Z) / 100.0f, FVector::Dist2D(RL, T->GetActorLocation()) / 100.0f);
+	}
+
+	UE_LOG(LogTemp, Log, TEXT("FPV war selftest: %s target %s %s, %d civilians + %d vehicles, ground err start %.0f cm / after 20 s %.0f cm, moved avg %.1f m (target %.1f m), %d slow/stuck, %d recycled, %d spawn misses, logic %d/%d [%s], relaunch %s, %.0f ms"),
+		*MapName, KindName(TargetKind), T ? TEXT("placed") : TEXT("MISSING"), People, Vehicles, MaxErr0, MaxErr,
+		Counted > 0 ? Moved / Counted : 0.0f, TargetMoved, Stuck, Recycled - RecycledBefore, SpawnFailures, Pass, Total, *Logic, *RelaunchInfo,
+		(FPlatformTime::Seconds() - T0) * 1000.0);
+	// Full kill flow: kill -> hitstop -> next target -> re-launch above it.
+	FString Flow = TEXT("n/a");
+	if (T && Pawn.IsValid())
+	{
+		AFpvDronePawn* P = Pawn.Get();
+		State = EFpvWarState::Hunting;
+		const int32 ScoreBefore = Score;
+		OnKill(T, T->GetBodyCenter(), true);
+		const bool bStrike = State == EFpvWarState::Strike && P->IsSimFrozen() && Score > ScoreBefore && T->bWreck;
+		AFpvWarAgent* Next = Target.Get();
+		const bool bNext = Next && Next != T && Next->bTarget;
+		Relaunch();
+		const bool bFlying = State == EFpvWarState::Hunting && !P->IsSimFrozen() && FVector::Dist(P->GetActorLocation(), RelaunchLoc) < 5.0f;
+		const float NextDistM = Next ? static_cast<float>(FVector::Dist(P->GetActorLocation(), Next->GetActorLocation())) / 100.0f : -1.0f;
+		Check(TEXT("kill-flow"), bStrike && bNext && bFlying);
+		Flow = FString::Printf(TEXT("strike %s, next %s %s at %.0f m, relaunch %s, +%d"), bStrike ? TEXT("ok") : TEXT("FAIL"),
+			Next ? KindName(Next->GetKind()) : TEXT("-"), bNext ? TEXT("ok") : TEXT("FAIL"), NextDistM, bFlying ? TEXT("ok") : TEXT("FAIL"), Score - ScoreBefore);
+		Score = 0;
+		Kills = 0;
+		Streak = 0;
+		BestStreak = 0;
+	}
+	UE_LOG(LogTemp, Log, TEXT("FPV war selftest: %s kill flow: %s"), *MapName, *Flow);
+	UE_LOG(LogTemp, Log, TEXT("FPV war selftest: %s movement avg person %.1f m / car %.1f m / van %.1f m in 20 s; detours %d, reversals %d, ground rejects %d"),
+		*MapName, KindCount[0] ? KindMoved[0] / KindCount[0] : 0.0f, KindCount[1] ? KindMoved[1] / KindCount[1] : 0.0f, KindCount[2] ? KindMoved[2] / KindCount[2] : 0.0f,
+		DbgDetours, DbgReversals, DbgGroundRejects);
+	UE_LOG(LogTemp, Log, TEXT("FPV war selftest: ground rejects nohit %d slope %d water %d up %d down %d (first up: %s) (first water: %s)"), DbgWhy[0], DbgWhy[1], DbgWhy[2], DbgWhy[3], DbgWhy[4], *DbgWhyName, *DbgWaterName);
+	if (Roads.IsValid())
+	{
+		const int32 OnRoad = DbgRoadSamples - DbgRoadOff - DbgRoadSurface;
+		const float Ratio = VehicleSamples > 0 ? 100.0f * OnRoad / VehicleSamples : 0.0f;
+		UE_LOG(LogTemp, Log, TEXT("FPV war selftest: %s road placement misses: no-candidates %d, short/undrivable %d, near-drone %d, crowded %d, body-blocked %d; %d edges surveyed (%d undrivable)"), *MapName,
+			DbgPlace[0], DbgPlace[1], DbgPlace[2], DbgPlace[3], DbgPlace[4], EdgeDrive.Num(), [this]() { int32 Bad = 0; for (const TPair<int32, bool>& Kv : EdgeDrive) { Bad += Kv.Value ? 0 : 1; } return Bad; }());
+		Check(TEXT("roads"), VehicleSamples > 0 && OffGraphVehicles == 0 && DbgRoadOff == 0 && DbgRoadSurface == 0);
+		UE_LOG(LogTemp, Log, TEXT("FPV war selftest: %s roads: graph %d nodes / %d edges (%s-hand), road ratio %.1f%% (%d of %d vehicle samples on carriageway; %d off-graph, %d off-road, %d park/grass/sidewalk intrusions%s), worst lateral excess %.0f cm"),
+			*MapName, Roads.Nodes.Num(), Roads.Edges.Num(), Roads.bLeftHand ? TEXT("left") : TEXT("right"), Ratio, OnRoad, VehicleSamples, OffGraphVehicles, DbgRoadOff, DbgRoadSurface,
+			DbgRoadSurfaceName.IsEmpty() ? TEXT("") : *FString::Printf(TEXT(", first %s"), *DbgRoadSurfaceName), DbgRoadWorst);
+	}
+	else
+	{
+		UE_LOG(LogTemp, Log, TEXT("FPV war selftest: %s roads: no road graph (open-ground routing)"), *MapName);
+	}
+	{
+		FString World;
+		SelfTestWorld(World, Pass, Total);
+		Logic += TEXT(" ") + World;
+	}
+	UE_LOG(LogTemp, Log, TEXT("FPV war selftest: %s checks %d/%d [%s]"), *MapName, Pass, Total, *Logic);
+	UE_LOG(LogTemp, Log, TEXT("FPV war selftest done: %s %s"), *MapName, (T && Pass == Total) ? TEXT("PASS") : TEXT("CHECK"));
+}

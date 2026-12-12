@@ -1,0 +1,22 @@
+# Betaflight-style AUX modes for a Taranis / EdgeTX / OpenTX radio used as a USB joystick.
+# Loaded at Play from <Project>/Config/radio.toml. The in-game SETTINGS > RADIO tab saves your own
+# choices to <Project>/Saved/Config/SentientFPV/radio.toml, which then wins over this file.
+#
+# Each mode is a range on one channel, in receiver microseconds: the stick/switch travel -100%..+100%
+# is 1000..2000. Channels (axes) and buttons are numbered from 1 like the EdgeTX UI: channel = 5 is CH5.
+# A mode is active while its channel is inside [min, max] (default 1700..2100 = switch high).
+# Use channel = N for a switch sent as an axis, or button = N if EdgeTX sends it as a USB button.
+# Leave both out to turn a mode off.
+
+# ARM is level based like Betaflight: armed while the range is active, disarmed when it ends.
+# Arming is refused while throttle is above this (us); the HUD shows "ARM BLOCKED: THROTTLE".
+arm_throttle_max = 1050
+
+arm = { channel = 5, min = 1700, max = 2100 }
+
+# RESET (back to spawn) fires once each time the range is entered.
+reset = { channel = 6, min = 1700, max = 2100 }
+
+# Optional: map switching. Examples:
+# map_next = { channel = 7, min = 1700, max = 2100 }
+# map_prev = { button = 4 }

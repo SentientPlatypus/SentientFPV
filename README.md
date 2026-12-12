@@ -53,7 +53,7 @@ Deterministic rigid-body quad simulator with no engine dependencies:
 - **Mixer**: Betaflight quad-X motor layout
 - **PID controller**: Rate-mode PID (P/I/D + feedforward) with I-term limiting
 - **Airmode**: Mixer scaling that preserves control authority at zero throttle
-- **Drag**: Linear + quadratic body drag
+- **Aero**: body-frame anisotropic quadratic drag (CdA per axis), rotor H-force drag, prop thrust loss with axial airspeed, vortex-ring prop wash; disarmed = zero thrust (free-fall at 9.81 m/s²)
 - **Prop wash**: Thrust loss when descending (approximation)
 - **Collision hooks**: Abstract impulse/contact interface for external collision systems
 
@@ -155,8 +155,13 @@ thrust_coefficient = 1.0e-5
 thrust_to_weight = 10.0
 motor_time_constant = 0.02  # seconds
 throttle_idle = 0.05
-linear_drag = 0.5
-quadratic_drag = 0.8
+linear_drag = 0.0               # legacy isotropic drag, leave 0
+quadratic_drag = 0.0            # legacy, leave 0
+drag_area = [0.007, 0.010, 0.0125]  # Cd*A m^2 along body X, Y, Z
+rotor_drag_coeff = 0.014    # H-force, s/m: F = -k * thrust * v_inplane
+prop_pitch_speed = 50.0     # m/s, thrust -> 0 at this axial airspeed
+rotor_disc_area = 0.0507    # m^2, total (vortex ring onset)
+air_density = 1.225
 prop_wash_factor = 0.3
 battery_sag_enabled = false
 
@@ -181,6 +186,24 @@ d = 0.0
 ff = 0.5
 iterm_limit = 150.0
 ```
+
+## Xbox / gamepad controller
+
+Auto-detected. On Windows the game reads the pad through Unreal's XInput path (gilrs often cannot see a pad already opened by the editor). Device priority: radio
+(Taranis/EdgeTX/OpenTX) > gamepad > keyboard; hot-plug works. The HUD shows `INPUT: RADIO | GAMEPAD | KEYBOARD`.
+
+| Input | Action |
+|---|---|
+| Left stick Y | Throttle (full travel: down 0%, centre 50%, up 100%) |
+| Left stick X | Yaw |
+| Right stick | Pitch / roll |
+| A or Start | Arm / disarm |
+| B or Back | Reset to spawn |
+| D-pad Right or Y / D-pad Left | Next / previous map |
+
+Edit `unreal/SentientFPV/Config/gamepad.toml` to use the right trigger as throttle
+(`throttle_mode = "triggers"`), switch to Mode 1 sticks, change the radial deadzone, or invert axes.
+No expo is applied on the gamepad; Betaflight rates shape the response.
 
 ## Calibrating a FrSky Taranis (USB Joystick Mode)
 
@@ -414,6 +437,92 @@ cargo build -p fpv-ffi --release
 - `fpv-core`: Hover throttle ~0.1 for TWR=10 ✓
 - `fpv-core`: PID tracks rate setpoint ✓
 - `fpv-core`: Airmode preserves motor range ✓
+
+## Unreal Engine 5.8 Integration
+
+The `unreal/` directory contains a complete UE 5.8 C++ project with the FPV drone game:
+
+**Features:**
+- **SentientFlight plugin**: Links Rust `fpv-ffi` library (Windows x64 MSVC)
+- **Drone Pawn**: Fixed-timestep physics (2ms), NED→UE coordinate conversion, collision handling (crash/bounce)
+- **FPV camera**: Configurable uptilt (default 30°) and FOV (default 120°)
+- **Radio input**: FrSky Taranis over USB (DirectInput joystick), with keyboard fallback
+- **FreeFly map**: Procedurally generated gates, pillars, and bando structure using engine content
+- **OSD**: Armed state, throttle bar, speed, motor outputs
+
+**Quick start (Windows):**
+```powershell
+# 1. Build Rust FFI
+cd unreal/SentientFPV/scripts
+.\build_ffi.ps1
+
+# 2. Generate VS project files (right-click .uproject or use UE tools)
+
+# 3. Build in Visual Studio 2022 (Development Editor, Win64)
+
+# 4. Open SentientFPV.uproject and press Play
+```
+
+See [`unreal/README.md`](unreal/README.md) for detailed Windows build instructions, controller setup, and configuration.
+
+## In-game setup menu (rates + quad)
+
+Open with **P** (PIE-safe), **Esc** (standalone game) or **D-pad Up**. The sim pauses while it is open.
+Navigate with mouse, arrows/Tab or the gamepad (D-pad/stick move, A edits a value, LB/RB switch tabs, B/Start/Esc/P close and save).
+While a value is in edit mode: Left/Right or D-pad change it, Shift / LB / RB for x10, digits type a value, Enter/A commits.
+
+- **RATES**: Betaflight Configurator layout. Rates type BETAFLIGHT / RACEFLIGHT / KISS / ACTUAL / QUICK with the
+  Configurator's column names and units, per-axis Max Vel, live rate-curve preview, throttle MID / EXPO and throttle limit.
+- **QUAD**: preset, all-up weight (g), per-motor max static thrust (g), camera uptilt and FOV, with derived thrust-to-weight
+  and hover throttle. PIDs are rescaled automatically so the rate response stays the same when weight/thrust change.
+- **CLI IMPORT**: paste `diff all` / `dump` output (or drop it in `Saved/Config/SentientFPV/betaflight_cli.txt`); the rate
+  settings of the active rateprofile are imported. The current rates are shown as CLI `set` lines.
+
+The profile is stored in `unreal/SentientFPV/Saved/Config/SentientFPV/quad_profile.toml` and loaded on startup.
+
+## Performance on an 8 GB laptop GPU (RTX 4070 Laptop)
+
+Defaults target 60+ fps at ~1080p render resolution and keep the machine responsive:
+
+- **Graphics preset, F6 in game:** cycles Low / Medium / High / Epic (screen percentage 50 / 67 / 75 / 100,
+  TSR upscales to the window). Starts on **High**; the choice is saved in `GameUserSettings.ini` under `unreal\SentientFPV\Saved\Config`.
+  F1-F5 are the engine's debug view modes in PIE (F1 = wireframe), so the game uses F6/F7.
+- **Stats, F7 in game:** off -> `stat fps` -> `+ stat unit` -> `+ stat unitgraph` -> off. The HUD's top line
+  always shows the preset, measured fps and frame time.
+- **No PC freezes:** shader compiles run below normal priority on at most ~8 workers (60% of the logical cores
+  left free, worker count capped by RAM); texture pool 1.5 GB on High and never above VRAM; t.MaxFPS 144.
+  See `[DevOptions.Shaders]` / `[SystemSettings]` in `unreal\SentientFPV\Config\DefaultEngine.ini` and
+  `unreal\SentientFPV\Config\DefaultScalability.ini`.
+- **Smooth motion:** the quad is drawn between its last two 2 ms physics steps (render interpolation), the
+  engine's frame-rate smoothing is off, and a hitch longer than 0.1 s slows the sim instead of running
+  hundreds of catch-up steps.
+- **Maps:** grass culled at <= 100 m with wind off past 25 m and no shadows / Lumen cards; tree wind off past
+  60 m (WPO invalidates virtual shadow pages); textures capped at 2048 px. `build_maps.py` applies this on
+  every build; `apply_perf.py` re-applies it to maps that are already built.
+
+Apply it after pulling (close the editor first). C++ rebuild, then the perf pass (a few minutes; the editor
+stays open on Alpine when it is done):
+
+```powershell
+cd D:\Code\SentientFPV
+git checkout -- unreal/SentientFPV/Config/DefaultEngine.ini unreal/SentientFPV/Config/DefaultInput.ini unreal/SentientFPV/Plugins/SentientFlight/Source/ThirdParty/fpv-ffi/include/fpv_ffi.h
+git pull origin cursor/unreal-integration-b155
+& "D:\Epic\UE_5.8\Engine\Build\BatchFiles\Build.bat" SentientFPVEditor Win64 Development -Project="D:\Code\SentientFPV\unreal\SentientFPV\SentientFPV.uproject" -WaitMutex
+& "D:\Epic\UE_5.8\Engine\Binaries\Win64\UnrealEditor.exe" "D:\Code\SentientFPV\unreal\SentientFPV\SentientFPV.uproject" -ExecutePythonScript="D:\Code\SentientFPV\unreal\SentientFPV\Tools\apply_perf.py"
+```
+
+Log: `D:\Code\SentientFPV\unreal\SentientFPV\Saved\Logs\FpvApplyPerf.log`.
+
+Measure in a standalone window rather than PIE (the editor UI costs several ms per frame):
+
+```powershell
+& "D:\Epic\UE_5.8\Engine\Binaries\Win64\UnrealEditor.exe" "D:\Code\SentientFPV\unreal\SentientFPV\SentientFPV.uproject" -game -windowed -ResX=1920 -ResY=1080
+```
+
+Reading `stat unit` (F7 twice): **Frame** is what you feel. If **GPU** is the largest, press F6 for a lower
+preset (or console `r.ScreenPercentage 67`, `r.VolumetricFog 0`). If **Game** or **Draw** is the largest it
+is CPU-side: check the laptop is on AC power in Turbo/Performance mode with the dGPU active (not Eco /
+iGPU). `t.MaxFPS 0` uncaps the frame rate, `t.MaxFPS 60` locks it.
 
 ## License
 
