@@ -799,11 +799,10 @@ void AFpvWarAgent::BuildAnimePerson(FRandomStream& Rng)
 	Skel->bReceivesDecals = false;
 	Skel->SetCastShadow(true);
 	Skel->SetCachedMaxDrawDistance(26000.0f);
-	// Crowds of hundreds: no pose work off screen, URO throttles distant ones, fixed bounds, no physics sync.
+	// Crowds of hundreds: no pose work off screen, URO throttles distant ones, fixed bounds.
 	Skel->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::OnlyTickPoseWhenRendered;
 	Skel->bEnableUpdateRateOptimizations = true;
 	Skel->bComponentUseFixedSkelBounds = true;
-	Skel->KinematicBonesUpdateToPhysics = EKinematicBonesUpdateToPhysics::SkipAllBones;
 	Skel->SetAnimationMode(EAnimationMode::AnimationSingleNode);
 	Skel->RegisterComponent();
 
