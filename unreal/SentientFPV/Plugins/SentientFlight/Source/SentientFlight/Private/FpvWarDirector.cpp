@@ -4099,10 +4099,12 @@ void AFpvWarDirector::DeactivateReal(int32 Idx)
 	Rec.Hidden.Reset();
 	// Restored parts that reach into a still-live neighbour go again (keeps the result order-independent).
 	const float Ri = FMath::Sqrt(Rec.Hx * Rec.Hx + Rec.Hy * Rec.Hy);
-	for (int32 j = 0; j < RealRecs.Num(); ++j)
+	const FVector RecC = Rec.C;
+	TArray<int32> LiveNow = LiveRecs.Array();
+	for (int32 j : LiveNow)
 	{
 		const FRealRec& O = RealRecs[j];
-		if (j != Idx && O.Live.IsValid() && FVector::Dist2D(O.C, Rec.C) < Ri + FMath::Sqrt(O.Hx * O.Hx + O.Hy * O.Hy) + 1200.0f)
+		if (j != Idx && O.Live.IsValid() && FVector::Dist2D(O.C, RecC) < Ri + FMath::Sqrt(O.Hx * O.Hx + O.Hy * O.Hy) + 1200.0f)
 		{
 			ReKillReal(j);
 		}
@@ -4586,6 +4588,7 @@ int32 AFpvWarDirector::StreamRealBuildings(const FVector& Around, int32 MaxSwaps
 	Order.Sort([](const TPair<float, int32>& A, const TPair<float, int32>& B) { return A.Key < B.Key; });
 	const int32 K = StreamCap();
 	StreamK = K;
+	const bool bFull = MaxSwaps >= 1000;
 	// Nearest K inside the radius; live ones stay until they leave the (larger) hysteresis radius / rank.
 	TSet<int32> Want;
 	TArray<int32> WantOrder;
@@ -4593,7 +4596,8 @@ int32 AFpvWarDirector::StreamRealBuildings(const FVector& Around, int32 MaxSwaps
 	{
 		const FRealRec& R = RealRecs[Order[r].Value];
 		const bool bLive = R.Live.IsValid();
-		if ((Order[r].Key < StreamIn && WantOrder.Num() < K) || (bLive && Order[r].Key < StreamOut && r < K + 2))
+		// (a full rebuild - teleport / restart - takes exactly the nearest K, no hysteresis: same place, same set)
+		if ((Order[r].Key < StreamIn && WantOrder.Num() < K) || (bLive && !bFull && Order[r].Key < StreamOut && r < K + 2))
 		{
 			Want.Add(Order[r].Value);
 			WantOrder.Add(Order[r].Value);
@@ -4620,6 +4624,7 @@ int32 AFpvWarDirector::StreamRealBuildings(const FVector& Around, int32 MaxSwaps
 		++Swaps;
 	}
 	TArray<int32> LiveNow = LiveRecs.Array();
+	bool bDeact = false;
 	for (int32 i : LiveNow)
 	{
 		if (Swaps >= MaxSwaps)
@@ -4629,7 +4634,16 @@ int32 AFpvWarDirector::StreamRealBuildings(const FVector& Around, int32 MaxSwaps
 		if (RealRecs[i].Live.IsValid() && !Want.Contains(i))
 		{
 			DeactivateReal(i);
+			bDeact = true;
 			++Swaps;
+		}
+	}
+	if (bDeact)
+	{
+		// anything a removed twin put back (map parts, scatter, moved props) that reaches into a live one goes again
+		for (int32 i : LiveRecs.Array())
+		{
+			ReKillReal(i);
 		}
 	}
 	for (int32 i : WantOrder)
