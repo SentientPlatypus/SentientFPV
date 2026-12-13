@@ -1,0 +1,9 @@
+{
+ "HairRef": 0.02,
+ "TopRef": 0.4821,
+ "BottomRef": 0.02,
+ "name": "HairSample_Male",
+ "tris": 15774,
+ "source": "HairSample_Male.vrm",
+ "license": "CC0-1.0 (VRoid sample avatar, pixiv)"
+}

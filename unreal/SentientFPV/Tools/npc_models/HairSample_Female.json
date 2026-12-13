@@ -1,0 +1,9 @@
+{
+ "HairRef": 0.3529,
+ "TopRef": 0.5462,
+ "BottomRef": 0.25,
+ "name": "HairSample_Female",
+ "tris": 16427,
+ "source": "HairSample_Female.vrm",
+ "license": "CC0-1.0 (VRoid sample avatar, pixiv)"
+}
