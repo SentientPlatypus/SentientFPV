@@ -50,10 +50,10 @@ The examples below use `D:\Code\SentientFPV` for the repo and `D:\Epic\UE_5.8` f
 
 ### 1. Clone
 
-The Unreal game lives on the `cursor/unreal-integration-b155` branch:
+Clone the repository:
 
 ```powershell
-git clone -b cursor/unreal-integration-b155 https://github.com/SentientPlatypus/SentientFPV.git D:\Code\SentientFPV
+git clone https://github.com/SentientPlatypus/SentientFPV.git D:\Code\SentientFPV
 ```
 
 ### 2. Build the Rust flight core
