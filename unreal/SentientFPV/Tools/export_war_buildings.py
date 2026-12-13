@@ -457,8 +457,24 @@ def export(map_name, verbose=True):
         corners = list(poly0.exterior.coords)[:4]
         gs = [G(cx, cy) for cx, cy in corners] + [G(X[i], Y[i])]
         g_lo, g_hi = min(gs), max(gs)
-        H = top[i] - g_hi
-        if bottom[i] > g_lo + 3.0 or H < 3.0 or H > 700.0:   # (floaters >= 3 m up were already fixed)
+        stacked = False
+        if bottom[i] > g_lo + 3.0:
+            # stacked on another block (tower on a podium / tier on a base): it stands on that block's roof
+            sup, base = 0.0, None
+            for tree_, idx_, polys_ in ((struct_tree, struct_idx, struct_polys), (air_tree, air_idx, air_polys)):
+                for k in tree_.query(poly0, predicate="intersects"):
+                    j = idx_[k]
+                    if j != i and bottom[i] - 0.5 <= top[j] <= bottom[i] + 2.5:
+                        sup += poly0.intersection(polys_[k]).area
+                        base = top[j] if base is None else max(base, top[j])
+            if base is None or sup < 0.85 * SX[i] * SY[i]:
+                rej["elevated/low"] = rej.get("elevated/low", 0) + 1
+                continue
+            g_lo = g_hi = max(base, bottom[i])
+            stacked = True
+        top_i = top[i]
+        H = top_i - g_hi
+        if H < 3.0 or H > 700.0:
             rej["elevated/low"] = rej.get("elevated/low", 0) + 1
             continue
         if any(math.hypot(X[i] - mx, Y[i] - my) < 45.0 + max(hx0, hy0) for mx, my in model_xy):
@@ -474,6 +490,8 @@ def export(map_name, verbose=True):
             j = struct_idx[k]
             if j == i:
                 continue
+            if top[j] <= g_lo + 0.5 or bottom[j] >= top[i] - 2.5:
+                continue                    # the block we stand on / one standing on our roof: no overlap
             if is_cand[j] and (SX[j] * SY[j] < area0 or (SX[j] * SY[j] == area0 and j > i)):
                 continue                    # it yields to us
             inter = poly0.intersection(struct_polys[k])
@@ -483,7 +501,10 @@ def export(map_name, verbose=True):
                 blockers.append(inter)
         for k in air_tree.query(poly0, predicate="intersects"):
             j = air_idx[k]
-            if j != i and bottom[j] < top[i] - 1.0 and top[j] > g_lo + 2.5:
+            if j != i and top[i] - 2.5 <= bottom[j] < top[i] and poly0.intersection(air_polys[k]).area > 0.3 * air_polys[k].area:
+                top_i = min(top_i, bottom[j] - 0.1)   # a tower nested into our roof: our twin stops under it
+                continue
+            if j != i and bottom[j] < top[i] - 2.5 and top[j] > g_lo + 2.5:
                 inter = poly0.intersection(air_polys[k])
                 if inter.area >= 0.9 * air_polys[k].area and top[j] <= top[i] + 0.5:
                     continue                # internal part / crown inside the tower: absorbed
@@ -509,7 +530,8 @@ def export(map_name, verbose=True):
             elif side == "x1": x1 = v
             elif side == "y0": y0 = v
             else: y1 = v
-        if not cut_ok or x1 - x0 < MIN_SIDE or y1 - y0 < MIN_SIDE or (x1 - x0) * (y1 - y0) < 0.45 * area0:
+        H = top_i - g_hi
+        if not cut_ok or H < 3.0 or x1 - x0 < MIN_SIDE or y1 - y0 < MIN_SIDE or (x1 - x0) * (y1 - y0) < 0.45 * area0:
             rej["overlap"] = rej.get("overlap", 0) + 1
             continue
         lcx, lcy = (x0 + x1) / 2, (y0 + y1) / 2
@@ -597,7 +619,7 @@ def export(map_name, verbose=True):
                  4: {4: 1, 8: 2, 2: 4, 1: 8}, 8: {8: 1, 4: 2, 1: 4, 2: 8}}[ent]
         mask2 = sum(remap[s] for s in (1, 2, 4, 8) if open_mask & s)
         out.append({"i": int(i), "arch": a, "tag": tag, "x": cx_, "y": cy_, "yaw": (yaw + ryaw + 180.0) % 360.0 - 180.0,
-                    "hx": bx, "hy": by, "g": g_hi, "glo": g_lo, "top": top[i], "mask": mask2, "H": H, "mat": m,
+                    "hx": bx, "hy": by, "g": g_hi, "glo": g_lo, "top": top_i, "mask": mask2, "H": H, "mat": m,
                     "road": d_road, "poly": poly, "name": name, "area": area, "osm_t": osm_t, "shrunk": shrunk})
         if shrunk:
             rej_soft["shrunk"] = rej_soft.get("shrunk", 0) + 1
@@ -619,6 +641,7 @@ def export(map_name, verbose=True):
     sgrid = {}
     for k, s_ in enumerate(sph):
         sgrid.setdefault((int(math.floor(s_[0] / 40)), int(math.floor(s_[1] / 40))), []).append(k)
+    picked_set = set(c["i"] for c in picked)
     for c in picked:
         i = c["i"]
         hx0, hy0, yaw0 = SX[i] / 2, SY[i] / 2, YAW[i]
@@ -629,6 +652,8 @@ def export(map_name, verbose=True):
                   for gy in range(int(math.floor((Y[i] - rr0) / 40)), int(math.floor((Y[i] + rr0) / 40)) + 1)
                   for j in grid.get((gx, gy), ()) if alive[j] and abs(X[j] - X[i]) < rr0 and abs(Y[j] - Y[i]) < rr0]
         for j in cand_j:
+            if j != i and j in picked_set:
+                continue                      # a building of its own (e.g. the tower standing on this podium)
             lx, ly = to_local(X[j], Y[j], X[i], Y[i], yaw0)
             if abs(lx) > hx0 + exp or abs(ly) > hy0 + exp:
                 continue

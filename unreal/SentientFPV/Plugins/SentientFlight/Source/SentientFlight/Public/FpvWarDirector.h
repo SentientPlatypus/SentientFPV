@@ -545,6 +545,7 @@ private:
 	/** 100 m spatial hash over RealRecs (record centres). */
 	TMap<FIntPoint, TArray<int32>> RecGrid;
 	void GridAdd(int32 Idx);
+	bool IsStackedMain(int32 Idx, const FVector& L) const;
 	void GatherRecs(const FVector& P, float R, TArray<int32>& Out) const;
 	TSet<int32> LiveRecs;
 	float FpsAvg = 60.0f;
