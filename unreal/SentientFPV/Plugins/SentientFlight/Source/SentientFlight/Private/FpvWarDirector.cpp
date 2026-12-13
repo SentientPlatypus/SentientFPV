@@ -5253,6 +5253,27 @@ void AFpvWarDirector::RebalanceIndoor()
 				B->WantIndoor = 0;
 			}
 		}
+	}
+	// One indoor budget for the whole city (10+ live twins must not cost more than the old 6): scale down evenly.
+	{
+		int32 Sum = 0;
+		for (AFpvWarBuilding* B : Buildings) { Sum += IsValid(B) ? B->WantIndoor : 0; }
+		const int32 Budget = FMath::RoundToInt(WantIndoorBase * 7.0f);
+		if (Sum > Budget && Sum > 0)
+		{
+			const float Sc = static_cast<float>(Budget) / Sum;
+			for (AFpvWarBuilding* B : Buildings)
+			{
+				if (IsValid(B) && B->WantIndoor > 0) { B->WantIndoor = FMath::Max(1, FMath::FloorToInt(B->WantIndoor * Sc)); }
+			}
+		}
+	}
+	for (AFpvWarBuilding* B : Buildings)
+	{
+		if (!IsValid(B))
+		{
+			continue;
+		}
 		int32 Have = 0;
 		TArray<AFpvWarAgent*> Mine;
 		for (const TWeakObjectPtr<AFpvWarAgent>& W : Active)
