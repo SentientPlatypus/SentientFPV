@@ -4153,6 +4153,12 @@ int32 AFpvWarDirector::ReKillReal(int32 Idx)
 			continue;
 		}
 		TArray<int32> Idx2 = Ism->GetInstancesOverlappingBox(Bx, true);
+		// Instances re-added this frame (a neighbour swapped out) sit at the end and may not be in a hierarchical
+		// component's cluster tree yet: always test the tail too.
+		for (int32 t = FMath::Max(0, Ism->GetInstanceCount() - 64); t < Ism->GetInstanceCount(); ++t)
+		{
+			Idx2.AddUnique(t);
+		}
 		const FBox MeshBox = Ism->GetStaticMesh() ? Ism->GetStaticMesh()->GetBounds().GetBox() : FBox(FVector(-50.0), FVector(50.0));
 		TArray<int32> Kill;
 		TArray<FTransform> KillXf;
@@ -4591,7 +4597,7 @@ int32 AFpvWarDirector::StreamRealBuildings(const FVector& Around, int32 MaxSwaps
 			Order.Add(TPair<float, int32>(D, i));
 		}
 	}
-	Order.Sort([](const TPair<float, int32>& A, const TPair<float, int32>& B) { return A.Key < B.Key; });
+	Order.Sort([](const TPair<float, int32>& A, const TPair<float, int32>& B) { return A.Key < B.Key || (A.Key == B.Key && A.Value < B.Value); });
 	const int32 K = StreamCap();
 	StreamK = K;
 	const bool bFull = MaxSwaps >= 1000;
