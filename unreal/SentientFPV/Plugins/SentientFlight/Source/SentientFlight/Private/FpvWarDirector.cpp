@@ -5,6 +5,9 @@
 #include "FpvSynth.h"
 #include "Components/StaticMeshComponent.h"
 #include "Components/SkeletalMeshComponent.h"
+#include "Dom/JsonObject.h"
+#include "Serialization/JsonReader.h"
+#include "Serialization/JsonSerializer.h"
 #include "Engine/SkeletalMesh.h"
 #include "Animation/AnimSequence.h"
 #include "Engine/StaticMesh.h"
@@ -630,7 +633,7 @@ namespace
 	 *  Y right, Z up, at the bone's rest position). Along > 0: placed Along cm down the limb, Z axis along the limb. */
 	struct FNpcPart
 	{
-		const TCHAR* Bone;
+		FString Bone;
 		int32 Shape; // 0 cube, 1 cylinder, 2 sphere
 		FVector Off;
 		FVector Size;
@@ -643,8 +646,8 @@ namespace
 	/** Original War Mode target characters (no third-party characters): base model + recolour + accessories. */
 	struct FNpcPreset
 	{
-		const TCHAR* Name;
-		const TCHAR* Model;
+		FString Name;
+		FString Model;
 		float Scale;
 		FLinearColor Hair, Top, Bottom, Skin;
 		TArray<FNpcPart> Parts;
@@ -674,7 +677,7 @@ namespace
 		P.Add(Part(TEXT("J_Bip_R_UpperArm"), 2, FVector(0.0f, 0.0f, 3.0f), FVector(17.0f, 17.0f, 11.0f) * Big, C, 0.0f, FRotator::ZeroRotator, 3.0f));
 	}
 
-	const TArray<FNpcPreset>& NpcPresets()
+	const TArray<FNpcPreset>& SafePresets()
 	{
 		static TArray<FNpcPreset> P;
 		if (P.Num() > 0)
@@ -781,9 +784,187 @@ namespace
 	}
 }
 
+namespace
+{
+	// ---- optional external roster: Content/WarData/TargetRoster_Anime.json (fan characters; delete the file or pass
+	// -FpvSafeTargets and the built-in original characters above are used instead).
+	TArray<FNpcPreset> GAnimeRoster;
+	FString GRosterStatus = TEXT("safe (built-in)");
+
+	const TArray<FNpcPreset>& ActivePresets()
+	{
+		return GAnimeRoster.Num() > 0 ? GAnimeRoster : SafePresets();
+	}
+
+	FString RosterBone(const FString& B)
+	{
+		if (B.StartsWith(TEXT("J_Bip_")))
+		{
+			return B;
+		}
+		return (B.StartsWith(TEXT("L_")) || B.StartsWith(TEXT("R_"))) ? TEXT("J_Bip_") + B : TEXT("J_Bip_C_") + B;
+	}
+
+	FLinearColor RosterRgb(const TSharedPtr<FJsonObject>& O, const TCHAR* Key, const FLinearColor& Def)
+	{
+		const TArray<TSharedPtr<FJsonValue>>* A = nullptr;
+		if (O.IsValid() && O->TryGetArrayField(Key, A) && A && A->Num() >= 3)
+		{
+			return Srgb(FMath::Clamp(static_cast<int32>((*A)[0]->AsNumber()), 0, 255), FMath::Clamp(static_cast<int32>((*A)[1]->AsNumber()), 0, 255),
+				FMath::Clamp(static_cast<int32>((*A)[2]->AsNumber()), 0, 255));
+		}
+		return Def;
+	}
+
+	FVector RosterVec(const TSharedPtr<FJsonObject>& O, const TCHAR* Key, const FVector& Def)
+	{
+		const TArray<TSharedPtr<FJsonValue>>* A = nullptr;
+		if (O.IsValid() && O->TryGetArrayField(Key, A) && A && A->Num() >= 3)
+		{
+			return FVector((*A)[0]->AsNumber(), (*A)[1]->AsNumber(), (*A)[2]->AsNumber());
+		}
+		return Def;
+	}
+
+	void RosterAddPart(FNpcPreset& X, const TSharedPtr<FJsonObject>& O)
+	{
+		FString Macro;
+		if (O->TryGetStringField(TEXT("macro"), Macro))
+		{
+			if (Macro == TEXT("sleeves"))
+			{
+				double Glow = 0.0;
+				O->TryGetNumberField(TEXT("glow"), Glow);
+				Sleeves(X.Parts, RosterRgb(O, TEXT("color"), FLinearColor::Gray), RosterRgb(O, TEXT("band"), FLinearColor::Gray), static_cast<float>(Glow));
+			}
+			else if (Macro == TEXT("pauldrons"))
+			{
+				double Sc = 1.0;
+				O->TryGetNumberField(TEXT("scale"), Sc);
+				Pauldrons(X.Parts, RosterRgb(O, TEXT("color"), FLinearColor::Gray), static_cast<float>(Sc));
+			}
+			return;
+		}
+		FString Bone, Shape;
+		if (!O->TryGetStringField(TEXT("bone"), Bone))
+		{
+			return;
+		}
+		O->TryGetStringField(TEXT("shape"), Shape);
+		FNpcPart P;
+		P.Bone = RosterBone(Bone);
+		P.Shape = Shape == TEXT("cyl") ? 1 : (Shape == TEXT("sphere") ? 2 : 0);
+		P.Off = RosterVec(O, TEXT("off"), FVector::ZeroVector);
+		P.Size = RosterVec(O, TEXT("size"), FVector(5.0f));
+		const FVector R = RosterVec(O, TEXT("rot"), FVector::ZeroVector);
+		P.Rot = FRotator(R.X, R.Y, R.Z);
+		P.Color = RosterRgb(O, TEXT("color"), FLinearColor::Gray);
+		double Glow = 0.0, Along = 0.0;
+		O->TryGetNumberField(TEXT("glow"), Glow);
+		O->TryGetNumberField(TEXT("along"), Along);
+		P.Glow = static_cast<float>(Glow);
+		P.Along = static_cast<float>(Along);
+		bool bMirror = false;
+		O->TryGetBoolField(TEXT("mirror"), bMirror);
+		X.Parts.Add(P);
+		if (bMirror)
+		{
+			FNpcPart M = P;
+			M.Off.Y = -M.Off.Y;
+			M.Rot.Yaw = -M.Rot.Yaw;
+			M.Rot.Roll = -M.Rot.Roll;
+			if (M.Bone.StartsWith(TEXT("J_Bip_L_")))
+			{
+				M.Bone = TEXT("J_Bip_R_") + M.Bone.RightChop(8);
+			}
+			else if (M.Bone.StartsWith(TEXT("J_Bip_R_")))
+			{
+				M.Bone = TEXT("J_Bip_L_") + M.Bone.RightChop(8);
+			}
+			X.Parts.Add(M);
+		}
+	}
+}
+
+int32 AFpvWarAgent::LoadTargetRoster(bool bSafeOnly, FString& OutStatus)
+{
+	GAnimeRoster.Reset();
+	const FString Path = FPaths::ProjectContentDir() / TEXT("WarData/TargetRoster_Anime.json");
+	if (bSafeOnly)
+	{
+		GRosterStatus = TEXT("safe (-FpvSafeTargets)");
+	}
+	else if (!FPaths::FileExists(Path))
+	{
+		GRosterStatus = TEXT("safe (no TargetRoster_Anime.json)");
+	}
+	else
+	{
+		FString Text;
+		TSharedPtr<FJsonObject> Root;
+		if (!FFileHelper::LoadFileToString(Text, *Path) || !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Text), Root) || !Root.IsValid())
+		{
+			GRosterStatus = TEXT("safe (TargetRoster_Anime.json unreadable)");
+		}
+		else
+		{
+			const TArray<TSharedPtr<FJsonValue>>* List = nullptr;
+			if (Root->TryGetArrayField(TEXT("roster"), List) && List)
+			{
+				for (const TSharedPtr<FJsonValue>& V : *List)
+				{
+					const TSharedPtr<FJsonObject> O = V.IsValid() ? V->AsObject() : nullptr;
+					FString Name, Model;
+					if (!O.IsValid() || !O->TryGetStringField(TEXT("name"), Name) || Name.IsEmpty() || !O->TryGetStringField(TEXT("model"), Model))
+					{
+						continue;
+					}
+					double Scale = 1.0;
+					O->TryGetNumberField(TEXT("scale"), Scale);
+					FNpcPreset X;
+					X.Name = Name;
+					X.Model = Model;
+					X.Scale = FMath::Clamp(static_cast<float>(Scale), 0.5f, 1.6f);
+					X.Hair = RosterRgb(O, TEXT("hair"), FLinearColor::White);
+					X.Top = RosterRgb(O, TEXT("top"), FLinearColor::White);
+					X.Bottom = RosterRgb(O, TEXT("bottom"), FLinearColor::White);
+					X.Skin = RosterRgb(O, TEXT("skin"), FLinearColor::White);
+					const TArray<TSharedPtr<FJsonValue>>* Parts = nullptr;
+					if (O->TryGetArrayField(TEXT("parts"), Parts) && Parts)
+					{
+						for (const TSharedPtr<FJsonValue>& PV : *Parts)
+						{
+							if (PV.IsValid() && PV->AsObject().IsValid())
+							{
+								RosterAddPart(X, PV->AsObject());
+							}
+						}
+					}
+					GAnimeRoster.Add(MoveTemp(X));
+				}
+			}
+			GRosterStatus = GAnimeRoster.Num() > 0 ? FString::Printf(TEXT("anime roster (%d characters, TargetRoster_Anime.json)"), GAnimeRoster.Num()) : FString(TEXT("safe (TargetRoster_Anime.json had no valid characters)"));
+		}
+	}
+	OutStatus = GRosterStatus;
+	return GAnimeRoster.Num();
+}
+
+bool AFpvWarAgent::UsingAnimeRoster()
+{
+	return GAnimeRoster.Num() > 0;
+}
+
+FString AFpvWarAgent::GetPresetName(int32 Preset)
+{
+	const TArray<FNpcPreset>& All = ActivePresets();
+	return All.IsValidIndex(Preset) ? All[Preset].Name : FString();
+}
+
+
 int32 AFpvWarAgent::NumTargetPresets()
 {
-	return NpcPresets().Num();
+	return ActivePresets().Num();
 }
 
 void AFpvWarAgent::BuildAnimePerson(FRandomStream& Rng)
@@ -984,13 +1165,13 @@ void AFpvWarAgent::ClearPresetParts()
 int32 AFpvWarAgent::BuildPreset(int32 Preset)
 {
 	ClearPresetParts();
-	const TArray<FNpcPreset>& All = NpcPresets();
+	const TArray<FNpcPreset>& All = ActivePresets();
 	if (!Skel || !All.IsValidIndex(Preset))
 	{
 		return 0;
 	}
 	const FNpcPreset& X = All[Preset];
-	int32 Model = NpcModels.IndexOfByPredicate([&](const FFpvWarNpcModel& M) { return M.Name == FName(X.Model); });
+	int32 Model = NpcModels.IndexOfByPredicate([&](const FFpvWarNpcModel& M) { return M.Name == FName(*X.Model); });
 	if (Model == INDEX_NONE)
 	{
 		Model = FMath::Clamp(CivModel, 0, NpcModels.Num() - 1);
@@ -1007,7 +1188,7 @@ int32 AFpvWarAgent::BuildPreset(int32 Preset)
 	const float K = FMath::Max(0.01f, NpcScale * BodyScale);
 	for (const FNpcPart& Pt : X.Parts)
 	{
-		const FName Bone(Pt.Bone);
+		const FName Bone(*Pt.Bone);
 		const int32 Bi = RS.FindBoneIndex(Bone);
 		if (Bi == INDEX_NONE)
 		{
@@ -1019,7 +1200,10 @@ int32 AFpvWarAgent::BuildPreset(int32 Preset)
 		if (Pt.Along > 0.0f)
 		{
 			FString Child = Pt.Bone;
-			Child = Child.Contains(TEXT("UpperArm")) ? Child.Replace(TEXT("UpperArm"), TEXT("LowerArm")) : Child.Replace(TEXT("LowerArm"), TEXT("Hand"));
+			if (Child.Contains(TEXT("UpperArm"))) { Child = Child.Replace(TEXT("UpperArm"), TEXT("LowerArm")); }
+			else if (Child.Contains(TEXT("LowerArm"))) { Child = Child.Replace(TEXT("LowerArm"), TEXT("Hand")); }
+			else if (Child.Contains(TEXT("UpperLeg"))) { Child = Child.Replace(TEXT("UpperLeg"), TEXT("LowerLeg")); }
+			else { Child = Child.Replace(TEXT("LowerLeg"), TEXT("Foot")); }
 			const int32 Ci = RS.FindBoneIndex(FName(*Child));
 			if (Ci != INDEX_NONE)
 			{
@@ -1467,6 +1651,12 @@ void AFpvWarDirector::Bind(AFpvDronePawn* InPawn)
 	Kit.Glass = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/WarData/M_FpvWarGlass.M_FpvWarGlass"));
 	bNpcShotMode = FParse::Param(FCommandLine::Get(), TEXT("FpvWarNpcShot"));
 	bShotMode = FParse::Param(FCommandLine::Get(), TEXT("FpvWarShot")) || bNpcShotMode;
+	{
+		FString RosterStatus;
+		AFpvWarAgent::LoadTargetRoster(FParse::Param(FCommandLine::Get(), TEXT("FpvSafeTargets")), RosterStatus);
+		UE_LOG(LogTemp, Log, TEXT("FPV war: target roster: %s"), *RosterStatus);
+	}
+	bRosterShots = FParse::Param(FCommandLine::Get(), TEXT("FpvWarNpcRoster"));
 	LoadNpcModels();
 	CrowdSetting = LoadCrowdSetting();
 	bPendingBuild = true;
@@ -5625,11 +5815,55 @@ void AFpvWarDirector::TickNpcShots(float Dt)
 	}
 	// 0 named target, 1-3 street close-ups, 4 street crowd, 5-6 indoor close-ups.
 	static const TCHAR* Labels[] = { TEXT("target"), TEXT("street_front"), TEXT("street_side"), TEXT("street_walk"), TEXT("crowd"), TEXT("indoor_a"), TEXT("indoor_b") };
-	const int32 Total = UE_ARRAY_COUNT(Labels);
+	const int32 Total = bRosterShots ? AFpvWarAgent::NumTargetPresets() : UE_ARRAY_COUNT(Labels);
 	const int32 Shot = ShotStep / 2;
 	if (Shot >= Total)
 	{
 		FPlatformMisc::RequestExit(false);
+		return;
+	}
+	if (bRosterShots)
+	{
+		// Roster tour: dress the nearest street civilian as each target character in turn, full-body close-up.
+		if (ShotStep % 2 == 0)
+		{
+			AFpvWarAgent* Best = nullptr;
+			float BestD = 1.0e18f;
+			const FVector Ref = Pawn.IsValid() ? Pawn->GetActorLocation() : ZoneCenter;
+			for (const TWeakObjectPtr<AFpvWarAgent>& W : Active)
+			{
+				AFpvWarAgent* A = W.Get();
+				if (A && A->bActive && !A->bWreck && !A->bTarget && !A->bIndoor && A->IsAnimeNpc() && A->GetKind() == EFpvWarKind::Person)
+				{
+					const float D = static_cast<float>(FVector::DistSquared(A->GetActorLocation(), Ref));
+					if (D < BestD)
+					{
+						BestD = D;
+						Best = A;
+					}
+				}
+			}
+			if (!Best)
+			{
+				ShotStep += 2;
+				return;
+			}
+			ShotAgent = Best;
+			Best->DebugApplyPreset(Shot);
+			ShotOffset = FVector(290.0f, 60.0f, 140.0f);
+			ShotLookOffset = FVector(0.0f, 0.0f, 100.0f);
+			Frame();
+			ShotTimer = 1.0f;
+		}
+		else
+		{
+			FString N = AFpvWarAgent::GetPresetName(Shot);
+			N = N.Replace(TEXT(" "), TEXT("_")).Replace(TEXT("("), TEXT("")).Replace(TEXT(")"), TEXT("")).Replace(TEXT("."), TEXT(""));
+			FScreenshotRequest::RequestScreenshot(FString::Printf(TEXT("FpvNpcRoster_%s_%02d_%s.png"), *MapName, Shot, *N), false, false);
+			UE_LOG(LogTemp, Log, TEXT("FPV npc roster shot %d: %s (%.1f fps)"), Shot, *AFpvWarAgent::GetPresetName(Shot), FpsAvg);
+			ShotTimer = 0.6f;
+		}
+		++ShotStep;
 		return;
 	}
 	if (ShotStep % 2 == 0)
@@ -6794,9 +7028,12 @@ void AFpvWarDirector::SelfTestWorld(FString& Out, int32& Pass, int32& Total)
 			}
 			Probe->SetTargetLook(false, bAnime);
 		}
-		UE_LOG(LogTemp, Log, TEXT("FPV war selftest: anime npcs %d models, %d/%d people skinned, %d/%d target characters, target '%s'"),
-			Kit.Npcs.Num(), AnimePeople, AllPeople, PresetsOk, AFpvWarAgent::NumTargetPresets(), *GetTargetName());
-		Check(TEXT("npc-anime"), Kit.Npcs.Num() >= 3 && AllPeople > 0 && AnimePeople == AllPeople && PresetsOk == AFpvWarAgent::NumTargetPresets());
+		const bool bRosterFile = FPaths::FileExists(FPaths::ProjectContentDir() / TEXT("WarData/TargetRoster_Anime.json"));
+		const bool bSafeArg = FParse::Param(FCommandLine::Get(), TEXT("FpvSafeTargets"));
+		const bool bRosterOk = (bRosterFile && !bSafeArg) ? (AFpvWarAgent::UsingAnimeRoster() && AFpvWarAgent::NumTargetPresets() >= 14) : (!AFpvWarAgent::UsingAnimeRoster() && AFpvWarAgent::NumTargetPresets() == 12);
+		UE_LOG(LogTemp, Log, TEXT("FPV war selftest: anime npcs %d models, %d/%d people skinned, %d/%d target characters (%s%s), target '%s'"),
+			Kit.Npcs.Num(), AnimePeople, AllPeople, PresetsOk, AFpvWarAgent::NumTargetPresets(), AFpvWarAgent::UsingAnimeRoster() ? TEXT("ANIME ROSTER") : TEXT("SAFE ROSTER"), bRosterOk ? TEXT("") : TEXT(" MISMATCH"), *GetTargetName());
+		Check(TEXT("npc-anime"), Kit.Npcs.Num() >= 3 && AllPeople > 0 && AnimePeople == AllPeople && PresetsOk == AFpvWarAgent::NumTargetPresets() && bRosterOk);
 	}
 	// ---- streaming: fly the stream centre ~1 km away and back; the far side's buildings stream in, the old ones are
 	// restored, the live set stays lean and the map's instance counts come back exactly.

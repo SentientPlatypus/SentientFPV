@@ -120,6 +120,11 @@ public:
 	/** Named target character (person targets on anime NPCs), empty otherwise. */
 	const FString& GetTargetName() const { return TargetName; }
 	static int32 NumTargetPresets();
+	/** Loads Content/WarData/TargetRoster_Anime.json (fan characters) unless bSafeOnly or the file is missing: then the
+	 *  built-in original characters are used. Returns the anime roster size (0 = safe roster). */
+	static int32 LoadTargetRoster(bool bSafeOnly, FString& OutStatus);
+	static bool UsingAnimeRoster();
+	static FString GetPresetName(int32 Preset);
 	/** Selftest: dress this agent as target preset i (returns parts built). */
 	int32 DebugApplyPreset(int32 Preset);
 
@@ -643,6 +648,7 @@ private:
 	void TickShots(float Dt);
 	// -FpvWarNpcShot: close-ups of the anime pedestrians (street, crowd, indoor, the named target), then exit.
 	bool bNpcShotMode = false;
+	bool bRosterShots = false;
 	TWeakObjectPtr<AFpvWarAgent> ShotAgent;
 	FVector ShotOffset = FVector::ZeroVector;
 	FVector ShotLookOffset = FVector::ZeroVector;
