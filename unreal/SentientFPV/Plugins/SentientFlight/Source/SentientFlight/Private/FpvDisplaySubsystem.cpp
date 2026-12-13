@@ -9,6 +9,8 @@
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/Material.h"
 #include "Misc/PackageName.h"
+#include "Misc/CommandLine.h"
+#include "Misc/Parse.h"
 
 namespace
 {
@@ -47,6 +49,8 @@ void UFpvDisplaySubsystem::OnWorldBeginPlay(UWorld& InWorld)
 	{
 		GConfig->GetInt(FpvDisplayIniSection, TEXT("QualityLevel"), Saved, GGameUserSettingsIni);
 	}
+	// -FpvQuality=0..3 (LOW..EPIC): this session only, the saved preset is left alone.
+	FParse::Value(FCommandLine::Get(), TEXT("FpvQuality="), Saved);
 	ApplyQuality(Saved);
 
 	// A new world means a new (transient) post-process volume: forget the old pointers and re-apply the saved style.
@@ -95,6 +99,12 @@ void UFpvDisplaySubsystem::LoadToonSettings()
 		Width = 1.0f;
 	}
 	RenderStyle = FMath::Clamp(Style, 0, 1);
+	// -FpvStyle=anime|real: this session only (captures, screenshots); the saved setting is left alone.
+	FString StyleArg;
+	if (FParse::Value(FCommandLine::Get(), TEXT("FpvStyle="), StyleArg))
+	{
+		RenderStyle = StyleArg.Equals(TEXT("anime"), ESearchCase::IgnoreCase) ? 1 : 0;
+	}
 	ToonBands = FMath::Clamp(Bands, 2, 4);
 	ToonOutline = FMath::Clamp(Outline, 0.0f, 1.0f);
 	ToonLineWidth = FMath::Clamp(Width, 0.5f, 3.0f);

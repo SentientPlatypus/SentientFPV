@@ -20,6 +20,7 @@
 #include "Misc/Parse.h"
 #include "FpvRunDirector.h"
 #include "FpvWarDirector.h"
+#include "FpvDemoCapture.h"
 #include "FpvWarBuilding.h"
 #include "FpvSynth.h"
 #include "Engine/StaticMesh.h"
@@ -482,6 +483,18 @@ void AFpvDronePawn::BeginPlay()
 	}
 	InitWarVisuals();
 	SyncModeDirectors();
+
+	FString DemoMode;
+	if (FParse::Value(FCommandLine::Get(), TEXT("FpvDemoCapture="), DemoMode))
+	{
+		FActorSpawnParameters Params;
+		Params.Owner = this;
+		Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		if (AFpvDemoCapture* Demo = GetWorld()->SpawnActor<AFpvDemoCapture>(AFpvDemoCapture::StaticClass(), FTransform::Identity, Params))
+		{
+			Demo->Bind(this, DemoMode);
+		}
+	}
 }
 
 bool AFpvDronePawn::IsRunMode() const
@@ -637,12 +650,31 @@ void AFpvDronePawn::SetBenchPose(const FVector& Location, const FRotator& Rotati
 	FHitResult Hit;
 	for (int32 i = 0; i < Steps; ++i)
 	{
-		SweepWithGlass(FMath::Lerp(From, Location, static_cast<float>(i) / Steps), FMath::Lerp(From, Location, static_cast<float>(i + 1) / Steps), V, Hit, false);
+		// the demo autopilot (blade out) breaks the panes it flies through, like a pilot would
+		SweepWithGlass(FMath::Lerp(From, Location, static_cast<float>(i) / Steps), FMath::Lerp(From, Location, static_cast<float>(i + 1) / Steps), V, Hit, bDemoBlade);
 	}
 	SetActorLocationAndRotation(Location, Rotation.Quaternion(), false, nullptr, ETeleportType::TeleportPhysics);
 	SnapSimPose(Location, Rotation.Quaternion());
 	CurrentVelocity = Velocity;
 	ThrottleInput = 0.55f;
+}
+
+void AFpvDronePawn::SetDemoSpectator(bool bOn)
+{
+	bDemoSpectator = bOn;
+	for (UStaticMeshComponent* P : ViewBladeParts)
+	{
+		P->SetVisibility(!bOn && BladeExtension > 0.03f && IsWarMode());
+	}
+	// The third-person model (and its blades) is normally drawn only in the PiP capture: show it in the main view.
+	for (UStaticMeshComponent* P : ModelParts)
+	{
+		P->SetVisibleInSceneCaptureOnly(!bOn);
+	}
+	for (UStaticMeshComponent* P : BladeParts)
+	{
+		P->SetVisibleInSceneCaptureOnly(!bOn);
+	}
 }
 
 void AFpvDronePawn::GetBladeSegment(FVector& OutBase, FVector& OutTip) const
@@ -775,7 +807,7 @@ void AFpvDronePawn::TickWarVisuals(float DeltaTime)
 	}
 
 	// Attack blade.
-	const bool bWant = bWar && DroneState != EFpvDroneState::Crashed && InputManager && InputManager->IsAttackHeld();
+	const bool bWant = bWar && DroneState != EFpvDroneState::Crashed && (bDemoBlade || (InputManager && InputManager->IsAttackHeld()));
 	if (bWant != bBladeWanted)
 	{
 		using namespace FpvSynth;
@@ -807,7 +839,7 @@ void AFpvDronePawn::TickWarVisuals(float DeltaTime)
 		}
 		for (UStaticMeshComponent* P : ViewBladeParts)
 		{
-			P->SetVisibility(bShow && bWar);
+			P->SetVisibility(bShow && bWar && !bDemoSpectator);
 		}
 		UpdateViewBlade();
 	}

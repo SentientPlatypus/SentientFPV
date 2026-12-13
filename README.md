@@ -23,6 +23,10 @@ I built SentientFPV to practice FPV flying. The FPV sims on Steam aren't free, s
 - Glass skyscrapers have full-facade curtain-wall glass, floor to ceiling and corner to corner, and you can fly through it.
 - **War Mode**: kamikaze FPV strike contracts. Hunt the marked target through a live crowd, blade out to score; touching a civilian fails the mission.
 
+![War Mode kamikaze strikes, ending on an indoor target taken through a window](docs/gifs/kamikaze_compilation.gif)
+
+*War Mode strikes on street targets in New York (Realistic and Anime), then an indoor target: in through the glass, seen from a camera inside the room, slowed down.*
+
 ![Glass skyscraper curtain-wall facades in New York](docs/screenshots/glass_tower_facade.jpg)
 
 ![Flying through a shattered window into a building interior](docs/screenshots/through_window_interior.jpg)
@@ -36,6 +40,18 @@ I built SentientFPV to practice FPV flying. The FPV sims on Steam aren't free, s
 - **Free Fly**: freestyle with no timer and no rules on open maps: Alpine, Canyon, Bando, Coast, Autumn, Snow, City, the real cities, and the original procedural FreeFly map.
 - **Run Mode**: endless procedural gate racing on any map, with a timer, score and streak.
 - **F8** switches the render style between Anime (cel shading, ink outlines, painted sky) and Realistic. **F6** cycles graphics presets (Low / Medium / High / Epic), **F7** cycles performance stats.
+
+![Run Mode gates in the Canyon, Anime style](docs/gifs/run_gates_anime.gif)
+
+*Run Mode in the Canyon, Anime style.*
+
+![Run Mode gates in the Canyon, Realistic style](docs/gifs/run_gates_realistic.gif)
+
+*The same mode in Realistic style. Every course is generated fresh, so no two runs are the same.*
+
+![Free Fly across several maps](docs/gifs/freefly_maps.gif)
+
+*Free Fly: Alpine, Coast, Snow, Autumn, Bando and Tokyo.*
 
 ## Installation (Windows)
 

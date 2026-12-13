@@ -97,6 +97,10 @@ public:
 	/** War attack blade: 0 retracted .. 1 fully out. Kills count only when deployed. */
 	float GetBladeExtension() const { return BladeExtension; }
 	bool IsBladeDeployed() const { return BladeExtension >= 0.75f; }
+	/** -FpvDemoCapture autopilot: hold the attack blade out without radio input. */
+	void SetDemoBlade(bool bOut) { bDemoBlade = bOut; }
+	/** -FpvDemoCapture room camera: the view is a spectator camera, so show the third-person model and hide the FPV view-model blades. */
+	void SetDemoSpectator(bool bOn);
 	/** Drone collision sweep From -> To. With bShatter (war blade out) a War Mode window pane in the way breaks
 	 *  (pane gone, shards, sound, small camera kick, ~7% speed loss on InOutVelocity) and the sweep continues;
 	 *  otherwise glass blocks like any wall. Returns true on a remaining blocking hit (OutHit). */
@@ -390,6 +394,8 @@ private:
 	bool bBenchDrive = false;
 	bool bPipActive = false;
 	bool bBladeWanted = false;
+	bool bDemoBlade = false;
+	bool bDemoSpectator = false;
 	bool bPipSnap = true;
 	float BladeExtension = 0.0f;
 	float CameraTrauma = 0.0f;

@@ -1,4 +1,5 @@
 #include "FpvRunDirector.h"
+#include "FpvDemoCapture.h"
 #include "FpvDronePawn.h"
 #include "FpvDisplaySubsystem.h"
 #include "Components/StaticMeshComponent.h"
@@ -593,6 +594,15 @@ bool AFpvRunDirector::AppendGate()
 	return true;
 }
 
+void AFpvRunDirector::GetCourseGates(TArray<FTransform>& Out) const
+{
+	Out.Reset();
+	for (const FCourseGate& G : Course)
+	{
+		Out.Add(G.Xf);
+	}
+}
+
 void AFpvRunDirector::AdvanceCourse()
 {
 	if (Course.Num() == 0)
@@ -664,7 +674,7 @@ void AFpvRunDirector::EndRun(bool bCrash)
 	const bool bMoreGates = Gates > BestGatesSaved;
 	BestStreakSaved = FMath::Max(BestStreakSaved, BestStreak);
 	BestGatesSaved = FMath::Max(BestGatesSaved, Gates);
-	if (GConfig && !MapName.IsEmpty() && (bNewBest || bBetterStreak || bMoreGates))
+	if (GConfig && !MapName.IsEmpty() && (bNewBest || bBetterStreak || bMoreGates) && !AFpvDemoCapture::IsRequested())
 	{
 		GConfig->SetInt(FpvRunIniSection, *IniKey(MapName, TEXT("BestScore")), BestScore, GGameUserSettingsIni);
 		GConfig->SetInt(FpvRunIniSection, *IniKey(MapName, TEXT("BestStreak")), BestStreakSaved, GGameUserSettingsIni);

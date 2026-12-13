@@ -10,6 +10,9 @@
 #include "GameFramework/PlayerController.h"
 #include "Internationalization/Text.h"
 #include "FpvInputManager.h"
+#include "FpvDemoCapture.h"
+#include "Misc/CommandLine.h"
+#include "Misc/Parse.h"
 
 AFpvHUD::AFpvHUD()
 {
@@ -30,7 +33,10 @@ void AFpvHUD::DrawHUD()
 	}
 
 	// The setup / pause / main menu covers the screen; the OSD stays out of its way.
-	if (CachedDrone && !CachedDrone->IsConfigMenuOpen())
+	// No OSD over a spectator camera (-FpvDemoCapture room cam).
+	const APlayerController* ViewPC = GetOwningPlayerController();
+	const bool bSpectating = ViewPC && CachedDrone && ViewPC->GetViewTarget() != CachedDrone;
+	if (CachedDrone && !CachedDrone->IsConfigMenuOpen() && !bSpectating)
 	{
 		DrawOSD();
 	}
@@ -46,6 +52,23 @@ void AFpvHUD::DrawOSD()
 
 	bool bArmed = CachedDrone->IsArmed();
 	DrawArmedIndicator(bArmed);
+
+	// -FpvCleanHud (on for -FpvDemoCapture): just the pilot's OSD and the mode HUD, no dev readouts or key help.
+	static const bool bClean = FParse::Param(FCommandLine::Get(), TEXT("FpvCleanHud")) || AFpvDemoCapture::IsRequested();
+	if (bClean)
+	{
+		DrawThrottleBar(CachedDrone->GetThrottlePercent());
+		DrawVelocity(CachedDrone->GetVelocityCms().Size());
+		if (const AFpvRunDirector* CleanRun = CachedDrone->GetRunDirector())
+		{
+			DrawRun(CleanRun);
+		}
+		if (War)
+		{
+			DrawWar(War);
+		}
+		return;
+	}
 
 	// Arm source ("RADIO CH5") next to ARMED, or why the radio arm switch is being refused.
 	if (bArmed && !CachedDrone->GetArmSource().IsEmpty())

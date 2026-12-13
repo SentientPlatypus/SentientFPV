@@ -513,6 +513,8 @@ public:
 	bool IsTargetIndoor(int32& OutFloor) const;
 	/** Nearest open doorway / balcony / skylight of the target's building while the drone is outside it. */
 	bool GetEntryHint(FVector& OutPoint, FString& OutLabel) const;
+	/** Indoor target: the window on its floor closest to it (point 80 cm outside the opening, outward normal). */
+	bool GetTargetWindow(FVector& OutPoint, FVector& OutNormal) const;
 	bool HasRoadGraph() const { return Roads.IsValid(); }
 	int32 GetBuildingCount() const { return Buildings.Num(); }
 	/** HUD tag for an indoor target's building: "MALL · 3F", "KEY FOOD · MARKET · 1F", "WAREHOUSE". Empty when outdoor. */

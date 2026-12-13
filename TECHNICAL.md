@@ -524,6 +524,30 @@ preset (or console `r.ScreenPercentage 67`, `r.VolumetricFog 0`). If **Game** or
 is CPU-side: check the laptop is on AC power in Turbo/Performance mode with the dGPU active (not Eco /
 iGPU). `t.MaxFPS 0` uncaps the frame rate, `t.MaxFPS 60` locks it.
 
+## Demo capture (README GIFs)
+
+The GIFs in the README are flown by an autopilot, not by hand, and rendered offscreen. `-FpvDemoCapture=run|war|free`
+takes over the quad and writes one PNG per frame. Run it with a fixed timestep so every frame is 1/30 s of game time.
+
+- `run`: follows the generated Run Mode course through every gate center (Hermite curves along each gate's axis).
+- `war`: blade out. High cruise to street targets, then a steep terminal dive. Indoor targets go in through the window
+  nearest the target: line up 25 m out on its axis, thread it head-on, then hit the target. `-FpvDemoIndoor` re-rolls
+  contracts until the target is indoors. `-FpvDemoRoomCam` cuts to a camera inside the target's room, in slow motion,
+  for the window break and the hit.
+- `free`: smooth line about 16 m over the ground or roofs, turning away from obstacles.
+
+Other flags: `-FpvDemoOut=<folder>`, `-FpvDemoWarm=<frames held at the spawn first>`, `-FpvDemoFrames=<frames to write>`,
+`-FpvDemoSpeed=<m/s>`, `-FpvStyle=anime|real` and `-FpvQuality=0..3` (this session only, nothing saved), and
+`-FpvCleanHud` (on during captures: pilot OSD and mode HUD only). Gate passes and kills are logged per frame to
+`events.txt`. Personal bests are never saved during a capture.
+
+```powershell
+cd D:\Code\SentientFPV\unreal\SentientFPV
+& "D:\Epic\UE_5.8\Engine\Binaries\Win64\UnrealEditor.exe" "D:\Code\SentientFPV\unreal\SentientFPV\SentientFPV.uproject" /Game/Maps/Canyon -game -RenderOffscreen -ResX=1280 -ResY=720 -nosound -unattended -FpvNoMenu -BENCHMARK -FPS=30 -FpvRun -FpvStyle=anime -FpvQuality=3 -FpvDemoCapture=run -FpvDemoWarm=150 -FpvDemoFrames=420 -FpvDemoOut=C:\Users\trexx\fpv-gif-tmp\run_anime
+```
+
+The frames become GIFs with a two-pass ffmpeg encode (`palettegen`, then `paletteuse`).
+
 ## License
 
 MIT

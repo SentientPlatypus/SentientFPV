@@ -3,6 +3,7 @@
 #include "FpvWarBuilding.h"
 #include "FpvDronePawn.h"
 #include "FpvDisplaySubsystem.h"
+#include "FpvDemoCapture.h"
 #include "FpvSynth.h"
 #include "Components/StaticMeshComponent.h"
 #include "Components/SkeletalMeshComponent.h"
@@ -2639,7 +2640,7 @@ void AFpvWarDirector::EndContract(EFpvWarEnd Cause, AFpvWarAgent* Agent, const F
 	const bool bBetterStreak = BestStreak > BestStreakSaved;
 	BestKillsSaved = FMath::Max(BestKillsSaved, Kills);
 	BestStreakSaved = FMath::Max(BestStreakSaved, BestStreak);
-	if (GConfig && !MapName.IsEmpty() && (bNewBest || bMoreKills || bBetterStreak))
+	if (GConfig && !MapName.IsEmpty() && (bNewBest || bMoreKills || bBetterStreak) && !AFpvDemoCapture::IsRequested())
 	{
 		GConfig->SetInt(FpvWarIniSection, *WarIniKey(MapName, TEXT("BestScore")), BestScore, GGameUserSettingsIni);
 		GConfig->SetInt(FpvWarIniSection, *WarIniKey(MapName, TEXT("BestKills")), BestKillsSaved, GGameUserSettingsIni);
@@ -3678,6 +3679,34 @@ bool AFpvWarDirector::GetEntryHint(FVector& OutPoint, FString& OutLabel) const
 			OutPoint = W;
 			OutLabel = O.Kind == EFpvWarOpeningKind::Entrance ? TEXT("ENTRY") : (O.Kind == EFpvWarOpeningKind::Window
 				? (O.bGlazed && !O.bBroken ? TEXT("ENTRY  WINDOW (BLADE)") : TEXT("ENTRY  WINDOW")) : TEXT("ENTRY  SKYLIGHT"));
+		}
+	}
+	return Best < 1.0e11f;
+}
+
+bool AFpvWarDirector::GetTargetWindow(FVector& OutPoint, FVector& OutNormal) const
+{
+	const AFpvWarAgent* T = Target.Get();
+	const AFpvWarBuilding* B = T && T->bIndoor && !T->bWreck ? T->Building.Get() : nullptr;
+	if (!B)
+	{
+		return false;
+	}
+	const FVector Body = T->GetBodyCenter();
+	float Best = 1.0e12f;
+	for (const FFpvWarOpening& O : B->GetOpenings())
+	{
+		if (O.Kind != EFpvWarOpeningKind::Window)
+		{
+			continue;
+		}
+		const FVector C = B->LocalToWorld3(O.Center);
+		const float Cost = static_cast<float>(FVector::Dist(C, Body)) + 1.0e6f * FMath::Abs(O.Floor - T->Floor) - (O.bGlazed && !O.bBroken ? 300.0f : 0.0f);
+		if (Cost < Best)
+		{
+			Best = Cost;
+			OutNormal = B->DirToWorld(O.Normal);
+			OutPoint = C + OutNormal * 80.0f;
 		}
 	}
 	return Best < 1.0e11f;

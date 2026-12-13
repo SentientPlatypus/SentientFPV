@@ -156,6 +156,8 @@ public:
 
 	/** Center of the gate to fly through next (and its opening half size, cm). False when there is none. */
 	bool GetTargetGate(FVector& OutCenter, float& OutHalfSize) const;
+	/** Every gate still ahead, in flight order (index 0 = the one to fly through next). */
+	void GetCourseGates(TArray<FTransform>& Out) const;
 	/** The gate after it (turn preview). */
 	bool GetPreviewGate(FVector& OutCenter) const;
 	/** True while the target is the green start gate. */
