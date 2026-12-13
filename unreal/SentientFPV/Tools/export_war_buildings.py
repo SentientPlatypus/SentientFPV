@@ -458,7 +458,7 @@ def export(map_name, verbose=True):
         gs = [G(cx, cy) for cx, cy in corners] + [G(X[i], Y[i])]
         g_lo, g_hi = min(gs), max(gs)
         H = top[i] - g_hi
-        if bottom[i] > g_lo + 1.0 or H < 3.0 or H > 700.0:
+        if bottom[i] > g_lo + 3.0 or H < 3.0 or H > 700.0:   # (floaters >= 3 m up were already fixed)
             rej["elevated/low"] = rej.get("elevated/low", 0) + 1
             continue
         if any(math.hypot(X[i] - mx, Y[i] - my) < 45.0 + max(hx0, hy0) for mx, my in model_xy):
@@ -477,12 +477,16 @@ def export(map_name, verbose=True):
             if is_cand[j] and (SX[j] * SY[j] < area0 or (SX[j] * SY[j] == area0 and j > i)):
                 continue                    # it yields to us
             inter = poly0.intersection(struct_polys[k])
+            if inter.area >= 0.9 * struct_polys[k].area and top[j] <= top[i] + 0.5:
+                continue                    # fully inside our volume: absorbed (removed with us), not a neighbour
             if inter.area > 0.3:
                 blockers.append(inter)
         for k in air_tree.query(poly0, predicate="intersects"):
             j = air_idx[k]
             if j != i and bottom[j] < top[i] - 1.0 and top[j] > g_lo + 2.5:
                 inter = poly0.intersection(air_polys[k])
+                if inter.area >= 0.9 * air_polys[k].area and top[j] <= top[i] + 0.5:
+                    continue                # internal part / crown inside the tower: absorbed
                 if inter.area > 0.3:
                     blockers.append(inter)
         cut_ok = True
