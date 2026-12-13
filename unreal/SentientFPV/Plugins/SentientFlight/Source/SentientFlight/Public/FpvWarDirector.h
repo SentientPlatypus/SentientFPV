@@ -201,6 +201,8 @@ private:
 	void BuildVan(const FFpvWarKit& Kit);
 	void BuildAnimePerson(FRandomStream& Rng);
 	void ApplyNpcModel(int32 Index, float Scale);
+	/** Named target built from a creator-rigged model of the roster (own skeleton / materials / animations). */
+	bool ApplyTargetPreset(int32 Preset);
 	void ApplyNpcTints(const FLinearColor& Hair, const FLinearColor& Top, const FLinearColor& Bottom, const FLinearColor& Skin);
 	void AnimateNpc(float SpeedCms);
 	void ClearPresetParts();
@@ -216,6 +218,15 @@ private:
 	TArray<TObjectPtr<UStaticMeshComponent>> PresetParts;
 
 	TArray<FFpvWarNpcModel> NpcModels;
+
+	UPROPERTY()
+	TObjectPtr<UAnimSequence> SeqIdle;
+
+	UPROPERTY()
+	TObjectPtr<UAnimSequence> SeqWalk;
+
+	UPROPERTY()
+	TObjectPtr<UAnimSequence> SeqRun;
 	UStaticMesh* KitCube = nullptr;
 	UStaticMesh* KitCyl = nullptr;
 	UStaticMesh* KitSphere = nullptr;

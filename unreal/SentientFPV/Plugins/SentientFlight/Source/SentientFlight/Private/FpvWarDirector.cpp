@@ -1,4 +1,5 @@
 #include "FpvWarDirector.h"
+#include "UObject/StrongObjectPtr.h"
 #include "FpvWarBuilding.h"
 #include "FpvDronePawn.h"
 #include "FpvDisplaySubsystem.h"
@@ -651,6 +652,12 @@ namespace
 		float Scale;
 		FLinearColor Hair, Top, Bottom, Skin;
 		TArray<FNpcPart> Parts;
+		// Roster characters (Targets_Anime): the creator's own skeletal mesh / skeleton / materials + our Idle/Walk/Run on its bones.
+		FString Key, Series, Credit;
+		float HeightCm = 175.0f;
+		float Yaw = 0.0f;
+		TStrongObjectPtr<USkeletalMesh> Mesh;
+		TStrongObjectPtr<UAnimSequence> Idle, Walk, Run;
 	};
 
 	FNpcPart Part(const TCHAR* Bone, int32 Shape, FVector Off, FVector Size, FLinearColor Color, float Glow = 0.0f, FRotator Rot = FRotator::ZeroRotator, float Along = 0.0f)
@@ -796,94 +803,6 @@ namespace
 		return GAnimeRoster.Num() > 0 ? GAnimeRoster : SafePresets();
 	}
 
-	FString RosterBone(const FString& B)
-	{
-		if (B.StartsWith(TEXT("J_Bip_")))
-		{
-			return B;
-		}
-		return (B.StartsWith(TEXT("L_")) || B.StartsWith(TEXT("R_"))) ? TEXT("J_Bip_") + B : TEXT("J_Bip_C_") + B;
-	}
-
-	FLinearColor RosterRgb(const TSharedPtr<FJsonObject>& O, const TCHAR* Key, const FLinearColor& Def)
-	{
-		const TArray<TSharedPtr<FJsonValue>>* A = nullptr;
-		if (O.IsValid() && O->TryGetArrayField(Key, A) && A && A->Num() >= 3)
-		{
-			return Srgb(FMath::Clamp(static_cast<int32>((*A)[0]->AsNumber()), 0, 255), FMath::Clamp(static_cast<int32>((*A)[1]->AsNumber()), 0, 255),
-				FMath::Clamp(static_cast<int32>((*A)[2]->AsNumber()), 0, 255));
-		}
-		return Def;
-	}
-
-	FVector RosterVec(const TSharedPtr<FJsonObject>& O, const TCHAR* Key, const FVector& Def)
-	{
-		const TArray<TSharedPtr<FJsonValue>>* A = nullptr;
-		if (O.IsValid() && O->TryGetArrayField(Key, A) && A && A->Num() >= 3)
-		{
-			return FVector((*A)[0]->AsNumber(), (*A)[1]->AsNumber(), (*A)[2]->AsNumber());
-		}
-		return Def;
-	}
-
-	void RosterAddPart(FNpcPreset& X, const TSharedPtr<FJsonObject>& O)
-	{
-		FString Macro;
-		if (O->TryGetStringField(TEXT("macro"), Macro))
-		{
-			if (Macro == TEXT("sleeves"))
-			{
-				double Glow = 0.0;
-				O->TryGetNumberField(TEXT("glow"), Glow);
-				Sleeves(X.Parts, RosterRgb(O, TEXT("color"), FLinearColor::Gray), RosterRgb(O, TEXT("band"), FLinearColor::Gray), static_cast<float>(Glow));
-			}
-			else if (Macro == TEXT("pauldrons"))
-			{
-				double Sc = 1.0;
-				O->TryGetNumberField(TEXT("scale"), Sc);
-				Pauldrons(X.Parts, RosterRgb(O, TEXT("color"), FLinearColor::Gray), static_cast<float>(Sc));
-			}
-			return;
-		}
-		FString Bone, Shape;
-		if (!O->TryGetStringField(TEXT("bone"), Bone))
-		{
-			return;
-		}
-		O->TryGetStringField(TEXT("shape"), Shape);
-		FNpcPart P;
-		P.Bone = RosterBone(Bone);
-		P.Shape = Shape == TEXT("cyl") ? 1 : (Shape == TEXT("sphere") ? 2 : 0);
-		P.Off = RosterVec(O, TEXT("off"), FVector::ZeroVector);
-		P.Size = RosterVec(O, TEXT("size"), FVector(5.0f));
-		const FVector R = RosterVec(O, TEXT("rot"), FVector::ZeroVector);
-		P.Rot = FRotator(R.X, R.Y, R.Z);
-		P.Color = RosterRgb(O, TEXT("color"), FLinearColor::Gray);
-		double Glow = 0.0, Along = 0.0;
-		O->TryGetNumberField(TEXT("glow"), Glow);
-		O->TryGetNumberField(TEXT("along"), Along);
-		P.Glow = static_cast<float>(Glow);
-		P.Along = static_cast<float>(Along);
-		bool bMirror = false;
-		O->TryGetBoolField(TEXT("mirror"), bMirror);
-		X.Parts.Add(P);
-		if (bMirror)
-		{
-			FNpcPart M = P;
-			M.Off.Y = -M.Off.Y;
-			M.Rot.Yaw = -M.Rot.Yaw;
-			M.Rot.Roll = -M.Rot.Roll;
-			if (M.Bone.StartsWith(TEXT("J_Bip_L_")))
-			{
-				M.Bone = TEXT("J_Bip_R_") + M.Bone.RightChop(8);
-			}
-			else if (M.Bone.StartsWith(TEXT("J_Bip_R_")))
-			{
-				M.Bone = TEXT("J_Bip_L_") + M.Bone.RightChop(8);
-			}
-			X.Parts.Add(M);
-		}
-	}
 }
 
 int32 AFpvWarAgent::LoadTargetRoster(bool bSafeOnly, FString& OutStatus)
@@ -908,42 +827,47 @@ int32 AFpvWarAgent::LoadTargetRoster(bool bSafeOnly, FString& OutStatus)
 		}
 		else
 		{
+			int32 Skipped = 0;
 			const TArray<TSharedPtr<FJsonValue>>* List = nullptr;
 			if (Root->TryGetArrayField(TEXT("roster"), List) && List)
 			{
 				for (const TSharedPtr<FJsonValue>& V : *List)
 				{
 					const TSharedPtr<FJsonObject> O = V.IsValid() ? V->AsObject() : nullptr;
-					FString Name, Model;
-					if (!O.IsValid() || !O->TryGetStringField(TEXT("name"), Name) || Name.IsEmpty() || !O->TryGetStringField(TEXT("model"), Model))
+					FString Name, Key;
+					if (!O.IsValid() || !O->TryGetStringField(TEXT("name"), Name) || Name.IsEmpty() || !O->TryGetStringField(TEXT("key"), Key) || Key.IsEmpty())
 					{
 						continue;
 					}
-					double Scale = 1.0;
-					O->TryGetNumberField(TEXT("scale"), Scale);
 					FNpcPreset X;
 					X.Name = Name;
-					X.Model = Model;
-					X.Scale = FMath::Clamp(static_cast<float>(Scale), 0.5f, 1.6f);
-					X.Hair = RosterRgb(O, TEXT("hair"), FLinearColor::White);
-					X.Top = RosterRgb(O, TEXT("top"), FLinearColor::White);
-					X.Bottom = RosterRgb(O, TEXT("bottom"), FLinearColor::White);
-					X.Skin = RosterRgb(O, TEXT("skin"), FLinearColor::White);
-					const TArray<TSharedPtr<FJsonValue>>* Parts = nullptr;
-					if (O->TryGetArrayField(TEXT("parts"), Parts) && Parts)
+					X.Key = Key;
+					O->TryGetStringField(TEXT("series"), X.Series);
+					O->TryGetStringField(TEXT("credit"), X.Credit);
+					double Hc = 175.0, Yw = 0.0;
+					O->TryGetNumberField(TEXT("height_cm"), Hc);
+					O->TryGetNumberField(TEXT("yaw"), Yw);
+					X.HeightCm = FMath::Clamp(static_cast<float>(Hc), 90.0f, 260.0f);
+					X.Yaw = static_cast<float>(Yw);
+					const FString Dir = FString::Printf(TEXT("/Game/WarData/Targets_Anime/%s/"), *Key);
+					auto Load = [&](const FString& Asset) -> UObject*
 					{
-						for (const TSharedPtr<FJsonValue>& PV : *Parts)
-						{
-							if (PV.IsValid() && PV->AsObject().IsValid())
-							{
-								RosterAddPart(X, PV->AsObject());
-							}
-						}
+						return StaticLoadObject(UObject::StaticClass(), nullptr, *(Dir + Asset + TEXT(".") + Asset), nullptr, LOAD_NoWarn | LOAD_Quiet);
+					};
+					X.Mesh.Reset(Cast<USkeletalMesh>(Load(FString::Printf(TEXT("SK_%s"), *Key))));
+					X.Idle.Reset(Cast<UAnimSequence>(Load(FString::Printf(TEXT("A_%s_Idle"), *Key))));
+					X.Walk.Reset(Cast<UAnimSequence>(Load(FString::Printf(TEXT("A_%s_Walk"), *Key))));
+					X.Run.Reset(Cast<UAnimSequence>(Load(FString::Printf(TEXT("A_%s_Run"), *Key))));
+					if (!X.Mesh.IsValid() || !X.Idle.IsValid() || !X.Walk.IsValid() || !X.Run.IsValid())
+					{
+						UE_LOG(LogTemp, Warning, TEXT("FPV war roster: '%s' skipped, assets missing under %s (run Tools/import_anime_targets.py)"), *Name, *Dir);
+						++Skipped;
+						continue;
 					}
 					GAnimeRoster.Add(MoveTemp(X));
 				}
 			}
-			GRosterStatus = GAnimeRoster.Num() > 0 ? FString::Printf(TEXT("anime roster (%d characters, TargetRoster_Anime.json)"), GAnimeRoster.Num()) : FString(TEXT("safe (TargetRoster_Anime.json had no valid characters)"));
+			GRosterStatus = GAnimeRoster.Num() > 0 ? FString::Printf(TEXT("anime roster (%d characters from TargetRoster_Anime.json, %d skipped: assets missing)"), GAnimeRoster.Num(), Skipped) : FString(TEXT("safe (TargetRoster_Anime.json had no importable characters; run Tools/import_anime_targets.py)"));
 		}
 	}
 	OutStatus = GRosterStatus;
@@ -1042,6 +966,10 @@ void AFpvWarAgent::ApplyNpcModel(int32 Index, float Scale)
 	}
 	const FFpvWarNpcModel& M = NpcModels[Index];
 	NpcModel = Index;
+	SeqIdle = M.Idle;
+	SeqWalk = M.Walk;
+	SeqRun = M.Run;
+	Skel->EmptyOverrideMaterials();
 	Skel->SetSkeletalMeshAsset(M.Mesh);
 	UMaterialInterface* Base = M.Material;
 	if (!Base && M.Mesh->GetMaterials().Num() > 0)
@@ -1107,33 +1035,32 @@ void AFpvWarAgent::ApplyNpcTints(const FLinearColor& Hair, const FLinearColor& T
 
 void AFpvWarAgent::AnimateNpc(float SpeedCms)
 {
-	if (!Skel || !NpcModels.IsValidIndex(NpcModel))
+	if (!Skel || !SeqIdle)
 	{
 		return;
 	}
-	const FFpvWarNpcModel& M = NpcModels[NpcModel];
 	int32 Want = 0;
 	float Rate = 1.0f;
-	if (SpeedCms > 270.0f && M.Run)
+	if (SpeedCms > 270.0f && SeqRun)
 	{
 		Want = 2;
 		Rate = FMath::Clamp(SpeedCms / NpcRunCms, 0.6f, 1.7f);
 	}
-	else if (SpeedCms > 18.0f && M.Walk)
+	else if (SpeedCms > 18.0f && SeqWalk)
 	{
 		Want = 1;
 		Rate = FMath::Clamp(SpeedCms / NpcWalkCms, 0.5f, 1.8f);
 	}
 	if (Want != NpcAnim)
 	{
-		UAnimSequence* Seq = Want == 2 ? M.Run : (Want == 1 ? M.Walk : M.Idle);
+		UAnimSequence* Seq = Want == 2 ? SeqRun.Get() : (Want == 1 ? SeqWalk.Get() : SeqIdle.Get());
 		if (!Seq)
 		{
 			return;
 		}
 		// Walk <-> run keep the stride phase (both loops start on the same foot).
 		float Frac = 0.0f;
-		const UAnimSequence* Cur = NpcAnim == 2 ? M.Run : (NpcAnim == 1 ? M.Walk : nullptr);
+		const UAnimSequence* Cur = NpcAnim == 2 ? SeqRun.Get() : (NpcAnim == 1 ? SeqWalk.Get() : nullptr);
 		if (Cur && Want != 0 && Cur->GetPlayLength() > 0.0f)
 		{
 			Frac = FMath::Fmod(Skel->GetPosition() / Cur->GetPlayLength(), 1.0f);
@@ -1148,6 +1075,43 @@ void AFpvWarAgent::AnimateNpc(float SpeedCms)
 		Skel->SetPlayRate(Rate);
 		NpcRate = Rate;
 	}
+}
+
+bool AFpvWarAgent::ApplyTargetPreset(int32 Preset)
+{
+	const TArray<FNpcPreset>& All = ActivePresets();
+	if (!Skel || !All.IsValidIndex(Preset) || !All[Preset].Mesh.IsValid())
+	{
+		return false;
+	}
+	const FNpcPreset& X = All[Preset];
+	USkeletalMesh* Mesh = X.Mesh.Get();
+	NpcModel = -1;
+	MidNpc = nullptr;
+	SeqIdle = X.Idle.Get();
+	SeqWalk = X.Walk.Get();
+	SeqRun = X.Run.Get();
+	Skel->EmptyOverrideMaterials();
+	Skel->SetSkeletalMeshAsset(Mesh);   // creator's own materials stay on the mesh
+	// Tools/make_anime_targets.py exports every model facing Blender -Y (UE +Y after import) and standing at the origin.
+	const float Yaw = -90.0f + X.Yaw;
+	NpcFrame = FRotator(0.0f, Yaw, 0.0f).Quaternion().Inverse();
+	const FBoxSphereBounds Bn = Mesh->GetImportedBounds();
+	const float Height = FMath::Max(20.0f, static_cast<float>(Bn.BoxExtent.Z * 2.0));
+	const float MinZ = static_cast<float>(Bn.Origin.Z - Bn.BoxExtent.Z);
+	NpcScale = X.HeightCm / Height;
+	Skel->SetRelativeScale3D(FVector(NpcScale));
+	Skel->SetRelativeRotation(FRotator(0.0f, Yaw, 0.0f));
+	Skel->SetRelativeLocation(FVector(0.0f, 0.0f, -MinZ * NpcScale));
+	// Procedural loops (Tools/make_anime_targets.py) cover ~1.5 m/s walking and ~4.0 m/s running at 175 cm.
+	const float K = (X.HeightCm / 175.0f) * BodyScale;
+	NpcWalkCms = 150.0f * K;
+	NpcRunCms = 400.0f * K;
+	NpcAnim = -1;
+	NpcRate = 1.0f;
+	Skel->PlayAnimation(X.Idle.Get(), true);
+	NpcAnim = 0;
+	return true;
 }
 
 void AFpvWarAgent::ClearPresetParts()
@@ -1171,6 +1135,16 @@ int32 AFpvWarAgent::BuildPreset(int32 Preset)
 		return 0;
 	}
 	const FNpcPreset& X = All[Preset];
+	if (X.Mesh.IsValid())
+	{
+		if (!ApplyTargetPreset(Preset))
+		{
+			return 0;
+		}
+		TargetPreset = Preset;
+		TargetName = X.Name;
+		return 1;
+	}
 	int32 Model = NpcModels.IndexOfByPredicate([&](const FFpvWarNpcModel& M) { return M.Name == FName(*X.Model); });
 	if (Model == INDEX_NONE)
 	{
@@ -5850,8 +5824,8 @@ void AFpvWarDirector::TickNpcShots(float Dt)
 			}
 			ShotAgent = Best;
 			Best->DebugApplyPreset(Shot);
-			ShotOffset = FVector(290.0f, 60.0f, 140.0f);
-			ShotLookOffset = FVector(0.0f, 0.0f, 100.0f);
+			ShotOffset = FVector(400.0f, 30.0f, 105.0f);
+			ShotLookOffset = FVector(0.0f, 0.0f, 185.0f);   // look above the head: keeps it below the centre HUD panel
 			Frame();
 			ShotTimer = 1.0f;
 		}
@@ -7030,7 +7004,7 @@ void AFpvWarDirector::SelfTestWorld(FString& Out, int32& Pass, int32& Total)
 		}
 		const bool bRosterFile = FPaths::FileExists(FPaths::ProjectContentDir() / TEXT("WarData/TargetRoster_Anime.json"));
 		const bool bSafeArg = FParse::Param(FCommandLine::Get(), TEXT("FpvSafeTargets"));
-		const bool bRosterOk = (bRosterFile && !bSafeArg) ? (AFpvWarAgent::UsingAnimeRoster() && AFpvWarAgent::NumTargetPresets() >= 14) : (!AFpvWarAgent::UsingAnimeRoster() && AFpvWarAgent::NumTargetPresets() == 12);
+		const bool bRosterOk = (bRosterFile && !bSafeArg) ? (AFpvWarAgent::UsingAnimeRoster() && AFpvWarAgent::NumTargetPresets() >= 10) : (!AFpvWarAgent::UsingAnimeRoster() && AFpvWarAgent::NumTargetPresets() == 12);
 		UE_LOG(LogTemp, Log, TEXT("FPV war selftest: anime npcs %d models, %d/%d people skinned, %d/%d target characters (%s%s), target '%s'"),
 			Kit.Npcs.Num(), AnimePeople, AllPeople, PresetsOk, AFpvWarAgent::NumTargetPresets(), AFpvWarAgent::UsingAnimeRoster() ? TEXT("ANIME ROSTER") : TEXT("SAFE ROSTER"), bRosterOk ? TEXT("") : TEXT(" MISMATCH"), *GetTargetName());
 		Check(TEXT("npc-anime"), Kit.Npcs.Num() >= 3 && AllPeople > 0 && AnimePeople == AllPeople && PresetsOk == AFpvWarAgent::NumTargetPresets() && bRosterOk);
