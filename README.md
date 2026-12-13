@@ -1,533 +1,136 @@
-# FPV Drone Flight Simulator Core
+# SentientFPV
 
-A high-fidelity, engine-agnostic FPV quadcopter flight simulator core written in Rust. Features bit-exact Betaflight rate curves, real quad physics with PIDs and airmode, and native Unreal Engine 5 integration via C FFI.
+A free FPV drone simulator for Windows, built in Unreal Engine 5 with a Rust flight core.
 
-## Architecture
+I built SentientFPV to practice FPV flying. The FPV sims on Steam aren't free, so I made my own, and it flies with my real radio: a FrSky Taranis plugged in over USB. Physics and rates are modeled on a real Betaflight quad, so practice carries over to the real thing.
 
-This project is organized as a Cargo workspace with five crates:
+![New York skyline with full-facade glass skyscrapers](docs/screenshots/newyork_glass_skyline.jpg)
 
-```
-fpv-drone-sim/
-├── crates/
-│   ├── fpv-rates/      # Betaflight rate curve calculations
-│   ├── fpv-core/       # Physics simulation and flight controller
-│   ├── fpv-input/      # Joystick input handling (gilrs)
-│   ├── fpv-ffi/        # C FFI for Unreal Engine 5
-│   └── fpv-sandbox/    # Bevy 3D test bench
-└── README.md
-```
+## Features
 
-### `fpv-rates`
+### Real quad flight physics and Betaflight rates
 
-Implements Betaflight rate curves bit-exact to the Betaflight firmware (`src/main/fc/rc.c`):
+- Rigid-body quadcopter simulation in Rust (`fpv-core`): four motors with ESC lag, Betaflight quad-X mixer, rate PID with feedforward, and airmode that keeps control authority at zero throttle.
+- Thrust-to-weight, anisotropic body drag, rotor drag, thrust loss with airspeed, and prop wash on descent.
+- Betaflight, Actual and Quick rate curves, matching the Betaflight firmware math (RC rate, Super rate, Expo).
+- In-game setup menu (**P** or **Esc**): edit rates with a live curve preview, set quad weight and thrust, or paste your Betaflight `diff all` / `dump` into CLI import.
+- Input priority: radio (Taranis / EdgeTX / OpenTX over USB joystick mode) > gamepad (XInput) > keyboard. Arm and reset can be bound to radio switches like Betaflight AUX modes.
 
-- **BETAFLIGHT**: RC rate (with >2.0 boost), Super rate, RC expo
-- **ACTUAL**: Center sensitivity, max rate, expo (uses power5 curve)
-- **QUICK**: Simplified rate system with optional RC expo mode
+### Enterable cities and War Mode
 
-Also includes throttle curves with mid/expo and per-axis deadband. All configs are TOML-serializable.
+- Real-city maps (New York, Los Angeles, Seattle, Jakarta, Singapore, Tokyo) built from OpenStreetMap and lidar data. New York has about 85,000 buildings, and buildings near the drone stream into enterable versions on the fly.
+- Every building window is enterable: openings are at least 1.9 x 1.9 m, glass panes shatter on contact, and there are furnished interiors behind them.
+- Glass skyscrapers have full-facade curtain-wall glass, floor to ceiling and corner to corner, and you can fly through it.
+- **War Mode**: kamikaze FPV strike contracts. Hunt the marked target through a live crowd, blade out to score; touching a civilian fails the mission.
 
-**Key formulas** (from Betaflight source):
+![Glass skyscraper curtain-wall facades in New York](docs/screenshots/glass_tower_facade.jpg)
 
-```
-Betaflight:
-  x' = x·|x|³·expo + x·(1 - expo)
-  rc_rate' = rc_rate + 14.54·(rc_rate - 2) if rc_rate > 2
-  rate = 200·rc_rate'·x' / (1 - |x|·super_rate)
+![Flying through a shattered window into a building interior](docs/screenshots/through_window_interior.jpg)
 
-Actual:
-  expo_applied = |x|·(x⁵·expo + x·(1 - expo))
-  rate = x·center_sensitivity + max(0, max_rate - center_sensitivity)·expo_applied
+![Street-level building with enterable windows](docs/screenshots/street_enterable_windows.jpg)
 
-Quick:
-  curve = x³·expo + x·(1 - expo)  [if rc_expo enabled]
-  rate = curve·rc_rate·(1 / (1 - |x|·super_factor))
-```
+![War Mode street with pedestrians in New York](docs/screenshots/war_mode_street.jpg)
 
-### `fpv-core`
+### Freestyle, endless racing, and visual styles
 
-Deterministic rigid-body quad simulator with no engine dependencies:
+- **Free Fly**: freestyle with no timer and no rules on open maps: Alpine, Canyon, Bando, Coast, Autumn, Snow, City, the real cities, and the original procedural FreeFly map.
+- **Run Mode**: endless procedural gate racing on any map, with a timer, score and streak.
+- **F8** switches the render style between Anime (cel shading, ink outlines, painted sky) and Realistic. **F6** cycles graphics presets (Low / Medium / High / Epic), **F7** cycles performance stats.
 
-- **Fixed timestep**: Configurable substeps (default 0.5ms) for stability
-- **Motor model**: 4 motors with first-order ESC lag, thrust ∝ k·rpm²
-- **Mixer**: Betaflight quad-X motor layout
-- **PID controller**: Rate-mode PID (P/I/D + feedforward) with I-term limiting
-- **Airmode**: Mixer scaling that preserves control authority at zero throttle
-- **Aero**: body-frame anisotropic quadratic drag (CdA per axis), rotor H-force drag, prop thrust loss with axial airspeed, vortex-ring prop wash; disarmed = zero thrust (free-fall at 9.81 m/s²)
-- **Prop wash**: Thrust loss when descending (approximation)
-- **Collision hooks**: Abstract impulse/contact interface for external collision systems
+## Installation (Windows)
 
-**Presets**:
-- `freestyle_5inch`: 650g, TWR 10, 110mm arms
-- `cinewhoop_3inch`: 350g, TWR 6, 65mm arms
-
-**Physics simplifications**:
-- Motor response modeled as first-order lag (no cogging, saturation, or voltage dynamics beyond optional battery sag)
-- Prop wash is a velocity-based heuristic, not CFD
-- Gyroscopic effects from props are omitted (small for typical quads)
-- Airframe flex not modeled
-
-### `fpv-input`
-
-Joystick handling via `gilrs`:
-
-- Per-device profiles with axis mapping, inversion, calibration (min/center/max)
-- Deadband and normalization
-- Taranis preset included (USB joystick mode)
-- TOML-based profile storage
-
-### `fpv-ffi`
-
-C FFI (`cdylib` + `staticlib`) for Unreal Engine 5 integration:
-
-- Create/destroy sim from TOML config string or preset
-- `fpv_quad_step(dt, sticks[4], armed)` returns `FpvStepResult` (position, quaternion, velocities, motor outputs)
-- Reset/teleport
-- Collision impulse input (UE5 owns collision)
-- C header generated by `cbindgen` at build time
-
-### `fpv-sandbox`
-
-Minimal Bevy 3D visualization:
-
-- FPV camera with adjustable uptilt (default 30°) and FOV (default 120°)
-- Ground plane + gates/pillars for flying
-- Real-time OSD (throttle, speed, motor outputs logged to console)
-- Keyboard fallback if no joystick detected
-
-**Controls** (keyboard mode):
-- `Space`/`Left Shift`: Throttle up/down
-- `W`/`S`: Pitch forward/back
-- `A`/`D`: Roll left/right
-- `Q`/`E`: Yaw left/right
-- `Enter`: Arm/disarm
-
-## Configuration
-
-### Rate Configuration (TOML)
-
-Create a `rates.toml` file:
-
-```toml
-rate_type = "Betaflight"  # or "Actual" or "Quick"
-quick_rates_rc_expo = false
-
-[roll]
-rc_rate = 100.0
-rate = 70.0
-expo = 0.0
-
-[pitch]
-rc_rate = 100.0
-rate = 70.0
-expo = 0.0
-
-[yaw]
-rc_rate = 100.0
-rate = 70.0
-expo = 0.0
-
-[throttle]
-mid = 0.5
-expo = 0.0
-deadband = 0.0
-```
-
-**Betaflight default** (RC 1.0, Super 0.7, Expo 0) gives 670 deg/s max rate.
-
-**Actual rates example** for 200 deg/s center, 800 deg/s max:
-```toml
-rate_type = "Actual"
-
-[roll]
-rc_rate = 20.0    # center_sensitivity = 20 * 10 = 200 deg/s
-rate = 80.0       # max_rate = 80 * 10 = 800 deg/s
-expo = 50.0
-```
-
-### Quad Configuration (TOML)
-
-```toml
-mass = 0.65                 # kg
-arm_length = 0.11           # meters
-inertia = [0.0025, 0.0025, 0.005]  # kg·m² [Ixx, Iyy, Izz]
-thrust_coefficient = 1.0e-5
-thrust_to_weight = 10.0
-motor_time_constant = 0.02  # seconds
-throttle_idle = 0.05
-linear_drag = 0.0               # legacy isotropic drag, leave 0
-quadratic_drag = 0.0            # legacy, leave 0
-drag_area = [0.007, 0.010, 0.0125]  # Cd*A m^2 along body X, Y, Z
-rotor_drag_coeff = 0.014    # H-force, s/m: F = -k * thrust * v_inplane
-prop_pitch_speed = 50.0     # m/s, thrust -> 0 at this axial airspeed
-rotor_disc_area = 0.0507    # m^2, total (vortex ring onset)
-air_density = 1.225
-prop_wash_factor = 0.3
-battery_sag_enabled = false
-
-[roll]
-p = 0.045
-i = 0.080
-d = 0.030
-ff = 0.5
-iterm_limit = 150.0
-
-[pitch]
-p = 0.045
-i = 0.080
-d = 0.030
-ff = 0.5
-iterm_limit = 150.0
-
-[yaw]
-p = 0.040
-i = 0.070
-d = 0.0
-ff = 0.5
-iterm_limit = 150.0
-```
-
-## Xbox / gamepad controller
-
-Auto-detected. On Windows the game reads the pad through Unreal's XInput path (gilrs often cannot see a pad already opened by the editor). Device priority: radio
-(Taranis/EdgeTX/OpenTX) > gamepad > keyboard; hot-plug works. The HUD shows `INPUT: RADIO | GAMEPAD | KEYBOARD`.
-
-| Input | Action |
-|---|---|
-| Left stick Y | Throttle (full travel: down 0%, centre 50%, up 100%) |
-| Left stick X | Yaw |
-| Right stick | Pitch / roll |
-| A or Start | Arm / disarm |
-| B or Back | Reset to spawn |
-| D-pad Right or Y / D-pad Left | Next / previous map |
-
-Edit `unreal/SentientFPV/Config/gamepad.toml` to use the right trigger as throttle
-(`throttle_mode = "triggers"`), switch to Mode 1 sticks, change the radial deadzone, or invert axes.
-No expo is applied on the gamepad; Betaflight rates shape the response.
-
-## Calibrating a FrSky Taranis (USB Joystick Mode)
-
-1. **Enable USB joystick mode** on Taranis:
-   - Go to `RADIO SETUP` → `USB Mode` → Select `Joystick`
-   - Plug in USB cable
-
-2. **Verify channels**:
-   - Throttle: typically axis 2 (left stick Y)
-   - Roll: axis 0 (right stick X)
-   - Pitch: axis 1 (right stick Y)
-   - Yaw: axis 3 (left stick X)
-
-3. **Calibration** (if needed):
-   - Center all sticks and note raw values
-   - Move each stick to full deflection and note min/max
-   - Update your input profile TOML:
-
-```toml
-device_name = "FrSky Taranis"
-
-[throttle]
-axis = 2
-inverted = true
-min = -1.0
-center = -1.0    # Throttle has no center, starts at min
-max = 1.0
-deadband = 0.0
-
-[roll]
-axis = 0
-inverted = false
-min = -1.0
-center = 0.0
-max = 1.0
-deadband = 0.02
-
-[pitch]
-axis = 1
-inverted = true
-min = -1.0
-center = 0.0
-max = 1.0
-deadband = 0.02
-
-[yaw]
-axis = 3
-inverted = false
-min = -1.0
-center = 0.0
-max = 1.0
-deadband = 0.02
-
-arm_button = 4
-mode_button = 5
-```
-
-**Common issues**:
-- **Inverted stick**: Set `inverted = true`
-- **Drift at center**: Increase `deadband` to 0.05
-- **Throttle starts at mid**: Set `center = 0.0` instead of `-1.0`
-
-## Unreal Engine 5 Integration
-
-The `fpv-ffi` crate compiles to a C-compatible library (`libfpv_ffi.so` / `.dll` / `.dylib` and `.a`) with header `fpv_ffi.h`.
-
-### Building the FFI Library
-
-**Linux/macOS**:
-```bash
-cargo build -p fpv-ffi --release
-```
-
-Output:
-- **Linux**: `target/release/libfpv_ffi.so` (dynamic), `libfpv_ffi.a` (static)
-- **macOS**: `target/release/libfpv_ffi.dylib` (dynamic), `libfpv_ffi.a` (static)
-- **Header**: `crates/fpv-ffi/fpv_ffi.h` (generated by cbindgen)
-
-**Windows** (requires Visual Studio 2019+ or Build Tools):
+### Prerequisites
+
+- **Unreal Engine 5.8** (developed on 5.8.4), installed from the Epic Games Launcher.
+- **Visual Studio 2022** with the *Desktop development with C++* and *Game development with C++* workloads, MSVC v143 and a Windows 10/11 SDK.
+- **Rust** MSVC toolchain from <https://rustup.rs>.
+- **Git**.
+
+The examples below use `D:\Code\SentientFPV` for the repo and `D:\Epic\UE_5.8` for the engine. Change them if yours are elsewhere.
+
+### 1. Clone
+
+The Unreal game lives on the `cursor/unreal-integration-b155` branch:
+
 ```powershell
-# Install Rust for Windows from https://rustup.rs
-# Then build:
-cargo build -p fpv-ffi --release --target x86_64-pc-windows-msvc
+git clone -b cursor/unreal-integration-b155 https://github.com/SentientPlatypus/SentientFPV.git D:\Code\SentientFPV
 ```
 
-Output:
-- **Windows**: `target\x86_64-pc-windows-msvc\release\fpv_ffi.dll` (dynamic), `fpv_ffi.lib` (import library for DLL)
-- **Static library**: Add `--features static` if you configure a static build feature, or link the `.lib` file
-- **Header**: `crates\fpv-ffi\fpv_ffi.h`
+### 2. Build the Rust flight core
 
-**Note**: The fpv-ffi crate has no platform-specific dependencies. It builds cleanly on Windows, Linux, and macOS.
+This builds `fpv-ffi` and copies the DLL, import library and header into the Unreal plugin:
 
-### UE5 C++ Plugin Integration
-
-1. **Copy files** to your UE5 plugin:
-   ```
-   YourPlugin/Source/ThirdParty/fpv-ffi/
-   ├── include/
-   │   └── fpv_ffi.h
-   └── lib/
-       ├── Win64/
-       │   └── fpv_ffi.lib
-       ├── Linux/
-       │   └── libfpv_ffi.a
-       └── Mac/
-           └── libfpv_ffi.a
-   ```
-
-2. **Link in `YourPlugin.Build.cs`**:
-   ```csharp
-   PublicIncludePaths.Add(Path.Combine(ModuleDirectory, "ThirdParty/fpv-ffi/include"));
-   
-   if (Target.Platform == UnrealTargetPlatform.Win64)
-   {
-       PublicAdditionalLibraries.Add(Path.Combine(ModuleDirectory, "ThirdParty/fpv-ffi/lib/Win64/fpv_ffi.lib"));
-   }
-   else if (Target.Platform == UnrealTargetPlatform.Linux)
-   {
-       PublicAdditionalLibraries.Add(Path.Combine(ModuleDirectory, "ThirdParty/fpv-ffi/lib/Linux/libfpv_ffi.a"));
-   }
-   // ... Mac, etc.
-   ```
-
-3. **Example `UActorComponent`**:
-
-   ```cpp
-   #include "fpv_ffi.h"
-   
-   UCLASS()
-   class UFpvQuadComponent : public UActorComponent
-   {
-       GENERATED_BODY()
-   
-   private:
-       FpvQuadHandle* QuadHandle = nullptr;
-       float Accumulator = 0.0f;
-       const float FixedDeltaTime = 0.002f;  // 2ms substeps
-   
-   public:
-       virtual void BeginPlay() override
-       {
-           Super::BeginPlay();
-           QuadHandle = fpv_quad_create_preset("freestyle_5inch");
-       }
-   
-       virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override
-       {
-           if (QuadHandle) fpv_quad_destroy(QuadHandle);
-           Super::EndPlay(EndPlayReason);
-       }
-   
-       virtual void TickComponent(float DeltaTime, ELevelTick TickType, 
-                                  FActorComponentTickFunction* ThisTickFunction) override
-       {
-           Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
-           
-           if (!QuadHandle) return;
-           
-           // Fixed-timestep physics
-           Accumulator += DeltaTime;
-           while (Accumulator >= FixedDeltaTime)
-           {
-               // Read input (throttle, roll, pitch, yaw)
-               float Sticks[4] = { GetThrottle(), GetRoll(), GetPitch(), GetYaw() };
-               bool Armed = IsArmed();
-               
-               FpvStepResult Result;
-               fpv_quad_step(QuadHandle, FixedDeltaTime, Sticks, Armed, &Result);
-               
-               // Convert to UE5 coordinates (Z-up, cm)
-               // fpv-core uses: X-forward, Y-left, Z-up (meters)
-               // UE5 uses: X-forward, Y-right, Z-up (cm)
-               FVector NewLocation(
-                   Result.state.position.x * 100.0f,
-                   -Result.state.position.y * 100.0f,  // Y inverted
-                   Result.state.position.z * 100.0f
-               );
-               
-               FQuat NewRotation(
-                   Result.state.orientation.x,
-                   -Result.state.orientation.y,  // Y inverted
-                   Result.state.orientation.z,
-                   Result.state.orientation.w
-               );
-               
-               GetOwner()->SetActorLocationAndRotation(NewLocation, NewRotation);
-               
-               // Handle collision from UE5
-               if (HitResult.bBlockingHit)
-               {
-                   FVector ImpulseWorld = -HitResult.Normal * ImpactSpeed * GetMass();
-                   FpvVector3 Impulse = { ImpulseWorld.X, -ImpulseWorld.Y, ImpulseWorld.Z };
-                   FpvVector3 ContactPt = { 
-                       HitResult.Location.X / 100.0f, 
-                       -HitResult.Location.Y / 100.0f, 
-                       HitResult.Location.Z / 100.0f 
-                   };
-                   fpv_quad_apply_collision_impulse(QuadHandle, Impulse, ContactPt);
-               }
-               
-               Accumulator -= FixedDeltaTime;
-           }
-       }
-   };
-   ```
-
-**Key points**:
-- Run physics at **fixed timestep** (1-2 kHz substeps recommended) via accumulator
-- **Coordinate conversion**: fpv-core uses Y-left, UE5 uses Y-right (negate Y)
-- **Unit conversion**: fpv-core in meters, UE5 in centimeters (×100)
-- UE5 owns collision; feed impulses back via `fpv_quad_apply_collision_impulse`
-
-## Building and Testing
-
-```bash
-# Test all crates
-cargo test --workspace
-
-# Build release
-cargo build --release --workspace
-
-# Run the sandbox
-cargo run -p fpv-sandbox --release
-
-# Build FFI library + header
-cargo build -p fpv-ffi --release
-```
-
-**Expected test output**:
-- `fpv-rates`: Betaflight 1.0/0.7/0 → 670 deg/s ✓
-- `fpv-core`: Hover throttle ~0.1 for TWR=10 ✓
-- `fpv-core`: PID tracks rate setpoint ✓
-- `fpv-core`: Airmode preserves motor range ✓
-
-## Unreal Engine 5.8 Integration
-
-The `unreal/` directory contains a complete UE 5.8 C++ project with the FPV drone game:
-
-**Features:**
-- **SentientFlight plugin**: Links Rust `fpv-ffi` library (Windows x64 MSVC)
-- **Drone Pawn**: Fixed-timestep physics (2ms), NED→UE coordinate conversion, collision handling (crash/bounce)
-- **FPV camera**: Configurable uptilt (default 30°) and FOV (default 120°)
-- **Radio input**: FrSky Taranis over USB (DirectInput joystick), with keyboard fallback
-- **FreeFly map**: Procedurally generated gates, pillars, and bando structure using engine content
-- **OSD**: Armed state, throttle bar, speed, motor outputs
-
-**Quick start (Windows):**
 ```powershell
-# 1. Build Rust FFI
-cd unreal/SentientFPV/scripts
+cd D:\Code\SentientFPV\unreal\SentientFPV\scripts
 .\build_ffi.ps1
-
-# 2. Generate VS project files (right-click .uproject or use UE tools)
-
-# 3. Build in Visual Studio 2022 (Development Editor, Win64)
-
-# 4. Open SentientFPV.uproject and press Play
 ```
 
-See [`unreal/README.md`](unreal/README.md) for detailed Windows build instructions, controller setup, and configuration.
-
-## In-game setup menu (rates + quad)
-
-Open with **P** (PIE-safe), **Esc** (standalone game) or **D-pad Up**. The sim pauses while it is open.
-Navigate with mouse, arrows/Tab or the gamepad (D-pad/stick move, A edits a value, LB/RB switch tabs, B/Start/Esc/P close and save).
-While a value is in edit mode: Left/Right or D-pad change it, Shift / LB / RB for x10, digits type a value, Enter/A commits.
-
-- **RATES**: Betaflight Configurator layout. Rates type BETAFLIGHT / RACEFLIGHT / KISS / ACTUAL / QUICK with the
-  Configurator's column names and units, per-axis Max Vel, live rate-curve preview, throttle MID / EXPO and throttle limit.
-- **QUAD**: preset, all-up weight (g), per-motor max static thrust (g), camera uptilt and FOV, with derived thrust-to-weight
-  and hover throttle. PIDs are rescaled automatically so the rate response stays the same when weight/thrust change.
-- **CLI IMPORT**: paste `diff all` / `dump` output (or drop it in `Saved/Config/SentientFPV/betaflight_cli.txt`); the rate
-  settings of the active rateprofile are imported. The current rates are shown as CLI `set` lines.
-
-The profile is stored in `unreal/SentientFPV/Saved/Config/SentientFPV/quad_profile.toml` and loaded on startup.
-
-## Performance on an 8 GB laptop GPU (RTX 4070 Laptop)
-
-Defaults target 60+ fps at ~1080p render resolution and keep the machine responsive:
-
-- **Graphics preset, F6 in game:** cycles Low / Medium / High / Epic (screen percentage 50 / 67 / 75 / 100,
-  TSR upscales to the window). Starts on **High**; the choice is saved in `GameUserSettings.ini` under `unreal\SentientFPV\Saved\Config`.
-  F1-F5 are the engine's debug view modes in PIE (F1 = wireframe), so the game uses F6/F7.
-- **Stats, F7 in game:** off -> `stat fps` -> `+ stat unit` -> `+ stat unitgraph` -> off. The HUD's top line
-  always shows the preset, measured fps and frame time.
-- **No PC freezes:** shader compiles run below normal priority on at most ~8 workers (60% of the logical cores
-  left free, worker count capped by RAM); texture pool 1.5 GB on High and never above VRAM; t.MaxFPS 144.
-  See `[DevOptions.Shaders]` / `[SystemSettings]` in `unreal\SentientFPV\Config\DefaultEngine.ini` and
-  `unreal\SentientFPV\Config\DefaultScalability.ini`.
-- **Smooth motion:** the quad is drawn between its last two 2 ms physics steps (render interpolation), the
-  engine's frame-rate smoothing is off, and a hitch longer than 0.1 s slows the sim instead of running
-  hundreds of catch-up steps.
-- **Maps:** grass culled at <= 100 m with wind off past 25 m and no shadows / Lumen cards; tree wind off past
-  60 m (WPO invalidates virtual shadow pages); textures capped at 2048 px. `build_maps.py` applies this on
-  every build; `apply_perf.py` re-applies it to maps that are already built.
-
-Apply it after pulling (close the editor first). C++ rebuild, then the perf pass (a few minutes; the editor
-stays open on Alpine when it is done):
+### 3. Build the Unreal project
 
 ```powershell
-cd D:\Code\SentientFPV
-git checkout -- unreal/SentientFPV/Config/DefaultEngine.ini unreal/SentientFPV/Config/DefaultInput.ini unreal/SentientFPV/Plugins/SentientFlight/Source/ThirdParty/fpv-ffi/include/fpv_ffi.h
-git pull origin cursor/unreal-integration-b155
+cd D:\Code\SentientFPV\unreal\SentientFPV
 & "D:\Epic\UE_5.8\Engine\Build\BatchFiles\Build.bat" SentientFPVEditor Win64 Development -Project="D:\Code\SentientFPV\unreal\SentientFPV\SentientFPV.uproject" -WaitMutex
-& "D:\Epic\UE_5.8\Engine\Binaries\Win64\UnrealEditor.exe" "D:\Code\SentientFPV\unreal\SentientFPV\SentientFPV.uproject" -ExecutePythonScript="D:\Code\SentientFPV\unreal\SentientFPV\Tools\apply_perf.py"
 ```
 
-Log: `D:\Code\SentientFPV\unreal\SentientFPV\Saved\Logs\FpvApplyPerf.log`.
+### 4. Build the maps
 
-Measure in a standalone window rather than PIE (the editor UI costs several ms per frame):
+The map levels aren't stored in git. This editor script downloads CC0 assets from Poly Haven, imports them and builds every map (Alpine, Canyon, Bando, Coast, Autumn, Snow, City, LosAngeles, NewYork, Seattle, Jakarta, Singapore, Tokyo). It needs internet on the first run and takes a while:
 
 ```powershell
-& "D:\Epic\UE_5.8\Engine\Binaries\Win64\UnrealEditor.exe" "D:\Code\SentientFPV\unreal\SentientFPV\SentientFPV.uproject" -game -windowed -ResX=1920 -ResY=1080
+& "D:\Epic\UE_5.8\Engine\Binaries\Win64\UnrealEditor.exe" "D:\Code\SentientFPV\unreal\SentientFPV\SentientFPV.uproject" -ExecutePythonScript="D:\Code\SentientFPV\unreal\SentientFPV\Tools\build_maps.py"
 ```
 
-Reading `stat unit` (F7 twice): **Frame** is what you feel. If **GPU** is the largest, press F6 for a lower
-preset (or console `r.ScreenPercentage 67`, `r.VolumetricFog 0`). If **Game** or **Draw** is the largest it
-is CPU-side: check the laptop is on AC power in Turbo/Performance mode with the dGPU active (not Eco /
-iGPU). `t.MaxFPS 0` uncaps the frame rate, `t.MaxFPS 60` locks it.
+Log: `D:\Code\SentientFPV\unreal\SentientFPV\Saved\Logs\FpvBuildMaps.log`.
+
+### 5. Fly
+
+Launch with the menu, where you pick Free Fly, Run Mode or War Mode and a map:
+
+```powershell
+& "D:\Epic\UE_5.8\Engine\Binaries\Win64\UnrealEditor.exe" "D:\Code\SentientFPV\unreal\SentientFPV\SentientFPV.uproject" -game -windowed -ResX=1600 -ResY=900
+```
+
+Or jump straight into a mode on New York (`-FpvNoMenu` skips the menu):
+
+```powershell
+# Freestyle
+& "D:\Epic\UE_5.8\Engine\Binaries\Win64\UnrealEditor.exe" "D:\Code\SentientFPV\unreal\SentientFPV\SentientFPV.uproject" /Game/Maps/NewYork -game -windowed -ResX=1600 -ResY=900 -FpvNoMenu
+
+# Endless racing
+& "D:\Epic\UE_5.8\Engine\Binaries\Win64\UnrealEditor.exe" "D:\Code\SentientFPV\unreal\SentientFPV\SentientFPV.uproject" /Game/Maps/NewYork -game -windowed -ResX=1600 -ResY=900 -FpvNoMenu -FpvRun
+
+# War Mode
+& "D:\Epic\UE_5.8\Engine\Binaries\Win64\UnrealEditor.exe" "D:\Code\SentientFPV\unreal\SentientFPV\SentientFPV.uproject" /Game/Maps/NewYork -game -windowed -ResX=1600 -ResY=900 -FpvNoMenu -FpvWar
+```
+
+Add `-FpvSafeTargets` to War Mode to use the original target characters instead of the optional anime roster.
+
+## Controls
+
+### Radio (FrSky Taranis / EdgeTX / OpenTX)
+
+1. On the radio, set **RADIO SETUP > USB Mode > Joystick**, then plug it in over USB.
+2. Fly Mode 2: left stick throttle/yaw, right stick pitch/roll.
+3. Arm and reset default to CH5 and CH6 high (`unreal/SentientFPV/Config/radio.toml`). Change channels, axis mapping and calibration in **SETTINGS > RADIO / CONTROLS**, or use **INPUT TEST** in the menu to see live channels.
+
+### Gamepad and keyboard
+
+| Action | Gamepad | Keyboard |
+|---|---|---|
+| Throttle | Left stick Y | Space / Left Shift |
+| Yaw | Left stick X | Q / E |
+| Pitch / roll | Right stick | W / S / A / D |
+| Arm / disarm | A or Start | Enter |
+| Reset | B or Back | R |
+| Menu / settings | D-pad Up | P or Esc |
+| Graphics preset / stats / style | | F6 / F7 / F8 |
+
+## Technical details
+
+Architecture, rate-curve math, physics model, TOML configuration, radio calibration, command-line flags, self-tests and performance notes are in **[TECHNICAL.md](TECHNICAL.md)**. Windows build and troubleshooting notes for the Unreal project are in [unreal/README.md](unreal/README.md).
 
 ## License
 
-MIT
+MIT. Map assets downloaded by the map builder are CC0 from Poly Haven; see `unreal/SentientFPV/Tools/data/CREDITS_realcity.md` for city data sources.
 
-## Author
-
-Geneustace Wicaksono ([@SentientPlatypus](https://github.com/SentientPlatypus))
+Built by Geneustace Wicaksono ([@SentientPlatypus](https://github.com/SentientPlatypus)).
