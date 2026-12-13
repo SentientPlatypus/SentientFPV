@@ -123,6 +123,15 @@ struct FFpvWarBuildingSpec
  * between; every other storey gets slabs, walls, glass and the shaft landing. People inside are director agents
  * walking room-to-room through door waypoints, always inside furniture-free Walk rects.
  */
+/** One staged step of a streamed twin: register a component, or give a registered one its collision back. */
+struct FFpvStageItem
+{
+	TWeakObjectPtr<UInstancedStaticMeshComponent> C;
+	ECollisionEnabled::Type Col = ECollisionEnabled::NoCollision;
+	bool bRegister = false;
+	FBox Box = FBox(ForceInit);
+};
+
 UCLASS(NotPlaceable, Transient)
 class SENTIENTFLIGHT_API AFpvWarBuilding : public AActor
 {
@@ -192,6 +201,28 @@ public:
 	static bool IsGlassHit(const FHitResult& Hit);
 	/** Put every broken pane back (new contract). */
 	void RepairGlass();
+
+	/** Time the last BuildSpec spent adding its batched instances (component / physics registration), ms. */
+	static double LastFlushMs;
+	/** Register every component inside BuildSpec (selftests / screenshot tours); otherwise furniture registers over the
+	 *  next frames within a shared per-frame budget. */
+	static bool bSyncRegister;
+	/** Register the furniture still waiting (true = none left). BudgetMs <= 0: all now. */
+	bool RegisterDeferred(double BudgetMs);
+	void FinishDeferred();
+	/** Run every staged step whose bounds are within Radius of P now (the quad is about to reach it). */
+	int32 FinishNear(const FVector& P, float Radius);
+	bool HasDeferred() const { return Staged.Num() > 0; }
+	void CancelStaging() { Staged.Reset(); }
+	/** Where staged steps are prioritised from (the quad), set by the director each tick. */
+	static FVector StageFocus;
+	/** No budgeted staging this frame (a twin was just swapped in / out). */
+	static void MarkFrameBusy();
+	/** Tag of the hidden collision-only chunk components of a staged twin. */
+	static const FName ColChunkTag;
+	/** Instances before / after the exact box merge of the last build. */
+	int32 MergedFrom = 0;
+	int32 MergedTo = 0;
 
 	/** Director bookkeeping: indoor civilians this building should hold. */
 	int32 WantIndoor = 0;
@@ -309,6 +340,11 @@ private:
 	TArray<int32> PaneOpening;
 	/** While BuildSpec runs: instances queued per component, added in one batch at the end. */
 	TMap<UInstancedStaticMeshComponent*, TArray<FTransform>> Pending;
+	TArray<FFpvStageItem> Staged;
+	TSet<UInstancedStaticMeshComponent*> ShellChunks;
+	void RunStage(const FFpvStageItem& It);
+	static double FrameRegisterMs;
+	static uint64 FrameRegisterFrame;
 	bool bBatching = false;
 	TArray<FTransform> BrokenPaneXf;
 	TArray<int32> BrokenPaneOpening;

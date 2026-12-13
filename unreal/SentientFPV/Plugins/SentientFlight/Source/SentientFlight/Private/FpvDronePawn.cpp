@@ -362,12 +362,14 @@ AFpvDronePawn::AFpvDronePawn()
 	PipCapture->bAlwaysPersistRenderingState = true;
 	PipCapture->CaptureSource = ESceneCaptureSource::SCS_FinalColorLDR;
 	PipCapture->FOVAngle = 66.0f;
-	PipCapture->MaxViewDistanceOverride = 80000.0f;
+	// Close chase of the quad: the city behind it only needs to read as backdrop (250 m), not the full 800 m.
+	PipCapture->MaxViewDistanceOverride = 25000.0f;
 	PipCapture->LODDistanceFactor = 1.5f;
 	{
 		TArray<FEngineShowFlagsSetting> Flags;
 		for (const TCHAR* Name : { TEXT("MotionBlur"), TEXT("DepthOfField"), TEXT("VolumetricFog"), TEXT("ScreenSpaceReflections"),
-			TEXT("LumenReflections"), TEXT("ContactShadows"), TEXT("DistanceFieldAO") })
+			TEXT("LumenReflections"), TEXT("ContactShadows"), TEXT("DistanceFieldAO"), TEXT("AmbientOcclusion"), TEXT("LensFlares"),
+			TEXT("Particles"), TEXT("Decals") })
 		{
 			FEngineShowFlagsSetting S;
 			S.ShowFlagName = Name;
@@ -620,6 +622,29 @@ void AFpvDronePawn::Relaunch(const FVector& Location, float Yaw, const FVector& 
 	bPipSnap = true;
 }
 
+void AFpvDronePawn::SetBenchPose(const FVector& Location, const FRotator& Rotation, const FVector& Velocity, float DeltaTime)
+{
+	bBenchDrive = true;
+	bSimFrozen = false;
+	if (DroneState != EFpvDroneState::Armed)
+	{
+		DroneState = EFpvDroneState::Armed;
+		ArmSource = TEXT("BENCH");
+	}
+	const FVector From = GetActorLocation();
+	const int32 Steps = FMath::Clamp(FMath::RoundToInt(FMath::Min(DeltaTime, MaxPhysicsFrameSeconds) / FixedPhysicsTimestep), 1, 60);
+	FVector V = Velocity;
+	FHitResult Hit;
+	for (int32 i = 0; i < Steps; ++i)
+	{
+		SweepWithGlass(FMath::Lerp(From, Location, static_cast<float>(i) / Steps), FMath::Lerp(From, Location, static_cast<float>(i + 1) / Steps), V, Hit, false);
+	}
+	SetActorLocationAndRotation(Location, Rotation.Quaternion(), false, nullptr, ETeleportType::TeleportPhysics);
+	SnapSimPose(Location, Rotation.Quaternion());
+	CurrentVelocity = Velocity;
+	ThrottleInput = 0.55f;
+}
+
 void AFpvDronePawn::GetBladeSegment(FVector& OutBase, FVector& OutTip) const
 {
 	const FTransform& T = GetActorTransform();
@@ -859,8 +884,9 @@ void AFpvDronePawn::TickWarVisuals(float DeltaTime)
 	bPipSnap = false;
 	PipCapture->SetWorldLocationAndRotation(PipLocation, (Loc + GetActorForwardVector() * (4.0f + 8.0f * BladeExtension) + FVector(0.0f, 0.0f, -3.0f) - PipLocation).Rotation());
 
+	static const bool bNoPip = FParse::Param(FCommandLine::Get(), TEXT("FpvNoPip"));
 	PipTimer -= Dt;
-	if (PipTimer <= 0.0f)
+	if (PipTimer <= 0.0f && !bNoPip)
 	{
 		PipTimer = 1.0f / 30.0f;
 		PipCapture->CaptureSceneDeferred();
@@ -920,6 +946,11 @@ void AFpvDronePawn::Tick(float DeltaTime)
 	}
 
 	TickWarVisuals(DeltaTime);
+
+	if (bBenchDrive)
+	{
+		return;   // -FpvBench: the War director drives the pose (SetBenchPose)
+	}
 
 	if (bSimFrozen)
 	{
@@ -1204,7 +1235,9 @@ void AFpvDronePawn::ApplySimulationToActor(const FpvState& State)
 	const FQuat NewRotation = RustToUnrealRotation(State.orientation);
 
 	FHitResult Hit;
-	const bool bShatter = IsBladeDeployed() && IsWarMode() && DroneState == EFpvDroneState::Armed;
+	// War Mode: every window is enterable - a pane breaks on contact (blade out or not), a clip on a window frame counts
+	// as the opening, and a map block that is not an enterable twin yet converts on the spot.
+	const bool bShatter = IsWarMode() && DroneState == EFpvDroneState::Armed;
 	const bool bHit = SweepWithGlass(From, To, Velocity, Hit, bShatter);
 
 	// A sweep that starts touching a surface reports a hit even when moving away from it; let those through.

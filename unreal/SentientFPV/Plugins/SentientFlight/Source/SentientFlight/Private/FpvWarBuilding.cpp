@@ -44,12 +44,89 @@ namespace
 	FLinearColor LerpCol(const FLinearColor& A, const FLinearColor& B, float T) { return A + (B - A) * T; }
 }
 
+namespace
+{
+	/** Exact merge of axis-aligned unit-cube instances: boxes with the same cross-section that touch / overlap along an
+	 *  axis become one box (stacked piers, sill + lintel, split slabs). Same surfaces, far fewer instances / bodies. */
+	void MergeBoxes(TArray<FTransform>& Xfs)
+	{
+		struct FB { FVector Lo; FVector Hi; };
+		TArray<FB> Boxes;
+		TArray<FTransform> Keep;
+		for (const FTransform& T : Xfs)
+		{
+			if (T.GetRotation().Equals(FQuat::Identity, 1.0e-5f))
+			{
+				const FVector C = T.GetLocation();
+				const FVector H = T.GetScale3D().GetAbs() * 50.0f;
+				Boxes.Add({ C - H, C + H });
+			}
+			else
+			{
+				Keep.Add(T);
+			}
+		}
+		if (Boxes.Num() < 2)
+		{
+			return;
+		}
+		auto Q = [](double V) { return static_cast<int64>(FMath::RoundToDouble(V * 10.0)); };
+		for (int32 Pass = 0; Pass < 4; ++Pass)
+		{
+			const int32 Ax = Pass == 0 || Pass == 3 ? 2 : Pass - 1;   // Z, X, Y, Z
+			const int32 A1 = (Ax + 1) % 3, A2 = (Ax + 2) % 3;
+			TMap<TTuple<int64, int64, int64, int64>, TArray<int32>> Groups;
+			for (int32 i = 0; i < Boxes.Num(); ++i)
+			{
+				const FB& Bx = Boxes[i];
+				Groups.FindOrAdd(MakeTuple(Q(Bx.Lo[A1]), Q(Bx.Hi[A1]), Q(Bx.Lo[A2]), Q(Bx.Hi[A2]))).Add(i);
+			}
+			TArray<FB> Out;
+			Out.Reserve(Boxes.Num());
+			for (TPair<TTuple<int64, int64, int64, int64>, TArray<int32>>& G : Groups)
+			{
+				TArray<int32>& L = G.Value;
+				L.Sort([&](int32 A, int32 B) { return Boxes[A].Lo[Ax] < Boxes[B].Lo[Ax]; });
+				FB Cur = Boxes[L[0]];
+				for (int32 k = 1; k < L.Num(); ++k)
+				{
+					const FB& N = Boxes[L[k]];
+					if (N.Lo[Ax] <= Cur.Hi[Ax] + 0.5)
+					{
+						Cur.Hi[Ax] = FMath::Max(Cur.Hi[Ax], N.Hi[Ax]);
+					}
+					else
+					{
+						Out.Add(Cur);
+						Cur = N;
+					}
+				}
+				Out.Add(Cur);
+			}
+			Boxes = MoveTemp(Out);
+		}
+		Xfs = MoveTemp(Keep);
+		for (const FB& Bx : Boxes)
+		{
+			Xfs.Add(FTransform(FQuat::Identity, (Bx.Lo + Bx.Hi) * 0.5, (Bx.Hi - Bx.Lo) / 100.0));
+		}
+	}
+}
+
+bool AFpvWarBuilding::bSyncRegister = false;
+double AFpvWarBuilding::FrameRegisterMs = 0.0;
+uint64 AFpvWarBuilding::FrameRegisterFrame = 0;
+FVector AFpvWarBuilding::StageFocus = FVector::ZeroVector;
+const FName AFpvWarBuilding::ColChunkTag(TEXT("FpvColChunk"));
+
 AFpvWarBuilding::AFpvWarBuilding()
 {
 	PrimaryActorTick.bCanEverTick = true;
 	PrimaryActorTick.bStartWithTickEnabled = false;
 	Root = CreateDefaultSubobject<USceneComponent>(TEXT("Root"));
-	Root->SetMobility(EComponentMobility::Movable);
+	// Static: the twin never moves once spawned. Static ISMs get batched static physics bodies (InitStaticBodies) and
+	// cached virtual shadow map pages; movable ones re-rendered their shadows every frame.
+	Root->SetMobility(EComponentMobility::Static);
 	RootComponent = Root;
 	SetActorEnableCollision(true);
 }
@@ -120,7 +197,7 @@ int32 AFpvWarBuilding::GetInstanceCount() const
 	int32 N = 0;
 	for (const UInstancedStaticMeshComponent* C : Isms)
 	{
-		if (C)
+		if (C && !C->ComponentHasTag(ColChunkTag))
 		{
 			N += C->GetInstanceCount();
 		}
@@ -219,6 +296,7 @@ void AFpvWarBuilding::Clear()
 		}
 	}
 	Isms.Reset();
+	Staged.Reset();
 	Lights.Reset();
 	Signs.Reset();
 	Mids.Reset();
@@ -243,7 +321,7 @@ void AFpvWarBuilding::Clear()
 UInstancedStaticMeshComponent* AFpvWarBuilding::MakeIsmRaw(UStaticMesh* Mesh, UMaterialInterface* Mat, bool bCollision)
 {
 	UInstancedStaticMeshComponent* C = NewObject<UInstancedStaticMeshComponent>(this);
-	C->SetMobility(EComponentMobility::Movable);
+	C->SetMobility(EComponentMobility::Static);
 	C->SetupAttachment(Root);
 	if (Mesh)
 	{
@@ -261,7 +339,12 @@ UInstancedStaticMeshComponent* AFpvWarBuilding::MakeIsmRaw(UStaticMesh* Mesh, UM
 	{
 		C->SetMaterial(0, Mat);
 	}
-	C->RegisterComponent();
+	// While BuildSpec batches, registration waits until the instances are in (see the flush): one bulk static body
+	// init per component instead of one InitBody per added instance.
+	if (!bBatching)
+	{
+		C->RegisterComponent();
+	}
 	Isms.Add(C);
 	return C;
 }
@@ -712,9 +795,99 @@ void AFpvWarBuilding::RepairGlass()
 	BrokenPanes = 0;
 }
 
+void AFpvWarBuilding::RunStage(const FFpvStageItem& It)
+{
+	UInstancedStaticMeshComponent* C = It.C.Get();
+	if (!IsValid(C))
+	{
+		return;
+	}
+	if (It.bRegister)
+	{
+		if (!C->IsRegistered())
+		{
+			C->RegisterComponent();
+		}
+	}
+	else
+	{
+		C->SetCollisionEnabled(It.Col);
+	}
+}
+
+bool AFpvWarBuilding::RegisterDeferred(double BudgetMs)
+{
+	if (FrameRegisterFrame != GFrameCounter)
+	{
+		FrameRegisterFrame = GFrameCounter;
+		FrameRegisterMs = 0.0;
+	}
+	while (Staged.Num() > 0 && (FrameRegisterMs < BudgetMs || BudgetMs <= 0.0))
+	{
+		// nearest the quad first (that is where collision matters soonest)
+		int32 Best = 0;
+		double BestD = TNumericLimits<double>::Max();
+		for (int32 i = 0; i < Staged.Num(); ++i)
+		{
+			const double Dd = Staged[i].Box.ComputeSquaredDistanceToPoint(StageFocus);
+			if (Dd < BestD)
+			{
+				BestD = Dd;
+				Best = i;
+			}
+		}
+		const FFpvStageItem It = Staged[Best];
+		Staged.RemoveAtSwap(Best);
+		const double T0 = FPlatformTime::Seconds();
+		RunStage(It);
+		FrameRegisterMs += (FPlatformTime::Seconds() - T0) * 1000.0;
+	}
+	return Staged.Num() == 0;
+}
+
+int32 AFpvWarBuilding::FinishNear(const FVector& P, float Radius)
+{
+	int32 N = 0;
+	const double R2 = static_cast<double>(Radius) * Radius;
+	for (int32 i = Staged.Num() - 1; i >= 0; --i)
+	{
+		if (Staged[i].Box.ComputeSquaredDistanceToPoint(P) < R2)
+		{
+			const FFpvStageItem It = Staged[i];
+			Staged.RemoveAtSwap(i);
+			RunStage(It);
+			++N;
+		}
+	}
+	return N;
+}
+
+void AFpvWarBuilding::MarkFrameBusy()
+{
+	FrameRegisterFrame = GFrameCounter;
+	FrameRegisterMs = 1.0e9;
+}
+
+void AFpvWarBuilding::FinishDeferred()
+{
+	RegisterDeferred(0.0);
+}
+
 void AFpvWarBuilding::Tick(float Dt)
 {
 	Super::Tick(Dt);
+	if (HasDeferred())
+	{
+		RegisterDeferred(4.0);
+		if (ShardBits.Num() == 0)
+		{
+			if (!HasDeferred())
+			{
+				SetActorTickEnabled(false);
+			}
+			return;
+		}
+	}
 	ShardAge += Dt;
 	if (!Shards || ShardBits.Num() == 0 || ShardAge > 1.6f)
 	{
@@ -723,7 +896,7 @@ void AFpvWarBuilding::Tick(float Dt)
 			Shards->ClearInstances();
 		}
 		ShardBits.Reset();
-		SetActorTickEnabled(false);
+		SetActorTickEnabled(HasDeferred());
 		return;
 	}
 	TArray<FTransform> Xfs;
@@ -772,6 +945,8 @@ void AFpvWarBuilding::Build(const FFpvWarKit& Kit, int32 Seed, float SizeX, floa
 	}
 	BuildSpec(Kit, S);
 }
+
+double AFpvWarBuilding::LastFlushMs = 0.0;
 
 void AFpvWarBuilding::BuildSpec(const FFpvWarKit& Kit, const FFpvWarBuildingSpec& InSpec)
 {
@@ -938,6 +1113,7 @@ void AFpvWarBuilding::BuildSpec(const FFpvWarKit& Kit, const FFpvWarBuildingSpec
 	GlowScreen = MakeIsm(Kit.Cube, GlowBase, FLinearColor(0.35f, 0.60f, 1.0f), false, true, 2.2f);
 	Shards = MakeIsm(Kit.Cube, Kit.Lit, FLinearColor(0.55f, 0.75f, 0.85f), false, false, 0.0f);
 	Shards->SetCastShadow(false);
+	Shards->SetMobility(EComponentMobility::Movable);
 	// Interior detail fades out from far away (the shell, glass and slabs never do).
 	for (UInstancedStaticMeshComponent* C : { Wood, Fabric, Plant, Metal, Dark, White, Prim, Sec, Acc, Prod[0], Prod[1], Prod[2], Prod[3], Prod[4],
 		Cans, Drum[0], Drum[1], Bloom[0], Bloom[1], Bloom[2], Bloom[3], GlowScreen, Walls, GlassWall })
@@ -1052,6 +1228,7 @@ void AFpvWarBuilding::BuildSpec(const FFpvWarKit& Kit, const FFpvWarBuildingSpec
 			E = Best;
 		}
 	}
+	constexpr float MinWinClear = 190.0f;
 	const bool bOpenS = (Spec.OpenMask & 1) != 0;
 	const bool bOpenN = (Spec.OpenMask & 2) != 0;
 	const bool bOpenW = (Spec.OpenMask & 4) != 0;
@@ -1061,7 +1238,8 @@ void AFpvWarBuilding::BuildSpec(const FFpvWarKit& Kit, const FFpvWarBuildingSpec
 		const float Z0 = F * FloorH;
 		const bool bGround = F == 0;
 		// window band of this storey
-		float WinZ0 = Z0 + 90.0f, WinZ1 = Z0 + FMath::Min(280.0f, FloorH - 60.0f);
+		// (at least 1.9 m clear on any storey of 2.8 m+: every window is a drone-sized way in)
+		float WinZ0 = Z0 + FMath::Clamp(FloorH - 250.0f, 30.0f, 90.0f), WinZ1 = Z0 + FMath::Min(280.0f, FloorH - 60.0f);
 		if (bWare)
 		{
 			WinZ1 = Z0 + FloorH - 80.0f;
@@ -1124,11 +1302,30 @@ void AFpvWarBuilding::BuildSpec(const FFpvWarKit& Kit, const FFpvWarBuildingSpec
 				const float Zc = Base + Spec.WinFloorH * (J + 0.52f);
 				Zb = Zc - Spec.WinHalfH; Zt = Zc + Spec.WinHalfH;
 			}
-			Zb = FMath::Max(Zb, Z0 + (bGround ? 35.0f : 25.0f));
-			Zt = FMath::Min(Zt, Z0 + FloorH - (bGround ? 40.0f : 30.0f));
-			if (bGround)
+			const float ZLo = Z0 + (bGround ? 35.0f : 25.0f);
+			float ZHi = Z0 + FloorH - (bGround ? 40.0f : 30.0f);
+			if (bGround && EntrH - 10.0f - ZLo >= MinWinClear)
 			{
-				Zt = FMath::Min(Zt, EntrH - 10.0f);
+				ZHi = FMath::Min(ZHi, EntrH - 10.0f);
+			}
+			Zb = FMath::Max(Zb, ZLo);
+			Zt = FMath::Min(Zt, ZHi);
+			// Every window is enterable: at least MinWinClear tall (grown about the painted row's centre, kept in the
+			// storey) and wide (a wider pane, or every other slot when the painted bays are too narrow).
+			if (Zt - Zb < MinWinClear && ZHi - ZLo >= MinWinClear)
+			{
+				const float Zm = FMath::Clamp((Zb + Zt) * 0.5f, ZLo + MinWinClear * 0.5f, ZHi - MinWinClear * 0.5f);
+				Zb = Zm - MinWinClear * 0.5f;
+				Zt = Zm + MinWinClear * 0.5f;
+			}
+			int32 Stride = 1;
+			if (HW < MinWinClear * 0.5f)
+			{
+				while (Pitch * Stride * 0.5f - 10.0f < MinWinClear * 0.5f)
+				{
+					++Stride;
+				}
+				HW = MinWinClear * 0.5f;
 			}
 			auto GridSide = [&](TArray<FGap>& Band, bool bAlongX, float Fixed, const FVector& N, float Len, bool bDoors)
 			{
@@ -1136,9 +1333,11 @@ void AFpvWarBuilding::BuildSpec(const FFpvWarKit& Kit, const FFpvWarBuildingSpec
 				{
 					return;
 				}
-				for (float C : GridCenters(bAlongX, Fixed, N, Len, Pitch, HW))
+				const TArray<float> Slots = GridCenters(bAlongX, Fixed, N, Len, Pitch, HW);
+				for (int32 Si = 0; Si < Slots.Num(); ++Si)
 				{
-					bool bSkip = false;
+					const float C = Slots[Si];
+					bool bSkip = Stride > 1 && (Si % Stride) != 0;
 					if (bDoors)
 					{
 						for (int32 k = 0; k < Entr.Num(); ++k)
@@ -1444,15 +1643,119 @@ void AFpvWarBuilding::BuildSpec(const FFpvWarKit& Kit, const FFpvWarBuildingSpec
 	}
 
 	// One batched add per component (per-instance adds with collision were the bulk of the spawn cost).
+	const double TFlush0 = FPlatformTime::Seconds();
+	int32 Before = 0, After = 0;
+	// Staged (streaming): physics bodies are ~85% of a twin's spawn cost, so components register visible without
+	// collision now and get their bodies over the next frames (Tick, shared per-frame budget); big ones are split into
+	// chunks so no single step is long. The director finishes a twin synchronously the moment the quad gets close.
+	const bool bStage = !bSyncRegister;
+	constexpr int32 ChunkN = 700;
+	TArray<TPair<UInstancedStaticMeshComponent*, TArray<FTransform>>> Fill;
 	for (TPair<UInstancedStaticMeshComponent*, TArray<FTransform>>& KV : Pending)
 	{
-		if (KV.Key && KV.Value.Num() > 0)
+		if (!KV.Key || KV.Value.Num() == 0)
 		{
-			KV.Key->AddInstances(KV.Value, false, false, false);
+			continue;
 		}
+		Before += KV.Value.Num();
+		if (KV.Key != GlassPanes && KV.Key != Shards && KV.Key->GetStaticMesh() == KitCopy.Cube)
+		{
+			MergeBoxes(KV.Value);
+		}
+		After += KV.Value.Num();
+		if (bStage && KV.Key != GlassPanes && KV.Key != Shards && KV.Value.Num() > ChunkN
+			&& KV.Key->GetCollisionEnabled() != ECollisionEnabled::NoCollision)
+		{
+			UInstancedStaticMeshComponent* Src = KV.Key;
+			// compact chunks (a couple of storeys each): near-the-quad finishing only touches what is close
+			KV.Value.Sort([](const FTransform& A, const FTransform& B)
+			{
+				const int32 Za = FMath::FloorToInt32(A.GetLocation().Z / 700.0), Zb = FMath::FloorToInt32(B.GetLocation().Z / 700.0);
+				return Za != Zb ? Za < Zb : A.GetLocation().X < B.GetLocation().X;
+			});
+			// The visual component keeps every instance (one proxy, no bodies); collision lives in hidden chunk
+			// components that register near-the-quad first within the per-frame budget.
+			for (int32 s = 0; s < KV.Value.Num(); s += ChunkN)
+			{
+				UInstancedStaticMeshComponent* Cc = MakeIsmRaw(Src->GetStaticMesh(), Src->GetMaterial(0), true);
+				Cc->BodyInstance.CopyBodyInstancePropertiesFrom(&Src->BodyInstance);
+				Cc->SetCastShadow(false);
+				Cc->SetVisibility(false);
+				Cc->SetHiddenInGame(true);
+				Cc->ComponentTags = Src->ComponentTags;
+				Cc->ComponentTags.Add(ColChunkTag);
+				TArray<FTransform> Part(KV.Value.GetData() + s, FMath::Min(ChunkN, KV.Value.Num() - s));
+				Fill.Emplace(Cc, MoveTemp(Part));
+			}
+			Src->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		}
+		Fill.Emplace(KV.Key, MoveTemp(KV.Value));
+	}
+	TMap<UInstancedStaticMeshComponent*, FBox> FillBox;
+	const FTransform StageXf = GetActorTransform();
+	for (TPair<UInstancedStaticMeshComponent*, TArray<FTransform>>& KV : Fill)
+	{
+		if (bStage)
+		{
+			const FBox Mb = KV.Key->GetStaticMesh() ? KV.Key->GetStaticMesh()->GetBounds().GetBox() : FBox(FVector(-50.0), FVector(50.0));
+			FBox Lb(ForceInit);
+			for (const FTransform& Ix : KV.Value)
+			{
+				Lb += Mb.TransformBy(Ix);
+			}
+			FillBox.Add(KV.Key, Lb.TransformBy(StageXf));
+		}
+		KV.Key->AddInstances(KV.Value, false, false, false);
 	}
 	Pending.Reset();
 	bBatching = false;
+	MergedFrom = Before;
+	MergedTo = After;
+	// Components nothing was put in stay unregistered (fewer primitives) except the ones that get instances later
+	// (glass repair, shards). The shell (walls, slabs, glass, stairs, trim, lights) shows now; furniture / stock /
+	// signage register over the next frames.
+	const TSet<UInstancedStaticMeshComponent*> ShellSet = { Exterior, Walls, Slabs, GroundSlab, Trim, GlassPanes, GlassWall, Metal, Dark, Shards,
+		GlowWarm, GlowCool, GlowSign, Fascia[0], Fascia[1], Fascia[2], Fascia[3] };
+	const TSet<UInstancedStaticMeshComponent*>& Shell = ShellSet;
+	Staged.Reset();
+	for (UInstancedStaticMeshComponent* C : Isms)
+	{
+		if (!IsValid(C) || C->IsRegistered() || (C->GetInstanceCount() == 0 && C != GlassPanes && C != Shards))
+		{
+			continue;
+		}
+		if (!bStage)
+		{
+			C->RegisterComponent();
+		}
+		else if (Shell.Contains(C) || ShellChunks.Contains(C))
+		{
+			if (C->GetCollisionEnabled() != ECollisionEnabled::NoCollision && C->GetInstanceCount() > 0 && C != Shards)
+			{
+				FFpvStageItem It;
+				It.C = C;
+				It.Col = C->GetCollisionEnabled();
+				It.Box = FillBox.Contains(C) ? FillBox[C] : FBox(GetActorLocation() - FVector(1.0e5), GetActorLocation() + FVector(1.0e5));
+				Staged.Add(It);
+				C->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+			}
+			C->RegisterComponent();
+		}
+		else
+		{
+			FFpvStageItem It;
+			It.C = C;
+			It.bRegister = true;
+			It.Box = FillBox.Contains(C) ? FillBox[C] : FBox(GetActorLocation() - FVector(1.0e5), GetActorLocation() + FVector(1.0e5));
+			Staged.Add(It);
+		}
+	}
+	ShellChunks.Reset();
+	if (Staged.Num() > 0)
+	{
+		SetActorTickEnabled(true);
+	}
+	LastFlushMs = (FPlatformTime::Seconds() - TFlush0) * 1000.0;
 
 	// Drop components nothing was added to.
 	auto Prune = [this](UInstancedStaticMeshComponent*& P)

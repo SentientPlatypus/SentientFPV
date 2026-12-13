@@ -104,6 +104,9 @@ public:
 	/** Selftest: relaunch at Start with Velocity (armed, hover-ish throttle, blade out or stowed) and step the real
 	 *  flight sim + collision for Seconds. Restores arm / blade state afterwards. Returns true when it crashed. */
 	bool RunFlightTest(const FVector& Start, float Yaw, const FVector& Velocity, bool bBlade, float Seconds, FVector& OutEnd);
+	/** -FpvBench rail: put the quad at Location / Rotation moving at Velocity (armed, no flight sim this frame), with the
+	 *  same per-frame collision-query load as the 500 Hz sim (one sphere sweep per fixed step along the motion). */
+	void SetBenchPose(const FVector& Location, const FRotator& Rotation, const FVector& Velocity, float DeltaTime);
 	/** World-space blade base and tip (tip = base when retracted). */
 	void GetBladeSegment(FVector& OutBase, FVector& OutTip) const;
 	/** Third-person picture-in-picture (War Mode only). */
@@ -384,6 +387,7 @@ private:
 	TArray<TPair<FLinearColor, float>> ViewBladeColors;
 
 	bool bSimFrozen = false;
+	bool bBenchDrive = false;
 	bool bPipActive = false;
 	bool bBladeWanted = false;
 	bool bPipSnap = true;

@@ -34,6 +34,7 @@
 #include "Camera/CameraActor.h"
 #include "Camera/CameraComponent.h"
 #include "UnrealClient.h"
+#include "Misc/ScopeExit.h"
 
 namespace
 {
@@ -1625,6 +1626,8 @@ void AFpvWarDirector::Bind(AFpvDronePawn* InPawn)
 	Kit.Glass = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/WarData/M_FpvWarGlass.M_FpvWarGlass"));
 	bNpcShotMode = FParse::Param(FCommandLine::Get(), TEXT("FpvWarNpcShot"));
 	bShotMode = FParse::Param(FCommandLine::Get(), TEXT("FpvWarShot")) || bNpcShotMode;
+	bBench = FParse::Param(FCommandLine::Get(), TEXT("FpvBench"));
+	AFpvWarBuilding::bSyncRegister = bShotMode || FParse::Param(FCommandLine::Get(), TEXT("FpvWarSelfTest")) || FParse::Param(FCommandLine::Get(), TEXT("FpvSyncBuild"));
 	{
 		FString RosterStatus;
 		AFpvWarAgent::LoadTargetRoster(FParse::Param(FCommandLine::Get(), TEXT("FpvSafeTargets")), RosterStatus);
@@ -3103,6 +3106,10 @@ void AFpvWarDirector::Tick(float DeltaSeconds)
 		return;
 	}
 	const float Now = GetWorld() ? static_cast<float>(GetWorld()->GetTimeSeconds()) : 0.0f;
+	if (bBench)
+	{
+		TickBench(Dt);
+	}
 	if (bRealBuildings)
 	{
 		IndoorLodTimer -= Dt;
@@ -3117,13 +3124,41 @@ void AFpvWarDirector::Tick(float DeltaSeconds)
 	{
 		FpsAvg = FMath::Lerp(FpsAvg, FMath::Min(1.0f / Dt, 240.0f), FMath::Min(1.0f, Dt * 1.5f));
 	}
+	// Staged twins (collision still being built over frames, nearest first): whatever the quad can reach within
+	// ~0.3 s gets its collision right now, every frame.
+	if (bRealBuildings && Pawn.IsValid())
+	{
+		const FVector Pl = Pawn->GetActorLocation();
+		AFpvWarBuilding::StageFocus = Pl;
+		const float Near = StageNearRadius(Pawn->GetVelocityCms());
+		for (int32 i : LiveRecs)
+		{
+			AFpvWarBuilding* Lb = RealRecs.IsValidIndex(i) ? RealRecs[i].Live.Get() : nullptr;
+			if (Lb && Lb->HasDeferred())
+			{
+				const double Tn0 = FPlatformTime::Seconds();
+				Lb->FinishNear(Pl, Near);
+				BenchStreamAccum += (FPlatformTime::Seconds() - Tn0) * 1000.0;
+			}
+		}
+	}
 	if (bRealBuildings && RealRecs.Num() > 0 && Pawn.IsValid() && !bShotMode)
 	{
 		StreamTimer -= Dt;
 		if (StreamTimer <= 0.0f)
 		{
 			const FVector V = Pawn->GetVelocityCms();
-			StreamTimer = StreamRealBuildings(Pawn->GetActorLocation(), 1, V) > 0 ? 0.08f : (V.Size2D() > 1500.0f ? 0.12f : 0.25f);
+			const double Ts0 = FPlatformTime::Seconds();
+			const int32 Swapped = bBench && FParse::Param(FCommandLine::Get(), TEXT("FpvBenchNoStream")) ? 0 : StreamRealBuildings(Pawn->GetActorLocation(), 1, V);
+			BenchStreamAccum += (FPlatformTime::Seconds() - Ts0) * 1000.0;
+			BenchSwaps += Swapped;
+			StreamTimer = Swapped > 0 ? 0.08f : (V.Size2D() > 1500.0f ? 0.12f : 0.25f);
+			if (Swapped == 0)
+			{
+				const double Tg0 = FPlatformTime::Seconds();
+				FlushGraveyard(false);
+				BenchStreamAccum += (FPlatformTime::Seconds() - Tg0) * 1000.0;
+			}
 		}
 	}
 	if (bShotMode)
@@ -3161,7 +3196,11 @@ void AFpvWarDirector::Tick(float DeltaSeconds)
 		bHavePrev = true;
 	}
 
-	UpdateAgents(Dt, true);
+	{
+		const double Ta0 = FPlatformTime::Seconds();
+		UpdateAgents(Dt, true);
+		BenchAgentAccum += (FPlatformTime::Seconds() - Ta0) * 1000.0;
+	}
 	if (const AFpvWarAgent* T = Target.Get())
 	{
 		ZoneCenter = T->GetActorLocation();
@@ -4260,6 +4299,7 @@ void AFpvWarDirector::ClearBuildings(bool bForce)
 		return;
 	}
 	RestoreRealInstances();
+	FlushGraveyard(true);
 	bRealBuildings = false;
 	RealBuildingsMap.Reset();
 	for (AFpvWarBuilding* B : Buildings)
@@ -4341,6 +4381,9 @@ static bool AnimeWindowGrid(float Kind, float Ox, float Oy, float OSz, FFpvWarBu
 	S.WinBay = Bay;
 	S.WinHalfW = bRibbon ? Bay * 0.5f - 14.0f : Bay * FMath::Lerp(0.26f, 0.33f, H2);
 	S.WinHalfH = bRibbon ? FloorH * 0.22f : FloorH * FMath::Lerp(0.26f, 0.30f, H4);
+	// Every window is a real opening the quad flies through: at least 1.9 m x 1.9 m clear (12 cm quad radius).
+	S.WinHalfW = FMath::Max(S.WinHalfW, 95.0f);
+	S.WinHalfH = FMath::Max(S.WinHalfH, 95.0f);
 	S.WinGround = OSz > 800.0f ? FloorH : 0.0f;
 	static const float Pal[11][3] = { { 0.95f, 0.91f, 0.82f }, { 0.87f, 0.84f, 0.93f }, { 0.95f, 0.85f, 0.85f }, { 0.85f, 0.92f, 0.86f },
 		{ 0.84f, 0.88f, 0.93f }, { 0.93f, 0.92f, 0.89f }, { 0.94f, 0.83f, 0.76f }, { 0.95f, 0.92f, 0.78f }, { 0.81f, 0.78f, 0.73f },
@@ -4499,28 +4542,19 @@ AFpvWarBuilding* AFpvWarDirector::ActivateReal(int32 Idx)
 		return nullptr;
 	}
 	const double T0 = FPlatformTime::Seconds();
+	double TRemoveMs = 0.0, TPrepMs = 0.0, TBuildMs = 0.0;
 	// The map's instanced meshes (layout boxes / cylinders / scatter), not ours.
-	TArray<UInstancedStaticMeshComponent*> MapIsms;
-	for (TObjectIterator<UInstancedStaticMeshComponent> It; It; ++It)
-	{
-		UInstancedStaticMeshComponent* Ic = *It;
-		if (!IsValid(Ic) || Ic->GetWorld() != World || !Ic->IsRegistered() || Ic->GetInstanceCount() == 0)
-		{
-			continue;
-		}
-		const AActor* O = Ic->GetOwner();
-		if (O && (O == this || O->IsA<AFpvWarBuilding>() || O->IsA<AFpvWarAgent>() || O->IsA<AFpvWarFx>() || O->IsA<AFpvWarBeacon>() || O->IsA<AFpvDronePawn>()))
-		{
-			continue;
-		}
-		MapIsms.Add(Ic);
-	}
+	TArray<UInstancedStaticMeshComponent*> MapIsms = CachedMapIsms();
 	FCollisionQueryParams Q(SCENE_QUERY_STAT(FpvWarRealBuilding), false, Pawn.Get());
 	for (const TWeakObjectPtr<AActor>& A : IgnoredActors)
 	{
 		Q.AddIgnoredActor(A.Get());
 	}
 	for (AFpvWarBuilding* Other : Buildings)
+	{
+		Q.AddIgnoredActor(Other);
+	}
+	for (AFpvWarBuilding* Other : Graveyard)
 	{
 		Q.AddIgnoredActor(Other);
 	}
@@ -4578,7 +4612,7 @@ AFpvWarBuilding* AFpvWarDirector::ActivateReal(int32 Idx)
 			for (int32 i : Idx)
 			{
 				FTransform Xf;
-				if (!Ism->GetInstanceTransform(i, Xf, true))
+				if (!Ism->GetInstanceTransform(i, Xf, true) || Xf.GetScale3D().IsNearlyZero())
 				{
 					continue;
 				}
@@ -4623,15 +4657,12 @@ AFpvWarBuilding* AFpvWarDirector::ActivateReal(int32 Idx)
 			Order.Sort([&](int32 A, int32 B) { return Kill[A] > Kill[B]; });
 			for (int32 o : Order)
 			{
-				FRemovedInst R;
-				R.Comp = Ism;
-				R.Xf = KillXf[o];
-				Rec.Removed.Add(R);
-				Ism->RemoveInstance(Kill[o]);
+				HideInst(Ism, Kill[o], KillXf[o], Rec.Removed);
 				++Here;
 			}
 		}
 		Removed += Here;
+		const double TRemoved = FPlatformTime::Seconds();
 
 		// Loose map meshes (not instanced) poking into the footprint: building-sized parts are hidden too.
 		{
@@ -4739,13 +4770,9 @@ AFpvWarBuilding* AFpvWarDirector::ActivateReal(int32 Idx)
 					FTransform Xf;
 					Ism->GetInstanceTransform(i, Xf, true);
 					const FVector Sz = Ext * Xf.GetScale3D().GetAbs() * 2.0;
-					if (Sz.GetMax() < 450.0 && Sz.Z < 600.0)
+					if (!Xf.GetScale3D().IsNearlyZero() && Sz.GetMax() < 450.0 && Sz.Z < 600.0)
 					{
-						FRemovedInst R;
-						R.Comp = Ism;
-						R.Xf = Xf;
-						Rec.Removed.Add(R);
-						Ism->RemoveInstance(i);
+						HideInst(Ism, i, Xf, Rec.Removed);
 						++Props;
 					}
 				}
@@ -4779,7 +4806,15 @@ AFpvWarBuilding* AFpvWarDirector::ActivateReal(int32 Idx)
 		{
 			return nullptr;
 		}
+		const double TPreBuild = FPlatformTime::Seconds();
 		B->BuildSpec(Kit, S);
+		TBuildMs = (FPlatformTime::Seconds() - TPreBuild) * 1000.0;
+		TPrepMs = (TPreBuild - TRemoved) * 1000.0;
+		TRemoveMs = (TRemoved - T0) * 1000.0;
+		if (const AFpvDronePawn* Pw = Pawn.Get())
+		{
+			B->FinishNear(Pw->GetActorLocation(), StageNearRadius(Pw->GetVelocityCms()));
+		}
 		B->bHotspot = Rng.FRand() < 0.35f;
 		Buildings.Add(B);
 		Rec.Live = B;
@@ -4800,6 +4835,9 @@ AFpvWarBuilding* AFpvWarDirector::ActivateReal(int32 Idx)
 	LiveRecs.Add(Idx);
 	Removed += ReKillReal(Idx);   // anything still reaching into the spawned volume (audit frame)
 	Rec.bBad = false;
+	AFpvWarBuilding::MarkFrameBusy();
+	UE_LOG(LogTemp, Log, TEXT("FPV war: stream timing in %d: remove %.1f prep %.1f build %.1f (flush %.1f) total %.1f ms, instances %d -> %d merged"), Idx, TRemoveMs, TPrepMs, TBuildMs, AFpvWarBuilding::LastFlushMs, (FPlatformTime::Seconds() - T0) * 1000.0,
+		B->MergedFrom, B->MergedTo);
 	UE_LOG(LogTemp, Log, TEXT("FPV war: streamed in real building %d in %.0f ms (%d parts removed, %d props cleared%s%s)"), Idx, (FPlatformTime::Seconds() - T0) * 1000.0,
 		Removed, Props, Moved ? TEXT(", entrance moved") : TEXT(""), Blocked ? TEXT(", approach blocked") : TEXT(""));
 	return B;
@@ -4812,6 +4850,9 @@ void AFpvWarDirector::DeactivateReal(int32 Idx)
 		return;
 	}
 	FRealRec& Rec = RealRecs[Idx];
+	const double TD0 = FPlatformTime::Seconds();
+	double TDestroyMs = 0.0, TRestoreMs = 0.0;
+	const bool bHadLive = Rec.Live.IsValid();
 	if (AFpvWarBuilding* B = Rec.Live.Get())
 	{
 		TArray<TWeakObjectPtr<AFpvWarAgent>> Snapshot = Active;
@@ -4824,8 +4865,12 @@ void AFpvWarDirector::DeactivateReal(int32 Idx)
 			}
 		}
 		Buildings.Remove(B);
-		B->Destroy();
+		// Hidden now (render side), destroyed on a later quiet frame (physics teardown) - see FlushGraveyard.
+		B->SetActorHiddenInGame(true);
+		B->CancelStaging();
+		Graveyard.Add(B);
 	}
+	TDestroyMs = (FPlatformTime::Seconds() - TD0) * 1000.0;
 	Rec.Live = nullptr;
 	LiveRecs.Remove(Idx);
 	TSet<UInstancedStaticMeshComponent*> Touched;
@@ -4836,8 +4881,11 @@ void AFpvWarDirector::DeactivateReal(int32 Idx)
 		{
 			continue;
 		}
-		Ic->AddInstance(Rec.Removed[i].Xf, true);
-		Touched.Add(Ic);
+		RestoreInst(Rec.Removed[i]);
+		if (Rec.Removed[i].Item == INDEX_NONE)
+		{
+			Touched.Add(Ic);
+		}
 	}
 	for (UInstancedStaticMeshComponent* Ic : Touched)
 	{
@@ -4853,6 +4901,8 @@ void AFpvWarDirector::DeactivateReal(int32 Idx)
 		}
 	}
 	Rec.Hidden.Reset();
+	TRestoreMs = (FPlatformTime::Seconds() - TD0) * 1000.0 - TDestroyMs;
+	ON_SCOPE_EXIT { if (bHadLive) UE_LOG(LogTemp, Log, TEXT("FPV war: stream timing out %d: destroy %.1f restore %.1f total %.1f ms"), Idx, TDestroyMs, TRestoreMs, (FPlatformTime::Seconds() - TD0) * 1000.0); };
 	// Restored parts that reach into a still-live neighbour go again (keeps the result order-independent).
 	const float Ri = FMath::Sqrt(Rec.Hx * Rec.Hx + Rec.Hy * Rec.Hy);
 	const FVector RecC = Rec.C;
@@ -4865,6 +4915,97 @@ void AFpvWarDirector::DeactivateReal(int32 Idx)
 			ReKillReal(j);
 		}
 	}
+}
+
+void AFpvWarDirector::HideInst(UInstancedStaticMeshComponent* Ism, int32 Item, const FTransform& Xf, TArray<FRemovedInst>& Into)
+{
+	if (!Ism || !Ism->IsValidInstance(Item))
+	{
+		return;
+	}
+	FRemovedInst R;
+	R.Comp = Ism;
+	R.Xf = Xf;
+	R.Item = Item;
+	Into.Add(R);
+	FTransform Z = Xf;
+	Z.SetScale3D(FVector::ZeroVector);
+	Ism->UpdateInstanceTransform(Item, Z, true, false, true);
+}
+
+void AFpvWarDirector::RestoreInst(const FRemovedInst& R)
+{
+	UInstancedStaticMeshComponent* Ic = R.Comp.Get();
+	if (!Ic)
+	{
+		return;
+	}
+	if (R.Item != INDEX_NONE && Ic->IsValidInstance(R.Item))
+	{
+		Ic->UpdateInstanceTransform(R.Item, R.Xf, true, false, true);
+	}
+	else
+	{
+		Ic->AddInstance(R.Xf, true);
+	}
+}
+
+void AFpvWarDirector::FlushGraveyard(bool bAll)
+{
+	for (int32 i = Graveyard.Num() - 1; i >= 0; --i)
+	{
+		AFpvWarBuilding* B = Graveyard[i];
+		Graveyard.RemoveAt(i);
+		if (IsValid(B))
+		{
+			B->Destroy();
+			if (!bAll)
+			{
+				return;
+			}
+		}
+	}
+}
+
+float AFpvWarDirector::StageNearRadius(const FVector& Vel)
+{
+	return FMath::Max(1200.0f, static_cast<float>(Vel.Size()) * 0.3f + 300.0f);
+}
+
+TArray<UInstancedStaticMeshComponent*> AFpvWarDirector::CachedMapIsms()
+{
+	UWorld* World = GetWorld();
+	const double Now = FPlatformTime::Seconds();
+	if (MapIsmCache.Num() == 0 || Now - MapIsmCacheTime > 3.0)
+	{
+		MapIsmCache.Reset();
+		MapIsmCacheTime = Now;
+		for (TObjectIterator<UInstancedStaticMeshComponent> It; It; ++It)
+		{
+			UInstancedStaticMeshComponent* Ic = *It;
+			if (!IsValid(Ic) || Ic->GetWorld() != World || !Ic->IsRegistered())
+			{
+				continue;
+			}
+			const AActor* O = Ic->GetOwner();
+			if (O && (O == this || O->IsA<AFpvWarBuilding>() || O->IsA<AFpvWarAgent>() || O->IsA<AFpvWarFx>() || O->IsA<AFpvWarBeacon>() || O->IsA<AFpvDronePawn>()))
+			{
+				continue;
+			}
+			MapIsmCache.Add(Ic);
+		}
+	}
+	TArray<UInstancedStaticMeshComponent*> Out;
+	Out.Reserve(MapIsmCache.Num());
+	for (const TWeakObjectPtr<UInstancedStaticMeshComponent>& W : MapIsmCache)
+	{
+		UInstancedStaticMeshComponent* Ic = W.Get();
+		if (IsValid(Ic) && Ic->IsRegistered() && Ic->GetInstanceCount() > 0)
+		{
+			Out.Add(Ic);
+		}
+	}
+	return Out;
 }
 
 int32 AFpvWarDirector::ReKillReal(int32 Idx)
@@ -4890,15 +5031,9 @@ int32 AFpvWarDirector::ReKillReal(int32 Idx)
 	const FBox Bx(FVector(C.X - Rr, C.Y - Rr, Ground - 600.0f), FVector(C.X + Rr, C.Y + Rr, Top + 3000.0f));
 	const FVector Cz(C.X, C.Y, 0.0f);
 	int32 N = 0;
-	for (TObjectIterator<UInstancedStaticMeshComponent> It; It; ++It)
+	for (UInstancedStaticMeshComponent* Ism : CachedMapIsms())
 	{
-		UInstancedStaticMeshComponent* Ism = *It;
-		if (!IsValid(Ism) || Ism->GetWorld() != World || !Ism->IsRegistered() || Ism->GetInstanceCount() == 0 || !Ism->Bounds.GetBox().Intersect(Bx))
-		{
-			continue;
-		}
-		const AActor* Ow = Ism->GetOwner();
-		if (Ow && (Ow == this || Ow->IsA<AFpvWarBuilding>() || Ow->IsA<AFpvWarAgent>() || Ow->IsA<AFpvWarFx>() || Ow->IsA<AFpvWarBeacon>() || Ow->IsA<AFpvDronePawn>()))
+		if (!Ism->Bounds.GetBox().Intersect(Bx))
 		{
 			continue;
 		}
@@ -4915,7 +5050,7 @@ int32 AFpvWarDirector::ReKillReal(int32 Idx)
 		for (int32 i : Idx2)
 		{
 			FTransform Xf;
-			if (!Ism->GetInstanceTransform(i, Xf, true))
+			if (!Ism->GetInstanceTransform(i, Xf, true) || Xf.GetScale3D().IsNearlyZero())
 			{
 				continue;
 			}
@@ -4945,14 +5080,8 @@ int32 AFpvWarDirector::ReKillReal(int32 Idx)
 		Order.Sort([&](int32 A, int32 B) { return Kill[A] > Kill[B]; });
 		for (int32 o : Order)
 		{
-			if (Ism->RemoveInstance(Kill[o]))
-			{
-				FRemovedInst R;
-				R.Comp = Ism;
-				R.Xf = KillXf[o];
-				Rec.Removed.Add(R);
-				++N;
-			}
+			HideInst(Ism, Kill[o], KillXf[o], Rec.Removed);
+			++N;
 		}
 	}
 	return N;
@@ -5302,6 +5431,7 @@ int32 AFpvWarDirector::StreamRealBuildings(const FVector& Around, int32 MaxSwaps
 	{
 		return 0;
 	}
+	AFpvWarBuilding::StageFocus = Around;
 	// Pinned: the building holding the live indoor target.
 	int32 Pinned = INDEX_NONE;
 	if (const AFpvWarAgent* T = Target.Get())
@@ -5422,9 +5552,11 @@ int32 AFpvWarDirector::StreamRealBuildings(const FVector& Around, int32 MaxSwaps
 			++Swaps;
 		}
 	}
-	if (bDeact)
+	if (bDeact && bFull)
 	{
 		// anything a removed twin put back (map parts, scatter, moved props) that reaches into a live one goes again
+		// (streaming: DeactivateReal already re-kills the neighbours its restored parts can reach; in-place restore keeps
+		// indices, so only a full rebuild needs the sweep over every live twin)
 		for (int32 i : LiveRecs.Array())
 		{
 			ReKillReal(i);
@@ -5554,7 +5686,7 @@ void AFpvWarDirector::AuditRealBuildings(int32& OutOverlap, int32& OutFloating, 
 			for (int32 i : Ism->GetInstancesOverlappingBox(Bx, true))
 			{
 				FTransform Xf;
-				if (!Ism->GetInstanceTransform(i, Xf, true))
+				if (!Ism->GetInstanceTransform(i, Xf, true) || Xf.GetScale3D().IsNearlyZero())
 				{
 					continue;
 				}
@@ -6721,7 +6853,7 @@ void AFpvWarDirector::SelfTestWorld(FString& Out, int32& Pass, int32& Total)
 		UE_LOG(LogTemp, Log, TEXT("FPV war selftest: %s glass panes tested %d: no-blade blocked %d, blade shattered (no crash) %d;%s"), *MapName, Tried, BlockOk, BreakOk, *GlassLog);
 	}
 	// ---- live flight: the real quad sim + collision flying into a window at 20 m/s (centred and 10 cm off the
-	// frame): blade stowed -> stopped outside (crash or bounce), blade out -> pane shatters, no crash, inside.
+	// frame): every window is enterable - blade stowed or out, the pane shatters on contact, no crash, inside.
 	if (AFpvDronePawn* Pw = Pawn.Get())
 	{
 		const FVector SavedLoc = Pw->GetActorLocation();
@@ -6764,8 +6896,8 @@ void AFpvWarDirector::SelfTestWorld(FString& Out, int32& Pass, int32& Total)
 				const int32 P0 = B->GetGlassCount();
 				FVector End;
 				const bool bCrashStow = Pw->RunFlightTest(Start, Yaw, Vel, false, 0.2f, End);
-				const bool bOutside = FVector::DotProduct(End - PaneW, Nw) > -5.0f;
-				const bool bStowOk = bOutside && B->GetGlassCount() == P0;
+				const float DepthStow = -static_cast<float>(FVector::DotProduct(End - PaneW, Nw));
+				const bool bStowOk = !bCrashStow && DepthStow > 60.0f && B->GetGlassCount() < P0;
 				B->RepairGlass();
 				const bool bCrashBlade = Pw->RunFlightTest(Start, Yaw, Vel, true, 0.2f, End);
 				const float Depth = -static_cast<float>(FVector::DotProduct(End - PaneW, Nw));
@@ -6774,13 +6906,78 @@ void AFpvWarDirector::SelfTestWorld(FString& Out, int32& Pass, int32& Total)
 				FlyStowOk += bStowOk ? 1 : 0;
 				FlyBladeOk += bBladeOk ? 1 : 0;
 				FlyLog += FString::Printf(TEXT(" %s/%s:%s%s+%s(%.0fcm in)"), AFpvWarBuilding::TypeLabel(B->GetType()), Variant ? TEXT("edge") : TEXT("mid"),
-					bCrashStow ? TEXT("crash") : TEXT("bounce"), bStowOk ? TEXT("") : TEXT("!"), bBladeOk ? TEXT("in") : (bCrashBlade ? TEXT("CRASH") : TEXT("FAIL")), Depth);
+					bStowOk ? TEXT("in") : (bCrashStow ? TEXT("CRASH") : TEXT("FAIL")), TEXT(""), bBladeOk ? TEXT("in") : (bCrashBlade ? TEXT("CRASH") : TEXT("FAIL")), Depth);
 			}
 		}
 		Pw->Relaunch(SavedLoc, SavedYaw, FVector::ZeroVector);
-		Check(TEXT("fly-stowed-blocked"), FlyTried > 0 && FlyStowOk == FlyTried);
+		Check(TEXT("fly-stowed-through"), FlyTried > 0 && FlyStowOk == FlyTried);
 		Check(TEXT("fly-blade-through"), FlyTried > 0 && FlyBladeOk == FlyTried);
-		UE_LOG(LogTemp, Log, TEXT("FPV war selftest: %s live flight into windows at 20 m/s: %d runs, stowed blocked %d, blade through %d;%s"), *MapName, FlyTried, FlyStowOk, FlyBladeOk, *FlyLog);
+		UE_LOG(LogTemp, Log, TEXT("FPV war selftest: %s live flight into windows at 20 m/s: %d runs, stowed through %d, blade through %d;%s"), *MapName, FlyTried, FlyStowOk, FlyBladeOk, *FlyLog);
+	}
+	// ---- every window of every live twin is enterable: a drone-sized opening (>= 1.8 x 1.8 m), the quad's own
+	// sweep from 1.5 m outside goes through the pane (shatter) at least 0.6 m into the room, and there is a floor
+	// right under it (the interior is hollow, not a solid block).
+	if (AFpvDronePawn* Pw = Pawn.Get())
+	{
+		int32 WinTotal = 0, WinSize = 0, WinPass = 0, WinFloor = 0;
+		FString WinFail;
+		FCollisionQueryParams Qf(SCENE_QUERY_STAT(FpvWarWinFloor), false, Pw);
+		for (AFpvWarBuilding* B : Buildings)
+		{
+			if (!IsValid(B))
+			{
+				continue;
+			}
+			B->FinishDeferred();
+			const TArray<FFpvWarOpening> Ops = B->GetOpenings();
+			for (const FFpvWarOpening& O : Ops)
+			{
+				if (O.Kind != EFpvWarOpeningKind::Window || FMath::Abs(O.Normal.Z) > 0.5f)
+				{
+					continue;
+				}
+				++WinTotal;
+				const bool bSize = O.Width >= 180.0f && O.Height >= 180.0f;
+				const FVector C = B->LocalToWorld3(O.Center);
+				const FVector N = B->DirToWorld(O.Normal);
+				FVector V = -N * 1500.0f;
+				FHitResult H;
+				int32 Sh = 0;
+				const bool bHit = Pw->SweepWithGlass(C + N * 150.0f, C - N * 150.0f, V, H, true, &Sh);
+				const float Depth = bHit ? -static_cast<float>(FVector::DotProduct(H.Location - C, N)) : 150.0f;
+				const bool bPass = !bHit || Depth > 60.0f;
+				const FVector In = C - N * 100.0f;
+				FHitResult G;
+				// a floor of this building under the sill, at most one storey down (a room behind the glass, not a void)
+				// (shop counters / displays right behind the glass are looked past)
+				FCollisionQueryParams Qg = Qf;
+				bool bFloorHit = false, bFloor = false;
+				float Drop = 9999.0f;
+				for (int32 Try = 0; Try < 4 && !bFloor; ++Try)
+				{
+					bFloorHit = GetWorld()->LineTraceSingleByChannel(G, In, In - FVector(0, 0, 650.0f), ECC_WorldStatic, Qg);
+					Drop = bFloorHit ? static_cast<float>(In.Z - G.ImpactPoint.Z) : 9999.0f;
+					bFloor = bFloorHit && G.GetActor() == B && Drop >= O.Height * 0.5f - 15.0f && Drop <= O.Height * 0.5f + 330.0f;
+					if (!bFloorHit || G.GetActor() != B || Drop >= O.Height * 0.5f - 15.0f)
+					{
+						break;
+					}
+					Qg.AddIgnoredComponent(G.GetComponent());
+				}
+				WinSize += bSize ? 1 : 0;
+				WinPass += bPass ? 1 : 0;
+				WinFloor += bFloor ? 1 : 0;
+				if ((!bSize || !bPass || !bFloor) && WinFail.Len() < 400)
+				{
+					WinFail += FString::Printf(TEXT(" %s/%dF %.0fx%.0f%s%s%s"), AFpvWarBuilding::TypeLabel(B->GetType()), O.Floor + 1, O.Width, O.Height,
+						bSize ? TEXT("") : TEXT(" SMALL"), bPass ? TEXT("") : *FString::Printf(TEXT(" BLOCKED(%s %.0fcm)"), H.GetComponent() ? *H.GetComponent()->GetName() : TEXT("-"), Depth),
+						bFloor ? TEXT("") : *FString::Printf(TEXT(" NO-FLOOR(%s %.0fcm)"), bFloorHit && G.GetComponent() ? *G.GetComponent()->GetName() : TEXT("-"), Drop));
+				}
+			}
+			B->RepairGlass();
+		}
+		Check(TEXT("window-entry"), WinTotal > 0 && WinSize == WinTotal && WinPass == WinTotal && WinFloor == WinTotal);
+		UE_LOG(LogTemp, Log, TEXT("FPV war selftest: %s windows %d: drone-sized %d, flown through %d, floor inside %d;%s"), *MapName, WinTotal, WinSize, WinPass, WinFloor, *WinFail);
 	}
 	UE_LOG(LogTemp, Log, TEXT("FPV war selftest: %s buildings %d (%d instances, %d lights): openings clear %d/%d%s, shaft sweeps clear %d/%d"),
 		*MapName, Buildings.Num(), Instances, Lights, OpenOk, OpenTotal, FirstBlocked.IsEmpty() ? TEXT("") : *FString::Printf(TEXT(" (blocked: %s)"), *FirstBlocked), ShaftOk, ShaftTotal);
@@ -7023,8 +7220,13 @@ void AFpvWarDirector::SelfTestWorld(FString& Out, int32& Pass, int32& Total)
 				if (IsValid(Ic) && Ic->GetWorld() == World && O && !O->IsA<AFpvWarBuilding>() && !O->IsA<AFpvWarAgent>() && O != this
 					&& !O->IsA<AFpvWarFx>() && !O->IsA<AFpvWarBeacon>() && !O->IsA<APawn>())
 				{
-					N += Ic->GetInstanceCount();
-					if (Snap) { Snap->Add(Ic, Ic->GetInstanceCount()); }
+					int32 Vis = 0;
+					for (const FInstancedStaticMeshInstanceData& Id : Ic->PerInstanceSMData)
+					{
+						Vis += Id.Transform.GetScaleVector().IsNearlyZero() ? 0 : 1;
+					}
+					N += Vis;
+					if (Snap) { Snap->Add(Ic, Vis); }
 				}
 			}
 			return N;
@@ -7158,7 +7360,7 @@ void AFpvWarDirector::SelfTestWorld(FString& Out, int32& Pass, int32& Total)
 				for (int32 i : Ism->GetInstancesOverlappingBox(Area, true))
 				{
 					FTransform Xf;
-					if (!Ism->GetInstanceTransform(i, Xf, true))
+					if (!Ism->GetInstanceTransform(i, Xf, true) || Xf.GetScale3D().IsNearlyZero())
 					{
 						continue;
 					}

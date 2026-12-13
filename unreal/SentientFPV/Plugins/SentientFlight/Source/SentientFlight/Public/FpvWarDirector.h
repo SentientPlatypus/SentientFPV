@@ -590,7 +590,23 @@ private:
 	{
 		TWeakObjectPtr<UInstancedStaticMeshComponent> Comp;
 		FTransform Xf;
+		/** Instance index when hidden in place (zero scale, same index); INDEX_NONE = really removed (re-added on restore). */
+		int32 Item = INDEX_NONE;
 	};
+	/** Hide a map instance in place: zero scale at the same location (HISM in-place update: no cluster-tree rebuild, no
+	 *  proxy re-creation, its physics body is released), remembered in Into for RestoreInst. */
+	static void HideInst(UInstancedStaticMeshComponent* Ism, int32 Item, const FTransform& Xf, TArray<FRemovedInst>& Into);
+	static void RestoreInst(const FRemovedInst& R);
+	/** Twins swapped out: hidden at once, destroyed one per quiet frame (spreads the physics / render teardown). */
+	UPROPERTY()
+	TArray<TObjectPtr<AFpvWarBuilding>> Graveyard;
+	void FlushGraveyard(bool bAll);
+	/** The map's own instanced meshes (not war actors), cached for a few seconds (the object iterator is slow). */
+	TArray<UInstancedStaticMeshComponent*> CachedMapIsms();
+	/** Staged twin parts within this distance of the quad get their collision immediately. */
+	static float StageNearRadius(const FVector& Vel);
+	TArray<TWeakObjectPtr<UInstancedStaticMeshComponent>> MapIsmCache;
+	double MapIsmCacheTime = 0.0;
 	TArray<FRemovedInst> RemovedInstances;
 	/** One streamable real building: its spec + map parts; Live while its enterable twin is spawned. */
 	struct FRealRec
@@ -664,6 +680,24 @@ private:
 	FVector ShotOffset = FVector::ZeroVector;
 	FVector ShotLookOffset = FVector::ZeroVector;
 	void TickNpcShots(float Dt);
+	// -FpvBench (FpvWarBench.cpp): scripted fast flight along the road graph, frame-time stats to Saved/FpvBench_<Map>_<Tag>.txt/.csv, then exit.
+	bool bBench = false;
+	int32 BenchPhase = 0;
+	float BenchClock = 0.0f;
+	float BenchDist = 0.0f;
+	float BenchSpeed = 4000.0f;
+	float BenchSeconds = 15.0f;
+	double BenchLastWall = 0.0;
+	FString BenchTag;
+	TArray<FVector> BenchPath;
+	TArray<float> BenchCum;
+	TArray<float> BenchFrameMs, BenchGameMs, BenchRenderMs, BenchGpuMs, BenchStreamMs, BenchAgentMs;
+	int32 BenchSwaps = 0;
+	double BenchStreamAccum = 0.0;
+	double BenchAgentAccum = 0.0;
+	void TickBench(float Dt);
+	bool BuildBenchPath();
+	void FinishBench();
 	void LoadNpcModels();
 
 	UPROPERTY()
