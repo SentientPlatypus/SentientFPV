@@ -1,4 +1,4 @@
-# Anime render style
+# Stylized render style (internal asset names still say "Anime")
 
 v6: ground and street detail stays readable to ~2 km. Pavement (tile / brick joints, 6 m slabs, 30 m paving bands) and
 road markings (dashes, edge lines, crossings) are box-filtered pattern averages, so they converge instead of fading to
@@ -8,7 +8,7 @@ distance fade), city terrain no longer gets the blue soft-shadow tint, and the c
 v5: city maps are high-key (exposure bias +0.15, light pastels, light cool shadows); natural maps use a soft terrain
 path (CustomStencil 77 on terrain / rocks, set at runtime with r.CustomDepth=3), restyled terrain layers and a blue
 aerial haze; facades keep windows out to ~1.5-2 km (filtered pattern, no shimmer); six procedural tree variants
-picked per instance and per map biome. Settings -> DISPLAY -> **Anime brightness** (0.5-2, saved) scales exposure.
+picked per instance and per map biome. Settings -> DISPLAY -> **Stylized brightness** (0.5-2, saved) scales exposure.
 Haze knobs on PP_FpvToon: HazeColor, HazeMax (HazeStart / HazeScale / HazeBright are set per map type at runtime).
 Terrain knobs: TerrainSoft, TerrainShadowLevel, TerrainShadowTint.
 
@@ -25,7 +25,7 @@ Fast tuning (open the material, change the parameter default, save; PIE picks it
 - `M_FpvAnimeSurface` / `M_FpvAnimeGround` / `M_FpvAnimeFoliage` / `M_FpvAnimeTree` (group Look): `PaletteSat`
   (1 = authored palette, <1 dustier), `PinkFraction` (foliage + tree, 0.08), `BlossomGlow`, `RimGlow`.
 
-Settings -> DISPLAY -> **Render style = ANIME** (or **F8** in flight). Applies live, saved in `GameUserSettings.ini`
+Settings -> DISPLAY -> **Render style = STYLIZED** (or **F8** in flight). Applies live, saved in `GameUserSettings.ini`
 (`[SentientFPV.Display]`: RenderStyle, ToonOutline, ToonLineWidth, ToonBands, optional ToonLineColor=R,G,B).
 
 What switches on:
@@ -45,7 +45,7 @@ What switches on:
 - **Post-process** (`PP_FpvToon`, before tonemapping): real cel shading - lighting = scene colour / GBuffer albedo,
   quantised into shadow / mid / lit bands (blue-violet shadows, warm lit), whole-pixel ink outlines coloured as the
   darkened surface colour, saturation + vibrance. Sky pixels and invalid depth pass through; NaN-guarded.
-- **Lumen reflections off** in anime mode (the painted sky reflects via the sky light). They caused black flashes on
+- **Lumen reflections off** in Stylized mode (the painted sky reflects via the sky light). They caused black flashes on
   glossy glass when turning fast.
 Switching back restores every original material, the sun, fog, clouds and sky.
 

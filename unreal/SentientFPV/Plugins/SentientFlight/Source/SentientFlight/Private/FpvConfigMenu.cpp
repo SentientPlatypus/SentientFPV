@@ -1574,7 +1574,7 @@ TSharedRef<SWidget> SFpvConfigMenu::BuildDisplayTab()
 		[Display](float V) { if (UFpvDisplaySubsystem* D = Display()) { D->SetQualityLevel(FMath::RoundToInt(V)); } });
 	TabFirstFocus[TabDisplay] = QualityField;
 
-	TSharedRef<SFpvValueField> StyleField = FpvField(200.0f, FpvOptSpec({ TEXT("REALISTIC"), TEXT("ANIME") }),
+	TSharedRef<SFpvValueField> StyleField = FpvField(200.0f, FpvOptSpec({ TEXT("REALISTIC"), TEXT("STYLIZED") }),
 		[Display]() { const UFpvDisplaySubsystem* D = Display(); return D ? static_cast<float>(D->GetRenderStyle()) : 0.0f; },
 		[Display](float V) { if (UFpvDisplaySubsystem* D = Display()) { D->SetRenderStyle(FMath::RoundToInt(V)); } });
 	TSharedRef<SFpvValueField> OutlineField = FpvField(200.0f, FpvNumSpec(0.0f, 1.0f, 0.05f, 2),
@@ -1639,7 +1639,7 @@ TSharedRef<SWidget> SFpvConfigMenu::BuildDisplayTab()
 				]
 				+ SVerticalBox::Slot().AutoHeight().Padding(FMargin(0.0f, 10.0f, 0.0f, 4.0f))
 				[
-					ToonRow(TEXT("Render style (F8)"), StyleField, TEXT("Anime: painted sky, pastel buildings with windows, cel shading and ink outlines. Saved, applies live."))
+					ToonRow(TEXT("Render style (F8)"), StyleField, TEXT("Stylized: painted sky, pastel buildings with windows, cel shading and ink outlines. Saved, applies live."))
 				]
 				+ SVerticalBox::Slot().AutoHeight().Padding(FMargin(0.0f, 4.0f))
 				[
@@ -1655,7 +1655,7 @@ TSharedRef<SWidget> SFpvConfigMenu::BuildDisplayTab()
 				]
 				+ SVerticalBox::Slot().AutoHeight().Padding(FMargin(0.0f, 4.0f))
 				[
-					ToonRow(TEXT("Anime brightness"), BrightField, TEXT("Exposure multiplier for anime mode (1 = default)."))
+					ToonRow(TEXT("Stylized brightness"), BrightField, TEXT("Exposure multiplier for the Stylized look (1 = default)."))
 				]
 				+ SVerticalBox::Slot().AutoHeight().Padding(FMargin(0.0f, 4.0f, 0.0f, 0.0f))
 				[

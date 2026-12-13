@@ -56,6 +56,7 @@ private:
 	void LogEvent(const FString& What);
 	void SetRoomCam(bool bOn, const FVector& Target);
 	void TickRoomCam(float Dt);
+	void CutRoomCamToTarget(const FVector& Target);
 
 	bool LineClear(const FVector& A, const FVector& B) const;
 	bool GroundZ(const FVector& P, float& OutZ) const;

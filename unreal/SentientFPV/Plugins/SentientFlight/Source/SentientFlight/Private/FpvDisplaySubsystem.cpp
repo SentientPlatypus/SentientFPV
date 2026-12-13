@@ -99,11 +99,11 @@ void UFpvDisplaySubsystem::LoadToonSettings()
 		Width = 1.0f;
 	}
 	RenderStyle = FMath::Clamp(Style, 0, 1);
-	// -FpvStyle=anime|real: this session only (captures, screenshots); the saved setting is left alone.
+	// -FpvStyle=stylized|real (anime is a silent alias): this session only (captures, screenshots); the saved setting is left alone.
 	FString StyleArg;
 	if (FParse::Value(FCommandLine::Get(), TEXT("FpvStyle="), StyleArg))
 	{
-		RenderStyle = StyleArg.Equals(TEXT("anime"), ESearchCase::IgnoreCase) ? 1 : 0;
+		RenderStyle = (StyleArg.Equals(TEXT("stylized"), ESearchCase::IgnoreCase) || StyleArg.Equals(TEXT("anime"), ESearchCase::IgnoreCase)) ? 1 : 0;
 	}
 	ToonBands = FMath::Clamp(Bands, 2, 4);
 	ToonOutline = FMath::Clamp(Outline, 0.0f, 1.0f);
@@ -156,7 +156,7 @@ bool UFpvDisplaySubsystem::EnsureToonObjects()
 		if (!Base)
 		{
 			bToonLoadFailed = true;
-			UE_LOG(LogTemp, Warning, TEXT("FPV display: anime style needs %s - generate it with Tools/build_toon.py (see Tools/README_anime.md)"), FpvToonPackage);
+			UE_LOG(LogTemp, Warning, TEXT("FPV display: stylized style needs %s - generate it with Tools/build_toon.py (see Tools/README_anime.md)"), FpvToonPackage);
 			return false;
 		}
 		ToonMaterial = UMaterialInstanceDynamic::Create(Base, this);
@@ -269,13 +269,13 @@ FString UFpvDisplaySubsystem::GetToonStatus() const
 {
 	if (RenderStyle != 1)
 	{
-		return TEXT("Realistic. Anime = painted sky, pastel facades, cel shading, ink outlines (F8 toggles).");
+		return TEXT("Realistic. Stylized = painted sky, pastel facades, cel shading, ink outlines (F8 toggles).");
 	}
 	if (bToonLoadFailed || bAnimeMastersMissing)
 	{
-		return TEXT("ANIME ASSETS MISSING: run Tools/build_anime.py once in the editor (Tools/README_anime.md).");
+		return TEXT("STYLIZED ASSETS MISSING: run Tools/build_anime.py once in the editor (Tools/README_anime.md).");
 	}
-	return FString::Printf(TEXT("Anime: %d bands, outline %.0f%%, line width %.1f px, brightness %.2f."), ToonBands, ToonOutline * 100.0f, ToonLineWidth, AnimeBrightness);
+	return FString::Printf(TEXT("Stylized: %d bands, outline %.0f%%, line width %.1f px, brightness %.2f."), ToonBands, ToonOutline * 100.0f, ToonLineWidth, AnimeBrightness);
 }
 
 void UFpvDisplaySubsystem::ApplyQuality(int32 Level)
@@ -365,5 +365,5 @@ FString UFpvDisplaySubsystem::GetStatusLine() const
 	const float Ms = SmoothedFrameSeconds * 1000.0f;
 	return FString::Printf(TEXT("GFX %s [F6]   %.0f FPS  %.1f ms   STATS %s [F7]   STYLE %s [F8]"),
 		FpvQualityNames[QualityLevel], Ms > 0.0f ? 1000.0f / Ms : 0.0f, Ms, FpvStatsNames[Stats],
-		RenderStyle == 1 ? TEXT("ANIME") : TEXT("REALISTIC"));
+		RenderStyle == 1 ? TEXT("STYLIZED") : TEXT("REALISTIC"));
 }

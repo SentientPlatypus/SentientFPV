@@ -675,6 +675,11 @@ void AFpvDronePawn::SetDemoSpectator(bool bOn)
 	{
 		P->SetVisibleInSceneCaptureOnly(!bOn);
 	}
+	// The PiP studio lights (channel 1, parented to the quad) would blow the model out from a close spectator view.
+	for (UPointLightComponent* L : PipLights)
+	{
+		L->SetVisibility(!bOn && IsWarMode());
+	}
 }
 
 void AFpvDronePawn::GetBladeSegment(FVector& OutBase, FVector& OutTip) const

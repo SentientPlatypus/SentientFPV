@@ -394,6 +394,10 @@ void AFpvDemoCapture::TickWar(float Dt)
 			{
 				IndoorStage = 2;
 				LogEvent(TEXT("window pass"));
+				if (bRoomCamOn)
+				{
+					CutRoomCamToTarget(Center);
+				}
 			}
 		}
 		if (IndoorStage == 2)
@@ -459,6 +463,16 @@ void AFpvDemoCapture::SetRoomCam(bool bOn, const FVector& Target)
 	RoomTarget = Target;
 	const FVector Start = Target + FVector(0.0f, 0.0f, 40.0f);
 	FVector Want = Start + Back * 220.0f + Side * 110.0f;
+	// Stay close to the window (so the quad is big in frame as it breaks through), and not far off its axis.
+	{
+		const float Depth = static_cast<float>(FVector::DotProduct(Want - Plane, -EntryNormal.GetSafeNormal2D()));
+		if (Depth > 300.0f)
+		{
+			Want -= -EntryNormal.GetSafeNormal2D() * (Depth - 300.0f);
+		}
+		const float Lat = static_cast<float>(FVector::DotProduct(Want - Plane, Side));
+		Want -= Side * (Lat - FMath::Clamp(Lat, -180.0f, 180.0f));
+	}
 	FHitResult Hit;
 	FCollisionQueryParams Q(SCENE_QUERY_STAT(FpvDemo), false, P);
 	if (GetWorld()->SweepSingleByChannel(Hit, Start, Want, FQuat::Identity, ECC_Visibility, FCollisionShape::MakeSphere(25.0f), Q))
@@ -484,6 +498,36 @@ void AFpvDemoCapture::SetRoomCam(bool bOn, const FVector& Target)
 		PC->SetViewTarget(Cam);
 	}
 	LogEvent(FString::Printf(TEXT("roomcam on (%.0f cm into the room)"), static_cast<float>(FVector::DotProduct(Want - Plane, In))));
+}
+
+// Second cut of the room camera: now the quad is inside, put the lens a couple of metres from the target on the window
+// side, so the last second is the quad flying at the target.
+void AFpvDemoCapture::CutRoomCamToTarget(const FVector& Target)
+{
+	ACameraActor* Cam = RoomCam.Get();
+	if (!Cam)
+	{
+		return;
+	}
+	const FVector Plane = EntryPoint - EntryNormal * 80.0f;
+	FVector Toward = (Plane - Target).GetSafeNormal2D();
+	if (Toward.IsNearlyZero())
+	{
+		Toward = EntryNormal.GetSafeNormal2D();
+	}
+	const FVector Side = FVector::CrossProduct(Toward, FVector::UpVector).GetSafeNormal();
+	const FVector Start = Target + FVector(0.0f, 0.0f, 50.0f);
+	FVector Want = Start + Toward * FMath::Min(300.0f, static_cast<float>(FVector::Dist2D(Plane, Target)) * 0.6f) + Side * 130.0f;
+	FHitResult Hit;
+	FCollisionQueryParams Q(SCENE_QUERY_STAT(FpvDemo), false, Pawn.Get());
+	if (GetWorld()->SweepSingleByChannel(Hit, Start, Want, FQuat::Identity, ECC_Visibility, FCollisionShape::MakeSphere(25.0f), Q))
+	{
+		Want = Start + (Want - Start).GetSafeNormal() * FMath::Max(0.0f, Hit.Distance - 40.0f);
+	}
+	RoomTarget = Target;
+	const FVector Focus = FMath::Lerp(Target, Pawn->GetActorLocation(), 0.5f);
+	Cam->SetActorLocationAndRotation(Want, (Focus - Want).Rotation());
+	LogEvent(TEXT("roomcam cut to target"));
 }
 
 void AFpvDemoCapture::TickRoomCam(float Dt)

@@ -25,7 +25,7 @@ I built SentientFPV to practice FPV flying. The FPV sims on Steam aren't free, s
 
 ![War Mode kamikaze strikes, ending on an indoor target taken through a window](docs/gifs/kamikaze_compilation.gif)
 
-*War Mode strikes on street targets in New York (Realistic and Anime), then an indoor target: in through the glass, seen from a camera inside the room, slowed down.*
+*War Mode strikes on street targets in New York (Realistic and Stylized), then an indoor target: in through the glass, seen from a camera inside the room, slowed down.*
 
 ![Glass skyscraper curtain-wall facades in New York](docs/screenshots/glass_tower_facade.jpg)
 
@@ -33,21 +33,23 @@ I built SentientFPV to practice FPV flying. The FPV sims on Steam aren't free, s
 
 ![Street-level building with enterable windows](docs/screenshots/street_enterable_windows.jpg)
 
-![War Mode street with pedestrians in New York](docs/screenshots/war_mode_street.jpg)
-
 ### Freestyle, endless racing, and visual styles
 
 - **Free Fly**: freestyle with no timer and no rules on open maps: Alpine, Canyon, Bando, Coast, Autumn, Snow, City, the real cities, and the original procedural FreeFly map.
 - **Run Mode**: endless procedural gate racing on any map, with a timer, score and streak.
-- **F8** switches the render style between Anime (cel shading, ink outlines, painted sky) and Realistic. **F6** cycles graphics presets (Low / Medium / High / Epic), **F7** cycles performance stats.
+- **F8** switches the render style between Stylized (cel shading, ink outlines, painted sky) and Realistic. **F6** cycles graphics presets (Low / Medium / High / Epic), **F7** cycles performance stats.
 
-![Run Mode gates in the Canyon, Anime style](docs/gifs/run_gates_anime.gif)
+![Free Fly over the Coast map in the Realistic look](docs/screenshots/free_fly_coast.jpg)
 
-*Run Mode in the Canyon, Anime style.*
+*Free Fly over the Coast map, Realistic look.*
 
-![Run Mode gates in the Canyon, Realistic style](docs/gifs/run_gates_realistic.gif)
+![Run Mode gates in the Canyon, Stylized look](docs/gifs/run_gates_stylized.gif)
 
-*The same mode in Realistic style. Every course is generated fresh, so no two runs are the same.*
+*Run Mode in the Canyon, Stylized look.*
+
+![Run Mode gates in the Canyon, Realistic look](docs/gifs/run_gates_realistic.gif)
+
+*The same mode in the Realistic look. Every course is generated fresh, so no two runs are the same.*
 
 ![Free Fly across several maps](docs/gifs/freefly_maps.gif)
 

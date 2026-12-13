@@ -78,7 +78,7 @@ Kamikaze FPV strike contracts on any built map. No map rebuild: targets, crowd a
   bottom-centre of the FPV view (below the crosshair, hidden from the PiP).
 - HUD: tactical crosshair (closes in and turns red with the blade), BLADE ARMED / SAFE, target bracket from the projected body box
   with `TARGET: VAN  84 m` pill, screen-edge chevrons when off screen, amber civilian ticks within 30 m,
-  CAUTION: CIVILIANS under 8 m, timer / score / kills / chain / best, kill & fail flashes, end card. Works in Realistic and Anime.
+  CAUTION: CIVILIANS under 8 m, timer / score / kills / chain / best, kill & fail flashes, end card. Works in Realistic and Stylized.
 - People / cars / vans are procedural (engine basic shapes, palette materials): swinging limbs, spinning wheels, ground-aligned
   vehicles. The target wears red markings (armband / visor / stripes / bull bar) plus a rotating beacon ring and a beam beyond 45 m.
 - Sounds are synthesized (no assets): blade shing / retract click, kill boom + confirm, collateral alarm, no-blade thud, beeps.

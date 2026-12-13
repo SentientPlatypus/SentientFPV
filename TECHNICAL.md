@@ -532,18 +532,19 @@ takes over the quad and writes one PNG per frame. Run it with a fixed timestep s
 - `run`: follows the generated Run Mode course through every gate center (Hermite curves along each gate's axis).
 - `war`: blade out. High cruise to street targets, then a steep terminal dive. Indoor targets go in through the window
   nearest the target: line up 25 m out on its axis, thread it head-on, then hit the target. `-FpvDemoIndoor` re-rolls
-  contracts until the target is indoors. `-FpvDemoRoomCam` cuts to a camera inside the target's room, in slow motion,
-  for the window break and the hit.
+  contracts until the target is indoors. `-FpvDemoRoomCam` cuts to a camera just inside the window, in slow motion, for
+  the window break, then to a second camera near the target for the hit. The spectator view hides the HUD, shows the
+  third-person quad model and turns the PiP studio lights off so the black quad is not blown out.
 - `free`: smooth line about 16 m over the ground or roofs, turning away from obstacles.
 
 Other flags: `-FpvDemoOut=<folder>`, `-FpvDemoWarm=<frames held at the spawn first>`, `-FpvDemoFrames=<frames to write>`,
-`-FpvDemoSpeed=<m/s>`, `-FpvStyle=anime|real` and `-FpvQuality=0..3` (this session only, nothing saved), and
+`-FpvDemoSpeed=<m/s>`, `-FpvStyle=stylized|real` and `-FpvQuality=0..3` (this session only, nothing saved), and
 `-FpvCleanHud` (on during captures: pilot OSD and mode HUD only). Gate passes and kills are logged per frame to
 `events.txt`. Personal bests are never saved during a capture.
 
 ```powershell
 cd D:\Code\SentientFPV\unreal\SentientFPV
-& "D:\Epic\UE_5.8\Engine\Binaries\Win64\UnrealEditor.exe" "D:\Code\SentientFPV\unreal\SentientFPV\SentientFPV.uproject" /Game/Maps/Canyon -game -RenderOffscreen -ResX=1280 -ResY=720 -nosound -unattended -FpvNoMenu -BENCHMARK -FPS=30 -FpvRun -FpvStyle=anime -FpvQuality=3 -FpvDemoCapture=run -FpvDemoWarm=150 -FpvDemoFrames=420 -FpvDemoOut=C:\Users\trexx\fpv-gif-tmp\run_anime
+& "D:\Epic\UE_5.8\Engine\Binaries\Win64\UnrealEditor.exe" "D:\Code\SentientFPV\unreal\SentientFPV\SentientFPV.uproject" /Game/Maps/Canyon -game -RenderOffscreen -ResX=1280 -ResY=720 -nosound -unattended -FpvNoMenu -BENCHMARK -FPS=30 -FpvRun -FpvStyle=stylized -FpvQuality=3 -FpvDemoCapture=run -FpvDemoWarm=150 -FpvDemoFrames=420 -FpvDemoOut=C:\Users\trexx\fpv-gif-tmp\run_stylized
 ```
 
 The frames become GIFs with a two-pass ffmpeg encode (`palettegen`, then `paletteuse`).

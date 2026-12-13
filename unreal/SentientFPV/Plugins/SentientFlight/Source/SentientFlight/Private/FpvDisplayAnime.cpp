@@ -134,7 +134,7 @@ UMaterialInterface* UFpvDisplaySubsystem::LoadAnimeMaster(int32 Index)
 		{
 			if (!bAnimeMastersMissing)
 			{
-				UE_LOG(LogTemp, Warning, TEXT("FPV display: %s missing - run Tools/build_anime.py (Tools/README_anime.md)"), *Package);
+				UE_LOG(LogTemp, Warning, TEXT("FPV display: %s missing - run Tools/build_anime.py (Tools/README_anime.md, the Stylized render style)"), *Package);
 			}
 			bAnimeMastersMissing = true;
 		}
@@ -340,7 +340,7 @@ void UFpvDisplaySubsystem::ApplyAnimeWorld(bool bOn)
 		SetAnimeLighting(true);
 		SetAnimeSky(true);
 		UpdateAnimeExposure();
-		UE_LOG(LogTemp, Log, TEXT("FPV display: anime world on (%s; %d slots on %d components restyled, %d tree components swapped, %d soft-shaded)"),
+		UE_LOG(LogTemp, Log, TEXT("FPV display: stylized world on (%s; %d slots on %d components restyled, %d tree components swapped, %d soft-shaded)"),
 			bAnimeCity ? TEXT("city") : TEXT("natural"), AnimeSwaps.Num(), Components, Trees, AnimeStencils.Num());
 	}
 	else
@@ -358,7 +358,7 @@ void UFpvDisplaySubsystem::ApplyAnimeWorld(bool bOn)
 		SetAnimeSoftStencil(false);
 		SetAnimeSky(false);
 		SetAnimeLighting(false);
-		UE_LOG(LogTemp, Log, TEXT("FPV display: anime world off"));
+		UE_LOG(LogTemp, Log, TEXT("FPV display: stylized world off"));
 	}
 	bAnimeWorldOn = bOn;
 }
