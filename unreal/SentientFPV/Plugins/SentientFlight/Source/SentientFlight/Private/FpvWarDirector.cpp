@@ -5611,13 +5611,34 @@ void AFpvWarDirector::SelfTestWorld(FString& Out, int32& Pass, int32& Total)
 		}
 		const FVector2D Sc = B->GetShaftFlightCenter();
 		++ShaftTotal;
-		ShaftOk += World->SweepTestByChannel(B->LocalToWorld(Sc, B->GetFloors(), 300.0f), B->LocalToWorld(Sc, 0, 100.0f), FQuat::Identity, ECC_WorldStatic, FCollisionShape::MakeSphere(30.0f), Q) ? 0 : 1;
+		FHitResult Sh;
+		if (!World->SweepSingleByChannel(Sh, B->LocalToWorld(Sc, B->GetFloors(), 300.0f), B->LocalToWorld(Sc, 0, 100.0f), FQuat::Identity, ECC_WorldStatic, FCollisionShape::MakeSphere(30.0f), Q))
+		{
+			++ShaftOk;
+		}
+		else
+		{
+			UE_LOG(LogTemp, Warning, TEXT("FPV war selftest: shaft drop blocked in %s %.0f x %.0f m %dF by %s at z %.0f"), AFpvWarBuilding::TypeName(B->GetType()),
+				B->GetHalfSize().X * 0.02f, B->GetHalfSize().Y * 0.02f, B->GetFloors(), Sh.GetComponent() ? *Sh.GetComponent()->GetName() : TEXT("?"), Sh.ImpactPoint.Z - B->GetActorLocation().Z);
+		}
 		for (int32 F = 1; F < B->GetFloors(); ++F)
 		{
-			// From the east corridor over the railing into the shaft.
+			// From the east corridor over the railing into the shaft (only where the floor plate has that corridor).
 			const FVector2D From(B->GetShaft().Max.X + 140.0f, Sc.Y);
+			if (From.X > B->GetHalfSize().X - 60.0f)
+			{
+				continue;
+			}
 			++ShaftTotal;
-			ShaftOk += World->SweepTestByChannel(B->LocalToWorld(From, F, 220.0f), B->LocalToWorld(Sc, F, 220.0f), FQuat::Identity, ECC_WorldStatic, FCollisionShape::MakeSphere(25.0f), Q) ? 0 : 1;
+			if (!World->SweepSingleByChannel(Sh, B->LocalToWorld(From, F, 220.0f), B->LocalToWorld(Sc, F, 220.0f), FQuat::Identity, ECC_WorldStatic, FCollisionShape::MakeSphere(25.0f), Q))
+			{
+				++ShaftOk;
+			}
+			else
+			{
+				UE_LOG(LogTemp, Warning, TEXT("FPV war selftest: shaft corridor blocked in %s %.0f x %.0f m floor %d by %s"), AFpvWarBuilding::TypeName(B->GetType()),
+					B->GetHalfSize().X * 0.02f, B->GetHalfSize().Y * 0.02f, F + 1, Sh.GetComponent() ? *Sh.GetComponent()->GetName() : TEXT("?"));
+			}
 		}
 	}
 	// Real maps: every enterable building is one of the city's own (0 fake lots), several archetypes.
