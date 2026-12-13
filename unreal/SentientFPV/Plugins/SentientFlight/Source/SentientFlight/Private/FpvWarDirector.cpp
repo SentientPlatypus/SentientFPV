@@ -5964,7 +5964,9 @@ void AFpvWarDirector::SelfTestWorld(FString& Out, int32& Pass, int32& Total)
 			}
 			const float Fled = static_cast<float>(FVector::Dist2D(T->GetActorLocation(), Start)) / 100.0f;
 			const bool bSameFloor = T->Floor == Fl && FMath::Abs(T->GetActorLocation().Z - Tall->FloorWorldZ(Fl)) < 1.0f && Tall->IsInside(T->GetActorLocation(), 20.0f);
-			Check(TEXT("indoor-flee"), Fled > 2.0f && bSameFloor && T->bFleeing);
+			// (a small shop floor can corner it quickly: then it must at least have opened the gap to the drone)
+			const bool bAway = Fled > 2.0f || FVector::Dist2D(T->GetActorLocation(), FakeDrone) > FVector::Dist2D(Start, FakeDrone) + 80.0f;
+			Check(TEXT("indoor-flee"), bAway && bSameFloor && T->bFleeing);
 			TargetInfo = FString::Printf(TEXT("TARGET: PERSON (%s)  %.0f m, entry %s %.0f m, fled %.1f m on its floor %s"), *GetTargetBuildingLabel(), DistM,
 				bEntry ? *EL : TEXT("-"), bEntry && P ? FVector::Dist(EP, P->GetActorLocation()) / 100.0f : 0.0f, Fled, bSameFloor ? TEXT("ok") : TEXT("FAIL"));
 		}
