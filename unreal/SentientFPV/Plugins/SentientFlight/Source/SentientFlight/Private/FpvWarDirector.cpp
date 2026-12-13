@@ -4078,6 +4078,7 @@ void AFpvWarDirector::DeactivateReal(int32 Idx)
 	}
 	Rec.Live = nullptr;
 	LiveRecs.Remove(Idx);
+	TSet<UInstancedStaticMeshComponent*> Touched;
 	for (int32 i = Rec.Removed.Num() - 1; i >= 0; --i)
 	{
 		UInstancedStaticMeshComponent* Ic = Rec.Removed[i].Comp.Get();
@@ -4086,6 +4087,11 @@ void AFpvWarDirector::DeactivateReal(int32 Idx)
 			continue;
 		}
 		Ic->AddInstance(Rec.Removed[i].Xf, true);
+		Touched.Add(Ic);
+	}
+	for (UInstancedStaticMeshComponent* Ic : Touched)
+	{
+		Ic->UpdateBounds();   // the re-kill of live neighbours tests component bounds first
 	}
 	Rec.Removed.Reset();
 	for (const FHiddenMesh& H : Rec.Hidden)
@@ -6071,9 +6077,20 @@ void AFpvWarDirector::SelfTestWorld(FString& Out, int32& Pass, int32& Total)
 			StreamRealBuildings(Home, 1000);
 		}
 		bool bSame = true;
+		FString SetDiff;
 		for (int32 i = 0; i < RealRecs.Num(); ++i)
 		{
-			bSame &= RealRecs[i].Live.IsValid() == Before.Contains(i);
+			const bool bS = RealRecs[i].Live.IsValid() == Before.Contains(i);
+			bSame &= bS;
+			if (!bS && SetDiff.Len() < 300)
+			{
+				SetDiff += FString::Printf(TEXT(" %d%s(%s, %.0f m%s)"), i, Before.Contains(i) ? TEXT("-") : TEXT("+"), RealRecs[i].bBad ? TEXT("bad") : TEXT("ok"),
+					FVector::Dist2D(RealRecs[i].C, Home) / 100.0f, RealRecs[i].bDynamic ? TEXT(", dyn") : TEXT(""));
+			}
+		}
+		if (!bSame)
+		{
+			UE_LOG(LogTemp, Warning, TEXT("FPV war selftest: %s home set differs:%s"), *MapName, *SetDiff);
 		}
 		TMap<const UInstancedStaticMeshComponent*, int32> Snap1;
 		const int64 Inst1 = MapInstances(&Snap1);
