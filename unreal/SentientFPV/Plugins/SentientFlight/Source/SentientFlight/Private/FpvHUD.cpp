@@ -731,9 +731,9 @@ void AFpvHUD::DrawWarMarkers(const AFpvWarDirector* War, float S)
 	const float DistM = static_cast<float>(FVector::Dist(Center, CamLoc)) / 100.0f;
 	int32 IndoorFloor = 0;
 	const FString Label = War->IsTargetIndoor(IndoorFloor)
-		? FString::Printf(TEXT("TARGET: %s (%s)   %.0f m"), AFpvWarDirector::KindName(Kind),
+		? FString::Printf(TEXT("TARGET: %s (%s)   %.0f m"), *War->GetTargetLabel(),
 			War->GetTargetBuildingLabel().IsEmpty() ? *FString::Printf(TEXT("INDOOR · %dF"), IndoorFloor + 1) : *War->GetTargetBuildingLabel(), DistM)
-		: FString::Printf(TEXT("TARGET: %s   %.0f m"), AFpvWarDirector::KindName(Kind), DistM);
+		: FString::Printf(TEXT("TARGET: %s   %.0f m"), *War->GetTargetLabel(), DistM);
 	const float Pulse = 0.5f + 0.5f * FMath::Sin(Now * 6.0f);
 	FLinearColor Col = WarRed;
 	Col.A = 0.85f + 0.15f * Pulse;

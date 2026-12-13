@@ -4,6 +4,9 @@
 #include "FpvDisplaySubsystem.h"
 #include "FpvSynth.h"
 #include "Components/StaticMeshComponent.h"
+#include "Components/SkeletalMeshComponent.h"
+#include "Engine/SkeletalMesh.h"
+#include "Animation/AnimSequence.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
 #include "Engine/Engine.h"
@@ -202,6 +205,12 @@ void AFpvWarAgent::Build(EFpvWarKind InKind, const FFpvWarKit& Kit, int32 Seed)
 	FRandomStream Rng(Seed);
 	UMaterialInterface* GlowBase = Kit.Glow ? Kit.Glow : Kit.Lit;
 
+	NpcModels = Kit.Npcs;
+	KitCube = Kit.Cube;
+	KitCyl = Kit.Cylinder;
+	KitSphere = Kit.Sphere;
+	KitLit = Kit.Lit;
+	KitGlow = Kit.Glow;
 	if (Kind == EFpvWarKind::Person)
 	{
 		CivMain = Pick(Rng, TopColors());
@@ -228,7 +237,16 @@ void AFpvWarAgent::Build(EFpvWarKind InKind, const FFpvWarKit& Kit, int32 Seed)
 	Body = AddPivot(Root, FVector::ZeroVector);
 	switch (Kind)
 	{
-	case EFpvWarKind::Person: BuildPerson(Kit); break;
+	case EFpvWarKind::Person:
+		if (NpcModels.Num() > 0)
+		{
+			BuildAnimePerson(Rng);
+		}
+		else
+		{
+			BuildPerson(Kit);
+		}
+		break;
 	case EFpvWarKind::Car: BuildCar(Kit); break;
 	default: BuildVan(Kit); break;
 	}
@@ -350,6 +368,35 @@ void AFpvWarAgent::BuildVan(const FFpvWarKit& Kit)
 
 void AFpvWarAgent::SetTargetLook(bool bTargetLook, bool bAnime)
 {
+	if (Skel)
+	{
+		// Anime people: a named target character (model + colours + accessories), civilians back to their own look.
+		if (bTargetLook)
+		{
+			if (TargetPreset < 0)
+			{
+				BuildPreset(FMath::RandRange(0, NumTargetPresets() - 1));
+			}
+		}
+		else if (TargetPreset >= 0)
+		{
+			ClearPresetParts();
+			TargetPreset = -1;
+			TargetName.Reset();
+			ApplyNpcModel(CivModel, 1.0f);
+			ApplyNpcTints(CivHair, CivTop, CivBottom, CivSkin);
+		}
+		else
+		{
+			ApplyNpcTints(CivHair, CivTop, CivBottom, CivSkin);
+		}
+		if (MidNpc)
+		{
+			MidNpc->SetScalarParameterValue(TEXT("Burnt"), 0.0f);
+		}
+		bBurntLook = false;
+		return;
+	}
 	const float RedK = bAnime ? 0.8f : 1.0f;
 	if (bTargetLook)
 	{
@@ -388,6 +435,15 @@ void AFpvWarAgent::SetWrecked(bool bBurnt)
 {
 	WreckFall = 0.0f;
 	bBurntLook = bBurnt;
+	if (Skel)
+	{
+		Skel->bPauseAnims = true;
+		if (MidNpc)
+		{
+			MidNpc->SetScalarParameterValue(TEXT("Burnt"), bBurnt ? 0.8f : 0.0f);
+		}
+		return;
+	}
 	if (bBurnt)
 	{
 		SetMidColor(MidMain, Charcoal, false, 0.0f);
@@ -403,6 +459,10 @@ void AFpvWarAgent::ResetPose()
 {
 	WreckFall = 0.0f;
 	StridePhase = 0.0f;
+	if (Skel)
+	{
+		Skel->bPauseAnims = false;
+	}
 	Body->SetRelativeLocation(FVector::ZeroVector);
 	Body->SetRelativeRotation(FRotator::ZeroRotator);
 	for (USceneComponent* L : Limbs)
@@ -418,6 +478,11 @@ void AFpvWarAgent::ResetPose()
 
 void AFpvWarAgent::Animate(float Dt, float SpeedCms)
 {
+	if (Skel)
+	{
+		AnimateNpc(SpeedCms);
+		return;
+	}
 	if (Kind == EFpvWarKind::Person)
 	{
 		if (Limbs.Num() < 4 || !Upper)
@@ -531,6 +596,470 @@ float AFpvWarAgent::DistanceTo(const FVector& P) const
 	const FVector Outside(FMath::Max(D.X, 0.0), FMath::Max(D.Y, 0.0), FMath::Max(D.Z, 0.0));
 	const float Inside = static_cast<float>(FMath::Min(FMath::Max3(D.X, D.Y, D.Z), 0.0));
 	return static_cast<float>(Outside.Size()) + Inside;
+}
+
+// =============================================================================================
+// Anime-style people (skinned CC0 VRoid avatars, see Content/WarData/NPCs/LICENSE.txt)
+// =============================================================================================
+
+namespace
+{
+	FTransform NpcRefCS(const FReferenceSkeleton& RS, int32 Bone)
+	{
+		FTransform T = FTransform::Identity;
+		const TArray<FTransform>& Pose = RS.GetRefBonePose();
+		while (Bone != INDEX_NONE)
+		{
+			T = T * Pose[Bone];
+			Bone = RS.GetParentIndex(Bone);
+		}
+		return T;
+	}
+
+	const TArray<FLinearColor>& AnimeHairColors()
+	{
+		static const TArray<FLinearColor> C = {
+			Srgb(22, 20, 26), Srgb(22, 20, 26), Srgb(55, 38, 30), Srgb(55, 38, 30), Srgb(105, 62, 38), Srgb(150, 85, 45),
+			Srgb(215, 175, 105), Srgb(185, 185, 198), Srgb(35, 45, 85), Srgb(225, 140, 165), Srgb(150, 130, 205), Srgb(55, 120, 130),
+			Srgb(135, 40, 40)
+		};
+		return C;
+	}
+
+	/** One accessory of a target character: a basic shape on a bone (offset in cm in the character's frame: X forward,
+	 *  Y right, Z up, at the bone's rest position). Along > 0: placed Along cm down the limb, Z axis along the limb. */
+	struct FNpcPart
+	{
+		const TCHAR* Bone;
+		int32 Shape; // 0 cube, 1 cylinder, 2 sphere
+		FVector Off;
+		FVector Size;
+		FRotator Rot;
+		FLinearColor Color;
+		float Glow;
+		float Along;
+	};
+
+	/** Original War Mode target characters (no third-party characters): base model + recolour + accessories. */
+	struct FNpcPreset
+	{
+		const TCHAR* Name;
+		const TCHAR* Model;
+		float Scale;
+		FLinearColor Hair, Top, Bottom, Skin;
+		TArray<FNpcPart> Parts;
+	};
+
+	FNpcPart Part(const TCHAR* Bone, int32 Shape, FVector Off, FVector Size, FLinearColor Color, float Glow = 0.0f, FRotator Rot = FRotator::ZeroRotator, float Along = 0.0f)
+	{
+		return FNpcPart{ Bone, Shape, Off, Size, Rot, Color, Glow, Along };
+	}
+
+	void Sleeves(TArray<FNpcPart>& P, const FLinearColor& Sleeve, const FLinearColor& Band, float Glow)
+	{
+		static const TCHAR* Upper[2] = { TEXT("J_Bip_L_UpperArm"), TEXT("J_Bip_R_UpperArm") };
+		static const TCHAR* Lower[2] = { TEXT("J_Bip_L_LowerArm"), TEXT("J_Bip_R_LowerArm") };
+		for (int32 k = 0; k < 2; ++k)
+		{
+			P.Add(Part(Upper[k], 1, FVector::ZeroVector, FVector(11.5f, 11.5f, 22.0f), Sleeve, 0.0f, FRotator::ZeroRotator, 12.0f));
+			P.Add(Part(Lower[k], 1, FVector::ZeroVector, FVector(10.5f, 10.5f, 22.0f), Sleeve, 0.0f, FRotator::ZeroRotator, 12.0f));
+			P.Add(Part(Lower[k], 1, FVector::ZeroVector, FVector(11.5f, 11.5f, 2.5f), Band, Glow, FRotator::ZeroRotator, 18.0f));
+			P.Add(Part(Upper[k], 1, FVector::ZeroVector, FVector(12.5f, 12.5f, 2.5f), Band, Glow, FRotator::ZeroRotator, 6.0f));
+		}
+	}
+
+	void Pauldrons(TArray<FNpcPart>& P, const FLinearColor& C, float Big)
+	{
+		P.Add(Part(TEXT("J_Bip_L_UpperArm"), 2, FVector(0.0f, 0.0f, 3.0f), FVector(17.0f, 17.0f, 11.0f) * Big, C, 0.0f, FRotator::ZeroRotator, 3.0f));
+		P.Add(Part(TEXT("J_Bip_R_UpperArm"), 2, FVector(0.0f, 0.0f, 3.0f), FVector(17.0f, 17.0f, 11.0f) * Big, C, 0.0f, FRotator::ZeroRotator, 3.0f));
+	}
+
+	const TArray<FNpcPreset>& NpcPresets()
+	{
+		static TArray<FNpcPreset> P;
+		if (P.Num() > 0)
+		{
+			return P;
+		}
+		const FLinearColor White = FLinearColor::White;
+		const FLinearColor Gold = Srgb(225, 175, 60);
+		const FLinearColor Gunmetal = Srgb(48, 50, 56);
+		const FLinearColor Black = Srgb(18, 18, 22);
+		const FLinearColor Red = Srgb(200, 25, 30);
+		const TCHAR* Head = TEXT("J_Bip_C_Head");
+		const TCHAR* UpperChest = TEXT("J_Bip_C_UpperChest");
+		const TCHAR* Chest = TEXT("J_Bip_C_Chest");
+		const TCHAR* Spine = TEXT("J_Bip_C_Spine");
+		{
+			FNpcPreset X{ TEXT("RONIN VEX"), TEXT("HairSample_Male"), 1.0f, Srgb(160, 22, 34), Srgb(26, 26, 32), Srgb(40, 40, 46), White, {} };
+			X.Parts.Add(Part(Head, 1, FVector(0.5f, 0.0f, 12.0f), FVector(20.5f, 19.0f, 3.5f), Red));
+			X.Parts.Add(Part(Chest, 0, FVector(-13.0f, 0.0f, 4.0f), FVector(4.0f, 4.0f, 92.0f), Black, 0.0f, FRotator(0.0f, 0.0f, 32.0f)));
+			X.Parts.Add(Part(Chest, 0, FVector(-13.0f, -12.0f, 32.0f), FVector(4.5f, 4.5f, 14.0f), Red, 0.0f, FRotator(0.0f, 0.0f, 32.0f)));
+			P.Add(X);
+		}
+		{
+			FNpcPreset X{ TEXT("CAPTAIN TIDEMARROW"), TEXT("Sakurada_Fumiriya"), 1.03f, Srgb(42, 40, 52), Srgb(18, 105, 118), Srgb(30, 30, 40), White, {} };
+			X.Parts.Add(Part(Head, 1, FVector(-1.0f, 0.0f, 23.0f), FVector(36.0f, 34.0f, 2.5f), Srgb(25, 35, 60)));
+			X.Parts.Add(Part(Head, 1, FVector(-1.0f, 0.0f, 29.0f), FVector(23.0f, 22.0f, 11.0f), Srgb(25, 35, 60)));
+			X.Parts.Add(Part(Head, 1, FVector(-1.0f, 0.0f, 25.5f), FVector(23.6f, 22.6f, 2.5f), Gold, 1.5f));
+			X.Parts.Add(Part(UpperChest, 0, FVector(9.0f, 0.0f, -6.0f), FVector(2.0f, 18.0f, 3.0f), Gold, 1.5f));
+			Pauldrons(X.Parts, Gold, 0.8f);
+			P.Add(X);
+		}
+		{
+			FNpcPreset X{ TEXT("PROFESSOR HALLOWAY"), TEXT("Sakurada_Fumiriya"), 1.0f, Srgb(185, 185, 195), Srgb(62, 30, 84), Srgb(36, 30, 42), White, {} };
+			X.Parts.Add(Part(Head, 1, FVector(-1.0f, 0.0f, 23.0f), FVector(32.0f, 31.0f, 2.0f), Black));
+			X.Parts.Add(Part(Head, 1, FVector(-1.0f, 0.0f, 34.0f), FVector(20.0f, 19.0f, 22.0f), Black));
+			X.Parts.Add(Part(Head, 1, FVector(-1.0f, 0.0f, 25.5f), FVector(20.6f, 19.6f, 3.0f), Srgb(120, 40, 160), 2.0f));
+			X.Parts.Add(Part(Head, 2, FVector(10.0f, 4.0f, 9.0f), FVector(4.5f, 1.0f, 4.5f), Gold, 2.0f));
+			P.Add(X);
+		}
+		{
+			FNpcPreset X{ TEXT("NEON KITSUNE"), TEXT("HairSample_Female"), 1.0f, Srgb(245, 120, 185), Srgb(240, 240, 245), Srgb(40, 40, 60), White, {} };
+			X.Parts.Add(Part(Head, 0, FVector(-1.0f, -7.5f, 26.0f), FVector(5.0f, 7.0f, 11.0f), Srgb(245, 120, 185), 0.0f, FRotator(0.0f, 0.0f, -18.0f)));
+			X.Parts.Add(Part(Head, 0, FVector(-1.0f, 7.5f, 26.0f), FVector(5.0f, 7.0f, 11.0f), Srgb(245, 120, 185), 0.0f, FRotator(0.0f, 0.0f, 18.0f)));
+			X.Parts.Add(Part(Head, 0, FVector(10.0f, 0.0f, 10.0f), FVector(3.0f, 19.0f, 3.5f), Srgb(40, 230, 255), 4.0f));
+			P.Add(X);
+		}
+		{
+			FNpcPreset X{ TEXT("IRONCLAD MK-IV"), TEXT("HairSample_Male"), 1.15f, Srgb(30, 30, 30), Srgb(22, 22, 24), Srgb(26, 26, 30), Srgb(200, 200, 205), {} };
+			X.Parts.Add(Part(UpperChest, 0, FVector(7.0f, 0.0f, -4.0f), FVector(9.0f, 34.0f, 28.0f), Gunmetal));
+			X.Parts.Add(Part(UpperChest, 0, FVector(-9.0f, 0.0f, -4.0f), FVector(8.0f, 34.0f, 28.0f), Gunmetal));
+			X.Parts.Add(Part(Spine, 0, FVector(5.0f, 0.0f, 0.0f), FVector(8.0f, 30.0f, 12.0f), Black));
+			X.Parts.Add(Part(Head, 0, FVector(9.5f, 0.0f, 10.0f), FVector(3.0f, 18.0f, 4.0f), Srgb(255, 150, 20), 5.0f));
+			X.Parts.Add(Part(UpperChest, 0, FVector(11.8f, 0.0f, 0.0f), FVector(1.0f, 10.0f, 2.0f), Srgb(255, 150, 20), 3.0f));
+			Pauldrons(X.Parts, Gunmetal, 1.25f);
+			Sleeves(X.Parts, Gunmetal, Srgb(255, 150, 20), 3.0f);
+			P.Add(X);
+		}
+		{
+			FNpcPreset X{ TEXT("VOLT ARMS"), TEXT("HairSample_Male"), 1.0f, Srgb(205, 210, 220), Srgb(30, 36, 48), Srgb(30, 30, 36), White, {} };
+			Sleeves(X.Parts, Gunmetal, Srgb(40, 220, 255), 4.0f);
+			P.Add(X);
+		}
+		{
+			FNpcPreset X{ TEXT("SABLE MONARCH"), TEXT("Victoria_Rubin"), 1.0f, Srgb(22, 18, 26), Srgb(72, 20, 95), Srgb(40, 20, 50), White, {} };
+			X.Parts.Add(Part(Head, 1, FVector(-1.0f, 0.0f, 25.0f), FVector(18.0f, 17.0f, 6.0f), Gold, 1.5f));
+			X.Parts.Add(Part(Head, 2, FVector(7.0f, 0.0f, 26.0f), FVector(4.0f, 4.0f, 4.0f), Srgb(220, 30, 60), 3.0f));
+			P.Add(X);
+		}
+		{
+			FNpcPreset X{ TEXT("ORCHID SERPENT"), TEXT("Darkness_Shibu"), 1.0f, Srgb(40, 140, 92), Srgb(28, 118, 100), Srgb(30, 60, 50), White, {} };
+			X.Parts.Add(Part(Spine, 1, FVector(0.0f, 0.0f, 2.0f), FVector(28.0f, 32.0f, 8.0f), Gold, 1.0f));
+			X.Parts.Add(Part(Spine, 2, FVector(13.0f, 0.0f, 2.0f), FVector(6.0f, 6.0f, 6.0f), Srgb(160, 60, 200), 3.0f));
+			P.Add(X);
+		}
+		{
+			FNpcPreset X{ TEXT("GLACIER WARDEN"), TEXT("Sakurada_Fumiriya"), 1.05f, Srgb(170, 222, 242), Srgb(236, 240, 246), Srgb(90, 130, 172), White, {} };
+			Pauldrons(X.Parts, Srgb(150, 200, 235), 1.1f);
+			X.Parts.Add(Part(UpperChest, 0, FVector(-12.0f, 0.0f, -40.0f), FVector(2.5f, 40.0f, 86.0f), Srgb(110, 165, 210)));
+			X.Parts.Add(Part(Head, 0, FVector(9.5f, 0.0f, 13.0f), FVector(2.0f, 16.0f, 2.0f), Srgb(140, 230, 255), 3.0f));
+			P.Add(X);
+		}
+		{
+			FNpcPreset X{ TEXT("EMBER ORACLE"), TEXT("HairSample_Female"), 1.0f, Srgb(245, 112, 30), Srgb(172, 26, 32), Srgb(60, 20, 20), White, {} };
+			X.Parts.Add(Part(Head, 1, FVector(-2.0f, 0.0f, 36.0f), FVector(28.0f, 28.0f, 1.3f), Srgb(255, 190, 60), 6.0f));
+			X.Parts.Add(Part(UpperChest, 2, FVector(10.0f, 0.0f, 2.0f), FVector(5.0f, 5.0f, 5.0f), Srgb(255, 120, 30), 4.0f));
+			P.Add(X);
+		}
+		{
+			FNpcPreset X{ TEXT("PHANTOM COURIER"), TEXT("HairSample_Male"), 1.0f, Srgb(20, 20, 26), Srgb(20, 20, 24), Srgb(22, 22, 26), White, {} };
+			X.Parts.Add(Part(Head, 0, FVector(10.5f, 0.0f, 8.0f), FVector(3.0f, 15.0f, 18.0f), Srgb(235, 235, 235)));
+			X.Parts.Add(Part(Head, 0, FVector(12.2f, -3.5f, 10.0f), FVector(0.6f, 4.0f, 1.5f), Srgb(255, 40, 40), 4.0f));
+			X.Parts.Add(Part(Head, 0, FVector(12.2f, 3.5f, 10.0f), FVector(0.6f, 4.0f, 1.5f), Srgb(255, 40, 40), 4.0f));
+			X.Parts.Add(Part(Chest, 0, FVector(-13.0f, 0.0f, 0.0f), FVector(12.0f, 26.0f, 32.0f), Srgb(45, 45, 50)));
+			P.Add(X);
+		}
+		{
+			FNpcPreset X{ TEXT("STARFALL DUELIST"), TEXT("Darkness_Shibu"), 1.0f, Srgb(232, 232, 242), Srgb(26, 36, 92), Srgb(26, 30, 60), White, {} };
+			X.Parts.Add(Part(UpperChest, 0, FVector(-12.0f, 0.0f, -38.0f), FVector(2.5f, 38.0f, 82.0f), Srgb(150, 22, 34)));
+			X.Parts.Add(Part(UpperChest, 2, FVector(9.0f, 0.0f, 2.0f), FVector(5.0f, 5.0f, 5.0f), Srgb(120, 200, 255), 4.0f));
+			Pauldrons(X.Parts, Srgb(200, 200, 215), 0.8f);
+			P.Add(X);
+		}
+		return P;
+	}
+}
+
+int32 AFpvWarAgent::NumTargetPresets()
+{
+	return NpcPresets().Num();
+}
+
+void AFpvWarAgent::BuildAnimePerson(FRandomStream& Rng)
+{
+	Body->SetRelativeScale3D(FVector(BodyScale));
+	Skel = NewObject<USkeletalMeshComponent>(this);
+	Skel->SetMobility(EComponentMobility::Movable);
+	Skel->SetupAttachment(Body);
+	Skel->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	Skel->SetCollisionResponseToAllChannels(ECR_Ignore);
+	Skel->SetGenerateOverlapEvents(false);
+	Skel->SetCanEverAffectNavigation(false);
+	Skel->bReceivesDecals = false;
+	Skel->SetCastShadow(true);
+	Skel->SetCachedMaxDrawDistance(26000.0f);
+	// Crowds of hundreds: no pose work off screen, URO throttles distant ones, fixed bounds, no physics sync.
+	Skel->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::OnlyTickPoseWhenRendered;
+	Skel->bEnableUpdateRateOptimizations = true;
+	Skel->bComponentUseFixedSkelBounds = true;
+	Skel->KinematicBonesUpdateToPhysics = EKinematicBonesUpdateToPhysics::SkipAllBones;
+	Skel->SetAnimationMode(EAnimationMode::AnimationSingleNode);
+	Skel->RegisterComponent();
+
+	// Model: men / women about half-half.
+	float WSum = 0.0f;
+	TArray<float> W;
+	int32 Men = 0;
+	for (const FFpvWarNpcModel& M : NpcModels)
+	{
+		Men += M.bMale ? 1 : 0;
+	}
+	const int32 Women = NpcModels.Num() - Men;
+	for (const FFpvWarNpcModel& M : NpcModels)
+	{
+		const float Wt = M.bMale ? (Men > 0 ? 1.0f / Men : 0.0f) : (Women > 0 ? 1.0f / Women : 0.0f);
+		W.Add(Wt);
+		WSum += Wt;
+	}
+	float Roll = Rng.FRandRange(0.0f, WSum);
+	CivModel = 0;
+	for (int32 i = 0; i < W.Num(); ++i)
+	{
+		if (Roll < W[i])
+		{
+			CivModel = i;
+			break;
+		}
+		Roll -= W[i];
+	}
+	// Palette: most keep a natural look, some go full anime colour; outfits recoloured ~2 / 3 of the time.
+	{
+		const FLinearColor H = Pick(Rng, AnimeHairColors());
+		CivHair = Rng.FRand() < 0.72f ? FLinearColor(H.R, H.G, H.B, 0.9f) : FLinearColor(1, 1, 1, 0.0f);
+	}
+	const FLinearColor T = Pick(Rng, TopColors());
+	CivTop = Rng.FRand() < 0.65f ? FLinearColor(T.R, T.G, T.B, 0.85f) : FLinearColor(1, 1, 1, 0.0f);
+	const FLinearColor B = Pick(Rng, PantsColors());
+	CivBottom = Rng.FRand() < 0.6f ? FLinearColor(B.R, B.G, B.B, 0.85f) : FLinearColor(1, 1, 1, 0.0f);
+	// VRoid skin is a pale reference tone; multiply toward the civilian skin palette.
+	const FLinearColor Ref = Srgb(240, 205, 180);
+	const FLinearColor S = Pick(Rng, SkinColors());
+	CivSkin = FLinearColor(FMath::Min(1.0f, S.R / Ref.R), FMath::Min(1.0f, S.G / Ref.G), FMath::Min(1.0f, S.B / Ref.B), 1.0f);
+	ApplyNpcModel(CivModel, 1.0f);
+	ApplyNpcTints(CivHair, CivTop, CivBottom, CivSkin);
+	if (NpcModels.IsValidIndex(CivModel) && NpcModels[CivModel].Idle)
+	{
+		Skel->SetPosition(Rng.FRandRange(0.0f, NpcModels[CivModel].Idle->GetPlayLength()), false);
+	}
+}
+
+void AFpvWarAgent::ApplyNpcModel(int32 Index, float Scale)
+{
+	if (!Skel || !NpcModels.IsValidIndex(Index) || !NpcModels[Index].Mesh)
+	{
+		return;
+	}
+	const FFpvWarNpcModel& M = NpcModels[Index];
+	NpcModel = Index;
+	Skel->SetSkeletalMeshAsset(M.Mesh);
+	UMaterialInterface* Base = M.Material;
+	if (!Base && M.Mesh->GetMaterials().Num() > 0)
+	{
+		Base = M.Mesh->GetMaterials()[0].MaterialInterface;
+	}
+	MidNpc = Base ? UMaterialInstanceDynamic::Create(Base, this) : nullptr;
+	if (MidNpc)
+	{
+		for (int32 i = 0; i < FMath::Max(1, M.Mesh->GetMaterials().Num()); ++i)
+		{
+			Skel->SetMaterial(i, MidNpc);
+		}
+	}
+	// Orientation from the rest pose (toe ahead of the foot = forward), height normalised to ~1.72 m.
+	const FReferenceSkeleton& RS = M.Mesh->GetRefSkeleton();
+	FVector Fwd(0.0f, 1.0f, 0.0f);
+	const int32 Foot = RS.FindBoneIndex(TEXT("J_Bip_L_Foot"));
+	const int32 Toe = RS.FindBoneIndex(TEXT("J_Bip_L_ToeBase"));
+	if (Foot != INDEX_NONE && Toe != INDEX_NONE)
+	{
+		FVector D = NpcRefCS(RS, Toe).GetLocation() - NpcRefCS(RS, Foot).GetLocation();
+		D.Z = 0.0f;
+		if (D.SizeSquared() > 1.0e-4f)
+		{
+			Fwd = D.GetSafeNormal();
+		}
+	}
+	const float Yaw = -FMath::RadiansToDegrees(FMath::Atan2(Fwd.Y, Fwd.X));
+	NpcFrame = FRotator(0.0f, Yaw, 0.0f).Quaternion().Inverse();
+	const FBoxSphereBounds Bn = M.Mesh->GetImportedBounds();
+	const float Height = FMath::Max(50.0f, static_cast<float>(Bn.BoxExtent.Z * 2.0));
+	const float MinZ = static_cast<float>(Bn.Origin.Z - Bn.BoxExtent.Z);
+	NpcScale = 172.0f / Height * Scale;
+	Skel->SetRelativeScale3D(FVector(NpcScale));
+	Skel->SetRelativeRotation(FRotator(0.0f, Yaw, 0.0f));
+	Skel->SetRelativeLocation(FVector(0.0f, 0.0f, -MinZ * NpcScale));
+	// Authored loops: walk ~1.22 m / cycle-second, run ~3.3 m/s at the source scale (metres -> cm via the import).
+	const float K = NpcScale * BodyScale * (Height / 160.0f);
+	NpcWalkCms = 122.0f * K;
+	NpcRunCms = 330.0f * K;
+	NpcAnim = -1;
+	NpcRate = 1.0f;
+	if (M.Idle)
+	{
+		Skel->PlayAnimation(M.Idle, true);
+		NpcAnim = 0;
+	}
+}
+
+void AFpvWarAgent::ApplyNpcTints(const FLinearColor& Hair, const FLinearColor& Top, const FLinearColor& Bottom, const FLinearColor& Skin)
+{
+	if (!MidNpc)
+	{
+		return;
+	}
+	MidNpc->SetVectorParameterValue(TEXT("HairTint"), Hair);
+	MidNpc->SetVectorParameterValue(TEXT("TopTint"), Top);
+	MidNpc->SetVectorParameterValue(TEXT("BottomTint"), Bottom);
+	MidNpc->SetVectorParameterValue(TEXT("SkinTint"), Skin);
+	MidNpc->SetScalarParameterValue(TEXT("Burnt"), 0.0f);
+}
+
+void AFpvWarAgent::AnimateNpc(float SpeedCms)
+{
+	if (!Skel || !NpcModels.IsValidIndex(NpcModel))
+	{
+		return;
+	}
+	const FFpvWarNpcModel& M = NpcModels[NpcModel];
+	int32 Want = 0;
+	float Rate = 1.0f;
+	if (SpeedCms > 270.0f && M.Run)
+	{
+		Want = 2;
+		Rate = FMath::Clamp(SpeedCms / NpcRunCms, 0.6f, 1.7f);
+	}
+	else if (SpeedCms > 18.0f && M.Walk)
+	{
+		Want = 1;
+		Rate = FMath::Clamp(SpeedCms / NpcWalkCms, 0.5f, 1.8f);
+	}
+	if (Want != NpcAnim)
+	{
+		UAnimSequence* Seq = Want == 2 ? M.Run : (Want == 1 ? M.Walk : M.Idle);
+		if (!Seq)
+		{
+			return;
+		}
+		// Walk <-> run keep the stride phase (both loops start on the same foot).
+		float Frac = 0.0f;
+		const UAnimSequence* Cur = NpcAnim == 2 ? M.Run : (NpcAnim == 1 ? M.Walk : nullptr);
+		if (Cur && Want != 0 && Cur->GetPlayLength() > 0.0f)
+		{
+			Frac = FMath::Fmod(Skel->GetPosition() / Cur->GetPlayLength(), 1.0f);
+		}
+		Skel->PlayAnimation(Seq, true);
+		Skel->SetPosition(Frac * Seq->GetPlayLength(), false);
+		NpcAnim = Want;
+		NpcRate = -1.0f;
+	}
+	if (FMath::Abs(Rate - NpcRate) > 0.04f)
+	{
+		Skel->SetPlayRate(Rate);
+		NpcRate = Rate;
+	}
+}
+
+void AFpvWarAgent::ClearPresetParts()
+{
+	for (UStaticMeshComponent* C : PresetParts)
+	{
+		if (C)
+		{
+			C->DestroyComponent();
+		}
+	}
+	PresetParts.Reset();
+}
+
+int32 AFpvWarAgent::BuildPreset(int32 Preset)
+{
+	ClearPresetParts();
+	const TArray<FNpcPreset>& All = NpcPresets();
+	if (!Skel || !All.IsValidIndex(Preset))
+	{
+		return 0;
+	}
+	const FNpcPreset& X = All[Preset];
+	int32 Model = NpcModels.IndexOfByPredicate([&](const FFpvWarNpcModel& M) { return M.Name == FName(X.Model); });
+	if (Model == INDEX_NONE)
+	{
+		Model = FMath::Clamp(CivModel, 0, NpcModels.Num() - 1);
+	}
+	ApplyNpcModel(Model, X.Scale);
+	ApplyNpcTints(FLinearColor(X.Hair.R, X.Hair.G, X.Hair.B, 1.0f), FLinearColor(X.Top.R, X.Top.G, X.Top.B, 1.0f),
+		FLinearColor(X.Bottom.R, X.Bottom.G, X.Bottom.B, 1.0f), X.Skin);
+	USkeletalMesh* Mesh = Skel->GetSkeletalMeshAsset();
+	if (!Mesh)
+	{
+		return 0;
+	}
+	const FReferenceSkeleton& RS = Mesh->GetRefSkeleton();
+	const float K = FMath::Max(0.01f, NpcScale * BodyScale);
+	for (const FNpcPart& Pt : X.Parts)
+	{
+		const FName Bone(Pt.Bone);
+		const int32 Bi = RS.FindBoneIndex(Bone);
+		if (Bi == INDEX_NONE)
+		{
+			continue;
+		}
+		const FTransform BoneCS = NpcRefCS(RS, Bi);
+		FVector PosCS = BoneCS.GetLocation() + NpcFrame.RotateVector(Pt.Off / K);
+		FQuat RotCS = NpcFrame * Pt.Rot.Quaternion();
+		if (Pt.Along > 0.0f)
+		{
+			FString Child = Pt.Bone;
+			Child = Child.Contains(TEXT("UpperArm")) ? Child.Replace(TEXT("UpperArm"), TEXT("LowerArm")) : Child.Replace(TEXT("LowerArm"), TEXT("Hand"));
+			const int32 Ci = RS.FindBoneIndex(FName(*Child));
+			if (Ci != INDEX_NONE)
+			{
+				const FVector Dir = (NpcRefCS(RS, Ci).GetLocation() - BoneCS.GetLocation()).GetSafeNormal();
+				PosCS += Dir * (Pt.Along / K);
+				RotCS = FQuat::FindBetweenNormals(FVector::UpVector, Dir) * Pt.Rot.Quaternion();
+			}
+		}
+		const FTransform ChildCS(RotCS, PosCS, Pt.Size / (100.0f * K));
+		const FTransform Rel = ChildCS.GetRelativeTransform(BoneCS);
+		UStaticMesh* Mesh3 = Pt.Shape == 1 ? (KitCyl ? KitCyl : KitCube) : (Pt.Shape == 2 ? (KitSphere ? KitSphere : KitCube) : KitCube);
+		UMaterialInstanceDynamic* Mid = Pt.Glow > 0.0f ? MakeMid(KitGlow ? KitGlow : KitLit, Pt.Color, true, Pt.Glow) : MakeMid(KitLit, Pt.Color, false, 0.0f);
+		UStaticMeshComponent* C = NewObject<UStaticMeshComponent>(this);
+		C->SetMobility(EComponentMobility::Movable);
+		C->SetupAttachment(Skel, Bone);
+		C->SetStaticMesh(Mesh3);
+		C->SetRelativeTransform(Rel);
+		C->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		C->SetCollisionResponseToAllChannels(ECR_Ignore);
+		C->SetGenerateOverlapEvents(false);
+		C->SetCastShadow(Pt.Size.GetMax() > 12.0f);
+		C->bReceivesDecals = false;
+		C->SetCanEverAffectNavigation(false);
+		C->SetCachedMaxDrawDistance(40000.0f);
+		if (Mid)
+		{
+			C->SetMaterial(0, Mid);
+		}
+		C->RegisterComponent();
+		PresetParts.Add(C);
+	}
+	TargetPreset = Preset;
+	TargetName = X.Name;
+	return PresetParts.Num();
+}
+
+int32 AFpvWarAgent::DebugApplyPreset(int32 Preset)
+{
+	return BuildPreset(Preset);
 }
 
 // =============================================================================================
@@ -937,7 +1466,9 @@ void AFpvWarDirector::Bind(AFpvDronePawn* InPawn)
 	Kit.Lit = LitMaterial;
 	Kit.Glow = GlowMaterial;
 	Kit.Glass = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/WarData/M_FpvWarGlass.M_FpvWarGlass"));
-	bShotMode = FParse::Param(FCommandLine::Get(), TEXT("FpvWarShot"));
+	bNpcShotMode = FParse::Param(FCommandLine::Get(), TEXT("FpvWarNpcShot"));
+	bShotMode = FParse::Param(FCommandLine::Get(), TEXT("FpvWarShot")) || bNpcShotMode;
+	LoadNpcModels();
 	CrowdSetting = LoadCrowdSetting();
 	bPendingBuild = true;
 }
@@ -981,6 +1512,61 @@ void AFpvWarDirector::HandleDroneReset()
 	{
 		RequestNewContract();
 	}
+}
+
+void AFpvWarDirector::LoadNpcModels()
+{
+	Kit.Npcs.Reset();
+	NpcAssetRefs.Reset();
+	if (FParse::Param(FCommandLine::Get(), TEXT("FpvLegacyNpcs")))
+	{
+		return;
+	}
+	// Tools/import_anime_npcs.py: /Game/WarData/NPCs/<Name>/{SK_Npc_,A_Npc_<Name>_Idle|Walk|Run,MI_Npc_}<Name>
+	static const TCHAR* Names[] = { TEXT("HairSample_Male"), TEXT("Sakurada_Fumiriya"), TEXT("HairSample_Female"), TEXT("Victoria_Rubin"), TEXT("Darkness_Shibu") };
+	static const bool Male[] = { true, true, false, false, false };
+	for (int32 i = 0; i < UE_ARRAY_COUNT(Names); ++i)
+	{
+		const FString N = Names[i];
+		const FString Dir = FString::Printf(TEXT("/Game/WarData/NPCs/%s/"), *N);
+		auto Load = [&](const FString& Asset) -> UObject*
+		{
+			return StaticLoadObject(UObject::StaticClass(), nullptr, *(Dir + Asset + TEXT(".") + Asset), nullptr, LOAD_NoWarn | LOAD_Quiet);
+		};
+		FFpvWarNpcModel M;
+		M.Name = FName(*N);
+		M.bMale = Male[i];
+		M.Mesh = Cast<USkeletalMesh>(Load(TEXT("SK_Npc_") + N));
+		M.Idle = Cast<UAnimSequence>(Load(FString::Printf(TEXT("A_Npc_%s_Idle"), *N)));
+		M.Walk = Cast<UAnimSequence>(Load(FString::Printf(TEXT("A_Npc_%s_Walk"), *N)));
+		M.Run = Cast<UAnimSequence>(Load(FString::Printf(TEXT("A_Npc_%s_Run"), *N)));
+		M.Material = Cast<UMaterialInterface>(Load(TEXT("MI_Npc_") + N));
+		if (!M.Mesh || !M.Idle || !M.Walk || !M.Run)
+		{
+			continue;
+		}
+		for (UObject* O : { static_cast<UObject*>(M.Mesh), static_cast<UObject*>(M.Idle), static_cast<UObject*>(M.Walk), static_cast<UObject*>(M.Run), static_cast<UObject*>(M.Material) })
+		{
+			if (O)
+			{
+				NpcAssetRefs.Add(O);
+			}
+		}
+		Kit.Npcs.Add(M);
+	}
+	UE_LOG(LogTemp, Log, TEXT("FPV war: %d anime NPC models loaded%s"), Kit.Npcs.Num(), Kit.Npcs.Num() == 0 ? TEXT(" (run Tools/import_anime_npcs.py; using primitive people)") : TEXT(""));
+}
+
+FString AFpvWarDirector::GetTargetName() const
+{
+	const AFpvWarAgent* T = Target.Get();
+	return (T && T->bTarget && T->GetKind() == EFpvWarKind::Person) ? T->GetTargetName() : FString();
+}
+
+FString AFpvWarDirector::GetTargetLabel() const
+{
+	const FString N = GetTargetName();
+	return N.IsEmpty() ? FString(KindName(TargetKind)) : N;
 }
 
 const TCHAR* AFpvWarDirector::KindName(EFpvWarKind Kind)
@@ -1648,7 +2234,7 @@ void AFpvWarDirector::BuildContract()
 		FMemory::Memzero(DbgBld, sizeof(DbgBld));
 	}
 
-	TargetKind = static_cast<EFpvWarKind>(Rng.RandRange(0, 2));
+	TargetKind = bNpcShotMode ? EFpvWarKind::Person : static_cast<EFpvWarKind>(Rng.RandRange(0, 2));
 	LastKind = TargetKind;
 	if (!SpawnAnyTarget(SpawnPoint, 11000.0f, 23000.0f) && !SpawnTarget(SpawnPoint, 4000.0f, 42000.0f) && !SpawnTarget(SpawnPoint, 1500.0f, 60000.0f))
 	{
@@ -1776,7 +2362,7 @@ void AFpvWarDirector::OnKill(AFpvWarAgent* Agent, const FVector& Point, bool bBl
 
 	// Next, harder target: a different kind, somewhere new.
 	const int32 Shift = Rng.RandRange(1, 2);
-	TargetKind = static_cast<EFpvWarKind>((static_cast<int32>(LastKind) + Shift) % 3);
+	TargetKind = bNpcShotMode ? EFpvWarKind::Person : static_cast<EFpvWarKind>((static_cast<int32>(LastKind) + Shift) % 3);
 	LastKind = TargetKind;
 	// The streets change with the hunt: re-roll / escalate the crowd (Varying), new hotspots.
 	ZoneCenter = Point;
@@ -1816,7 +2402,7 @@ void AFpvWarDirector::Relaunch()
 		const float DistM = static_cast<float>(FVector::Dist(Target->GetActorLocation(), RelaunchLoc)) / 100.0f;
 		int32 TFloor = 0;
 		const FString Where = IsTargetIndoor(TFloor) ? FString::Printf(TEXT(" (%s)"), *GetTargetBuildingLabel()) : FString();
-		AddPopup(FString::Printf(TEXT("NEXT TARGET: %s%s   %.0f m"), KindName(TargetKind), *Where, DistM), FLinearColor(1.0f, 0.55f, 0.12f, 1.0f), 1.6f, 2.0f);
+		AddPopup(FString::Printf(TEXT("NEXT TARGET: %s%s   %.0f m"), *GetTargetLabel(), *Where, DistM), FLinearColor(1.0f, 0.55f, 0.12f, 1.0f), 1.6f, 2.0f);
 		AddPopup(FString::Printf(TEXT("CROWD: %s"), CrowdName(CrowdLevel)), FLinearColor(0.75f, 0.85f, 0.9f, 1.0f), 1.1f, 2.0f);
 	}
 	PlayPing(true);
@@ -4884,6 +5470,11 @@ void AFpvWarDirector::RestoreRealInstances()
 
 void AFpvWarDirector::TickShots(float Dt)
 {
+	if (bNpcShotMode)
+	{
+		TickNpcShots(Dt);
+		return;
+	}
 	UWorld* World = GetWorld();
 	APlayerController* PC = World ? World->GetFirstPlayerController() : nullptr;
 	if (!PC || bPendingBuild || Buildings.Num() == 0)
@@ -4980,6 +5571,113 @@ void AFpvWarDirector::TickShots(float Dt)
 		FScreenshotRequest::RequestScreenshot(Name, false, false);
 		UE_LOG(LogTemp, Log, TEXT("FPV war shot: %s ('%s')"), *Name, IsValid(B) ? *B->GetSpec().Name : TEXT(""));
 		ShotTimer = 0.8f;
+	}
+	++ShotStep;
+}
+
+void AFpvWarDirector::TickNpcShots(float Dt)
+{
+	UWorld* World = GetWorld();
+	APlayerController* PC = World ? World->GetFirstPlayerController() : nullptr;
+	if (!PC || bPendingBuild)
+	{
+		return;
+	}
+	if (!ShotCam.IsValid())
+	{
+		FActorSpawnParameters Sp;
+		Sp.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		ShotCam = World->SpawnActor<ACameraActor>(ACameraActor::StaticClass(), FTransform::Identity, Sp);
+		if (ShotCam.IsValid())
+		{
+			ShotCam->GetCameraComponent()->SetFieldOfView(55.0f);
+			ShotCam->GetCameraComponent()->bConstrainAspectRatio = false;
+		}
+		ShotTimer = 6.0f;
+		return;
+	}
+	// Follow the subject every frame so it stays framed while it walks.
+	auto Frame = [&]()
+	{
+		const AFpvWarAgent* A = ShotAgent.Get();
+		if (!A)
+		{
+			return;
+		}
+		const FQuat Q = FRotator(0.0f, A->GetActorRotation().Yaw, 0.0f).Quaternion();
+		const FVector Base = A->GetActorLocation();
+		const FVector Look = Base + ShotLookOffset;
+		FVector Loc = Base + Q.RotateVector(ShotOffset);
+		FCollisionQueryParams Qp(SCENE_QUERY_STAT(FpvNpcShot), false, Pawn.Get());
+		Qp.AddIgnoredActor(A);
+		FHitResult H;
+		if (World->LineTraceSingleByChannel(H, Look, Loc, ECC_Visibility, Qp))
+		{
+			Loc = H.ImpactPoint + (Look - Loc).GetSafeNormal() * 30.0f;
+		}
+		ShotCam->SetActorLocationAndRotation(Loc, (Look - Loc).Rotation());
+		PC->SetViewTarget(ShotCam.Get());
+	};
+	Frame();
+	ShotTimer -= Dt;
+	if (ShotTimer > 0.0f)
+	{
+		return;
+	}
+	// 0 named target, 1-3 street close-ups, 4 street crowd, 5-6 indoor close-ups.
+	static const TCHAR* Labels[] = { TEXT("target"), TEXT("street_front"), TEXT("street_side"), TEXT("street_walk"), TEXT("crowd"), TEXT("indoor_a"), TEXT("indoor_b") };
+	const int32 Total = UE_ARRAY_COUNT(Labels);
+	const int32 Shot = ShotStep / 2;
+	if (Shot >= Total)
+	{
+		FPlatformMisc::RequestExit(false);
+		return;
+	}
+	if (ShotStep % 2 == 0)
+	{
+		const bool bIndoorShot = Shot >= 5;
+		TArray<AFpvWarAgent*> Cand;
+		const FVector Ref = Target.IsValid() ? Target->GetActorLocation() : (Pawn.IsValid() ? Pawn->GetActorLocation() : ZoneCenter);
+		for (const TWeakObjectPtr<AFpvWarAgent>& W : Active)
+		{
+			AFpvWarAgent* A = W.Get();
+			if (A && A->bActive && !A->bWreck && A->GetKind() == EFpvWarKind::Person && A->bIndoor == bIndoorShot && !A->bIndoorHidden && (Shot == 0) == A->bTarget)
+			{
+				Cand.Add(A);
+			}
+		}
+		Cand.Sort([&](const AFpvWarAgent& X, const AFpvWarAgent& Y) { return FVector::DistSquared(X.GetActorLocation(), Ref) < FVector::DistSquared(Y.GetActorLocation(), Ref); });
+		if (Cand.Num() == 0 && Shot == 0 && Target.IsValid())
+		{
+			Cand.Add(Target.Get());
+		}
+		if (Cand.Num() == 0)
+		{
+			UE_LOG(LogTemp, Warning, TEXT("FPV npc shot %s: no subject"), Labels[Shot]);
+			ShotStep += 2;
+			return;
+		}
+		const int32 PickIdx = Shot >= 1 && Shot <= 3 ? FMath::Min(Shot - 1, Cand.Num() - 1) : (Shot == 6 ? FMath::Min(1, Cand.Num() - 1) : 0);
+		ShotAgent = Cand[PickIdx];
+		switch (Shot)
+		{
+		case 0: ShotOffset = FVector(300.0f, 120.0f, 150.0f); ShotLookOffset = FVector(0.0f, 0.0f, 110.0f); break;
+		case 1: ShotOffset = FVector(220.0f, 40.0f, 150.0f); ShotLookOffset = FVector(0.0f, 0.0f, 120.0f); break;
+		case 2: ShotOffset = FVector(120.0f, 220.0f, 140.0f); ShotLookOffset = FVector(0.0f, 0.0f, 105.0f); break;
+		case 3: ShotOffset = FVector(380.0f, -160.0f, 170.0f); ShotLookOffset = FVector(0.0f, 0.0f, 95.0f); break;
+		case 4: ShotOffset = FVector(1100.0f, 350.0f, 330.0f); ShotLookOffset = FVector(0.0f, 0.0f, 90.0f); break;
+		default: ShotOffset = FVector(230.0f, 60.0f, 150.0f); ShotLookOffset = FVector(0.0f, 0.0f, 115.0f); break;
+		}
+		Frame();
+		ShotTimer = 1.4f;
+	}
+	else
+	{
+		const AFpvWarAgent* A = ShotAgent.Get();
+		const FString Name = FString::Printf(TEXT("FpvNpcShot_%s_%d_%s.png"), *MapName, Shot, Labels[Shot]);
+		FScreenshotRequest::RequestScreenshot(Name, false, false);
+		UE_LOG(LogTemp, Log, TEXT("FPV npc shot: %s (%.1f fps)%s%s"), *Name, FpsAvg, A && A->bTarget ? TEXT(" target ") : TEXT(""), A ? *A->GetTargetName() : TEXT(""));
+		ShotTimer = 0.7f;
 	}
 	++ShotStep;
 }
@@ -6072,6 +6770,35 @@ void AFpvWarDirector::SelfTestWorld(FString& Out, int32& Pass, int32& Total)
 	}
 	const float FrameMs = FMath::Max(FMath::Min(Batch[0], Batch[1]), FMath::Min(FMath::Max(Batch[0], Batch[1]), Batch[2]));
 	Check(TEXT("packed-perf"), FrameMs < 6.0f && People >= 50);
+	{
+		// Anime people: every live person is a skinned anime NPC, and every named target character builds.
+		int32 AnimePeople = 0, AllPeople = 0, PresetsOk = 0;
+		AFpvWarAgent* Probe = nullptr;
+		for (const TWeakObjectPtr<AFpvWarAgent>& W : Active)
+		{
+			AFpvWarAgent* A = W.Get();
+			if (A && A->bActive && A->GetKind() == EFpvWarKind::Person)
+			{
+				++AllPeople;
+				AnimePeople += A->IsAnimeNpc() ? 1 : 0;
+				if (!Probe && A->IsAnimeNpc() && !A->bTarget)
+				{
+					Probe = A;
+				}
+			}
+		}
+		if (Probe)
+		{
+			for (int32 p = 0; p < AFpvWarAgent::NumTargetPresets(); ++p)
+			{
+				PresetsOk += Probe->DebugApplyPreset(p) > 0 && !Probe->GetTargetName().IsEmpty() ? 1 : 0;
+			}
+			Probe->SetTargetLook(false, bAnime);
+		}
+		UE_LOG(LogTemp, Log, TEXT("FPV war selftest: anime npcs %d models, %d/%d people skinned, %d/%d target characters, target '%s'"),
+			Kit.Npcs.Num(), AnimePeople, AllPeople, PresetsOk, AFpvWarAgent::NumTargetPresets(), *GetTargetName());
+		Check(TEXT("npc-anime"), Kit.Npcs.Num() >= 3 && AllPeople > 0 && AnimePeople == AllPeople && PresetsOk == AFpvWarAgent::NumTargetPresets());
+	}
 	// ---- streaming: fly the stream centre ~1 km away and back; the far side's buildings stream in, the old ones are
 	// restored, the live set stays lean and the map's instance counts come back exactly.
 	if (RealRecs.Num() > 0)

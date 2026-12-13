@@ -27,7 +27,7 @@ from fpvmaps.materials import Graph  # noqa: E402
 ROOT = "/Game/WarData/NPCs"
 MASTER = f"{ROOT}/M_FpvNpcAnime"
 MODELS = ["HairSample_Male", "Sakurada_Fumiriya", "HairSample_Female", "Victoria_Rubin", "Darkness_Shibu"]
-MAT_VERSION = 2
+MAT_VERSION = 3
 MEL = unreal.MaterialEditingLibrary
 EAL = unreal.EditorAssetLibrary
 
@@ -55,9 +55,8 @@ def build_master(force):
     def recolor(col, tint_name, ref_name, default_ref, mask_out):
         tint = g.vp(tint_name, (1, 1, 1), "Npc")
         ratio = g.div(lum, g.sp(ref_name, default_ref, "Npc"))
-        pw = g.node("MaterialExpressionPower")
+        pw = g.node("MaterialExpressionPower", const_exponent=0.6)
         g.link(ratio, pw, "Base")
-        g.link(0.6, pw, "Exponent")
         cl = g.unary("MaterialExpressionClamp", pw, min_default=0.22, max_default=1.9)
         rc = g.mul(g.mask(tint, r=True, g=True, b=True), cl)
         alpha = g.mul((vc, mask_out), (tint, "A"))

@@ -13,6 +13,9 @@ class UMaterialInstanceDynamic;
 class USoundBase;
 class UInstancedStaticMeshComponent;
 class AFpvWarBuilding;
+class USkeletalMesh;
+class USkeletalMeshComponent;
+class UAnimSequence;
 
 /** What a War Mode agent is: a person, a car or a van (targets and civilians alike). */
 enum class EFpvWarKind : uint8
@@ -68,9 +71,23 @@ enum class EFpvWarFxStyle : uint8
 	Thud
 };
 
+/** One anime-style pedestrian model (/Game/WarData/NPCs/<Name>, imported by Tools/import_anime_npcs.py). */
+struct FFpvWarNpcModel
+{
+	FName Name;
+	USkeletalMesh* Mesh = nullptr;
+	UAnimSequence* Idle = nullptr;
+	UAnimSequence* Walk = nullptr;
+	UAnimSequence* Run = nullptr;
+	UMaterialInterface* Material = nullptr;
+	bool bMale = false;
+};
+
 /** Shared meshes / materials for everything War Mode builds at runtime. */
 struct FFpvWarKit
 {
+	/** Anime-style skinned people; empty = legacy primitive people. */
+	TArray<FFpvWarNpcModel> Npcs;
 	UStaticMesh* Cube = nullptr;
 	UStaticMesh* Cylinder = nullptr;
 	UStaticMesh* Sphere = nullptr;
@@ -98,6 +115,13 @@ public:
 
 	void Build(EFpvWarKind InKind, const FFpvWarKit& Kit, int32 Seed);
 	EFpvWarKind GetKind() const { return Kind; }
+	/** Anime-style skinned person (vs the legacy primitive one). */
+	bool IsAnimeNpc() const { return Skel != nullptr; }
+	/** Named target character (person targets on anime NPCs), empty otherwise. */
+	const FString& GetTargetName() const { return TargetName; }
+	static int32 NumTargetPresets();
+	/** Selftest: dress this agent as target preset i (returns parts built). */
+	int32 DebugApplyPreset(int32 Preset);
 
 	/** Civilian palette or the high-value-target look (black tactical vest + helmet / matte black, armour, red trim). */
 	void SetTargetLook(bool bTarget, bool bAnime);
@@ -170,6 +194,42 @@ private:
 	void BuildPerson(const FFpvWarKit& Kit);
 	void BuildCar(const FFpvWarKit& Kit);
 	void BuildVan(const FFpvWarKit& Kit);
+	void BuildAnimePerson(FRandomStream& Rng);
+	void ApplyNpcModel(int32 Index, float Scale);
+	void ApplyNpcTints(const FLinearColor& Hair, const FLinearColor& Top, const FLinearColor& Bottom, const FLinearColor& Skin);
+	void AnimateNpc(float SpeedCms);
+	void ClearPresetParts();
+	int32 BuildPreset(int32 Preset);
+
+	UPROPERTY()
+	TObjectPtr<USkeletalMeshComponent> Skel;
+
+	UPROPERTY()
+	TObjectPtr<UMaterialInstanceDynamic> MidNpc;
+
+	UPROPERTY()
+	TArray<TObjectPtr<UStaticMeshComponent>> PresetParts;
+
+	TArray<FFpvWarNpcModel> NpcModels;
+	UStaticMesh* KitCube = nullptr;
+	UStaticMesh* KitCyl = nullptr;
+	UStaticMesh* KitSphere = nullptr;
+	UMaterialInterface* KitLit = nullptr;
+	UMaterialInterface* KitGlow = nullptr;
+	int32 CivModel = -1;
+	int32 NpcModel = -1;
+	int32 NpcAnim = -1;
+	float NpcRate = 1.0f;
+	float NpcScale = 1.0f;
+	float NpcWalkCms = 130.0f;
+	float NpcRunCms = 340.0f;
+	FQuat NpcFrame = FQuat::Identity;
+	FLinearColor CivHair = FLinearColor(1, 1, 1, 0);
+	FLinearColor CivTop = FLinearColor(1, 1, 1, 0);
+	FLinearColor CivBottom = FLinearColor(1, 1, 1, 0);
+	FLinearColor CivSkin = FLinearColor::White;
+	int32 TargetPreset = -1;
+	FString TargetName;
 
 	UPROPERTY()
 	TObjectPtr<USceneComponent> Root;
@@ -410,6 +470,10 @@ public:
 	/** Current high-value target: body box and kind. False when there is none (building / over). */
 	bool GetTarget(FVector& OutCenter, FVector& OutExtent, FQuat& OutRot, EFpvWarKind& OutKind) const;
 	EFpvWarKind GetTargetKind() const { return TargetKind; }
+	/** Name of the current person target character ("" when none / legacy people). */
+	FString GetTargetName() const;
+	/** HUD label for the target: its character name, or PERSON / CAR / VAN. */
+	FString GetTargetLabel() const;
 	/** Civilians closer than MaxDistCm to the drone (body centers), for the HUD's caution ticks. */
 	void GetNearbyCivilians(float MaxDistCm, TArray<FVector>& Out) const;
 
@@ -577,6 +641,16 @@ private:
 	float ShotTimer = 0.0f;
 	TWeakObjectPtr<class ACameraActor> ShotCam;
 	void TickShots(float Dt);
+	// -FpvWarNpcShot: close-ups of the anime pedestrians (street, crowd, indoor, the named target), then exit.
+	bool bNpcShotMode = false;
+	TWeakObjectPtr<AFpvWarAgent> ShotAgent;
+	FVector ShotOffset = FVector::ZeroVector;
+	FVector ShotLookOffset = FVector::ZeroVector;
+	void TickNpcShots(float Dt);
+	void LoadNpcModels();
+
+	UPROPERTY()
+	TArray<TObjectPtr<UObject>> NpcAssetRefs;
 	bool bRealBuildings = false;
 	FString RealBuildingsMap;
 	bool bIndoorLodAll = false;
