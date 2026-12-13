@@ -1625,7 +1625,8 @@ void AFpvWarDirector::Bind(AFpvDronePawn* InPawn)
 	Kit.Glow = GlowMaterial;
 	Kit.Glass = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/WarData/M_FpvWarGlass.M_FpvWarGlass"));
 	bNpcShotMode = FParse::Param(FCommandLine::Get(), TEXT("FpvWarNpcShot"));
-	bShotMode = FParse::Param(FCommandLine::Get(), TEXT("FpvWarShot")) || bNpcShotMode;
+	bGlassShot = FParse::Param(FCommandLine::Get(), TEXT("FpvWarShotGlass"));
+	bShotMode = FParse::Param(FCommandLine::Get(), TEXT("FpvWarShot")) || bNpcShotMode || bGlassShot;
 	bBench = FParse::Param(FCommandLine::Get(), TEXT("FpvBench"));
 	AFpvWarBuilding::bSyncRegister = bShotMode || FParse::Param(FCommandLine::Get(), TEXT("FpvWarSelfTest")) || FParse::Param(FCommandLine::Get(), TEXT("FpvSyncBuild"));
 	{
@@ -4364,7 +4365,7 @@ static bool AnimeWindowGrid(float Kind, float Ox, float Oy, float OSz, FFpvWarBu
 		S.WinHalfW = 72.0f;
 		S.WinHalfH = 165.0f;
 		S.WinGround = 0.0f;
-		S.WallColor = Lin(0.90f, 0.91f, 0.92f);   // mullions
+		S.WallColor = Lin(0.14f, 0.21f, 0.30f);   // spandrel / blank glass-tower walls (dark glazing)
 		return true;
 	}
 	const bool bTall = OSz > 4500.0f;
@@ -4791,12 +4792,58 @@ AFpvWarBuilding* AFpvWarDirector::ActivateReal(int32 Idx)
 		const float Hz = FMath::Max(S.Height - 450.0f, 100.0f);
 		auto SideBlocked = [&](const FVector& L, const FVector& Ext)
 		{
-			return World->OverlapBlockingTestByChannel(ToW(L), Rot, ECC_WorldStatic, FCollisionShape::MakeBox(Ext), Q);
+			const bool bHit = World->OverlapBlockingTestByChannel(ToW(L), Rot, ECC_WorldStatic, FCollisionShape::MakeBox(Ext), Q);
+			if (bHit && bGlassShot)
+			{
+				TArray<FOverlapResult> Ov;
+				World->OverlapMultiByChannel(Ov, ToW(L), Rot, ECC_WorldStatic, FCollisionShape::MakeBox(Ext), Q);
+				FString Who;
+				for (int32 i = 0; i < Ov.Num() && i < 4; ++i)
+				{
+					if (const UPrimitiveComponent* Pc = Ov[i].GetComponent())
+					{
+						Who += FString::Printf(TEXT(" %s/%s[%.0f..%.0f]"), Pc->GetOwner() ? *Pc->GetOwner()->GetName() : TEXT("?"), *Pc->GetName(), Pc->Bounds.GetBox().Min.Z - Gz, Pc->Bounds.GetBox().Max.Z - Gz);
+					}
+				}
+				UE_LOG(LogTemp, Log, TEXT("FPV war glass shot: side blocked at local (%.0f,%.0f) H %.0f m by%s"), L.X, L.Y, Ext.Z * 0.02f, *Who);
+			}
+			return bHit;
 		};
-		if ((S.OpenMask & 2) && SideBlocked(FVector(0, Hy + 160.0f, 350.0f + Hz * 0.5f), FVector(Hx - 50.0f, 60.0f, Hz * 0.5f))) { S.OpenMask &= ~2; }
-		if ((S.OpenMask & 4) && SideBlocked(FVector(-Hx - 160.0f, 0, 350.0f + Hz * 0.5f), FVector(60.0f, Hy - 50.0f, Hz * 0.5f))) { S.OpenMask &= ~4; }
-		if ((S.OpenMask & 8) && SideBlocked(FVector(Hx + 160.0f, 0, 350.0f + Hz * 0.5f), FVector(60.0f, Hy - 50.0f, Hz * 0.5f))) { S.OpenMask &= ~8; }
-		if ((S.OpenMask & 1) && SideBlocked(FVector(0, -Hy - 160.0f, 350.0f + Hz * 0.5f), FVector(Hx - 50.0f, 60.0f, Hz * 0.5f))) { S.OpenMask &= ~1; }
+		// A tower side blocked only low down (tree, kiosk, podium) still gets windows above the obstruction.
+		auto ResolveSide = [&](int32 Bit, int32 Idx, const FVector& Ctr, const FVector& Ext, bool bAlongX)
+		{
+			if (!(S.OpenMask & Bit) || !SideBlocked(FVector(Ctr.X, Ctr.Y, 350.0f + Hz * 0.5f), FVector(Ext.X, Ext.Y, Hz * 0.5f)))
+			{
+				return;
+			}
+			constexpr float Slice = 1000.0f;
+			float FreeFrom = 350.0f + Hz;
+			if (S.bWinGrid && Hz > 2 * Slice)
+			{
+				for (float Z1 = 350.0f + Hz; Z1 > 350.0f + 0.5f * Slice; Z1 -= Slice)
+				{
+					const float Z0s = FMath::Max(350.0f, Z1 - Slice);
+					if (SideBlocked(FVector(Ctr.X, Ctr.Y, (Z0s + Z1) * 0.5f), FVector(Ext.X, Ext.Y, (Z1 - Z0s) * 0.5f)))
+					{
+						break;
+					}
+					FreeFrom = Z0s;
+				}
+			}
+			if (FreeFrom < 350.0f + Hz - Slice * 0.5f)
+			{
+				S.SideMinZ[Idx] = FreeFrom;
+				UE_LOG(LogTemp, Log, TEXT("FPV war: '%s' side %d windows only above %.0f m (blocked below)"), *S.Name, Idx, FreeFrom * 0.01f);
+			}
+			else
+			{
+				S.OpenMask &= ~Bit;
+			}
+		};
+		ResolveSide(2, 1, FVector(0, Hy + 160.0f, 0), FVector(Hx - 50.0f, 60.0f, 0), true);
+		ResolveSide(4, 2, FVector(-Hx - 160.0f, 0, 0), FVector(60.0f, Hy - 50.0f, 0), false);
+		ResolveSide(8, 3, FVector(Hx + 160.0f, 0, 0), FVector(60.0f, Hy - 50.0f, 0), false);
+		ResolveSide(1, 0, FVector(0, -Hy - 160.0f, 0), FVector(Hx - 50.0f, 60.0f, 0), true);
 
 		FActorSpawnParameters Params;
 		Params.Owner = this;
@@ -5599,9 +5646,66 @@ bool AFpvWarDirector::ConvertRealBuildings()
 			bShotAt = true;
 		}
 	}
-	StreamRealBuildings(Around, 1000);
+	if (bGlassShot)
+	{
+		// -FpvWarShotGlass: screenshot tour of the tallest glass curtain-wall towers near the spawn.
+		struct FGlassCand { UInstancedStaticMeshComponent* Ism; int32 Item; FVector L; float Score; };
+		TArray<FGlassCand> Cands;
+		for (TObjectIterator<UInstancedStaticMeshComponent> It; It; ++It)
+		{
+			UInstancedStaticMeshComponent* Ism = *It;
+			const UStaticMesh* Mesh = Ism ? Ism->GetStaticMesh() : nullptr;
+			if (!IsMapIsm(Ism) || !Ism->IsVisible() || !Mesh || !Mesh->GetBounds().GetBox().GetExtent().Equals(FVector(50.0), 3.0)
+				|| AnimeKindOfMat(Ism->GetMaterial(0)) < 4.5f || AnimeKindOfMat(Ism->GetMaterial(0)) > 5.5f)
+			{
+				continue;
+			}
+			for (int32 i = 0; i < Ism->GetInstanceCount(); ++i)
+			{
+				FTransform Xf;
+				if (!Ism->GetInstanceTransform(i, Xf, true) || Xf.GetScale3D().IsNearlyZero())
+				{
+					continue;
+				}
+				const FVector He = FVector(50.0) * Xf.GetScale3D().GetAbs();
+				if (He.Z < 2500.0 || FMath::Min(He.X, He.Y) < 500.0 || FMath::Max(He.X, He.Y) > 6000.0)
+				{
+					continue;
+				}
+				Cands.Add({ Ism, i, Xf.GetLocation(), static_cast<float>(FVector::Dist2D(Xf.GetLocation(), Around)) - static_cast<float>(He.Z) * 4.0f });
+			}
+		}
+		Cands.Sort([](const FGlassCand& A, const FGlassCand& B) { return A.Score < B.Score; });
+		int32 Made = 0;
+		for (const FGlassCand& Cd : Cands)
+		{
+			if (Made >= 4)
+			{
+				break;
+			}
+			if (Made == 0)
+			{
+				Around = Cd.L;
+				ShotCenter = Around;
+			}
+			if (FVector::Dist2D(Cd.L, Around) > 60000.0f)
+			{
+				continue;
+			}
+			const int32 Ri = RecordForInstance(Cd.Ism, Cd.Item, true);
+			if (Ri != INDEX_NONE && !RealRecs[Ri].bBad && !RealRecs[Ri].Live.IsValid() && ActivateReal(Ri))
+			{
+				++Made;
+			}
+		}
+		UE_LOG(LogTemp, Log, TEXT("FPV war glass shot: %d glass tower candidates, %d twins made"), Cands.Num(), Made);
+	}
+	else
+	{
+		StreamRealBuildings(Around, 1000);
+	}
 	// Selftest / screenshot tour: start in the nearest built-up block (the spawn can be in a park).
-	if ((bShotMode || FParse::Param(FCommandLine::Get(), TEXT("FpvWarSelfTest"))) && LiveRealCount() < StreamK && !bShotAt)
+	if ((bShotMode || FParse::Param(FCommandLine::Get(), TEXT("FpvWarSelfTest"))) && LiveRealCount() < StreamK && !bShotAt && !bGlassShot)
 	{
 		int32 Best = INDEX_NONE;
 		float DenseBest = 1.0e12f;
@@ -5794,9 +5898,21 @@ void AFpvWarDirector::TickShots(float Dt)
 		ShotTimer = 3.0f;
 		return;
 	}
+	TArray<AFpvWarBuilding*> Tour;
+	for (AFpvWarBuilding* Tb : Buildings)
+	{
+		if (IsValid(Tb) && (!bGlassShot || (Tb->GetSpec().bWinCurtain && Tb->GetSpec().Height > 3000.0f)))
+		{
+			Tour.Add(Tb);
+		}
+	}
+	if (bGlassShot)
+	{
+		Tour.Sort([](const AFpvWarBuilding& A, const AFpvWarBuilding& B) { return A.GetSpec().Height > B.GetSpec().Height; });
+	}
 	const int32 PerB = 3;
 	const int32 Extra = bShotAt ? 4 : 0;
-	const int32 Total = Extra + FMath::Min(Buildings.Num(), 6) * PerB;
+	const int32 Total = Extra + FMath::Min(Tour.Num(), bGlassShot ? 3 : 6) * PerB;
 	const int32 Shot = ShotStep / 2;
 	if (Shot >= Total)
 	{
@@ -5832,7 +5948,7 @@ void AFpvWarDirector::TickShots(float Dt)
 		return;
 	}
 	const int32 Bi = (Shot - Extra) / PerB;
-	AFpvWarBuilding* B = Buildings[Bi];
+	AFpvWarBuilding* B = Tour.IsValidIndex(Bi) ? Tour[Bi] : nullptr;
 	if (ShotStep % 2 == 0)
 	{
 		if (!IsValid(B))
@@ -5845,12 +5961,73 @@ void AFpvWarDirector::TickShots(float Dt)
 		const int32 Kind = (Shot - Extra) % PerB;
 		FVector Loc = Xf.TransformPosition(FVector(0.0f, -H.Y - 3500.0f, 1100.0f));
 		FVector Look = Xf.TransformPosition(FVector(0.0f, 0.0f, FMath::Min(B->GetSpec().Height * 0.35f, 1500.0f)));
+		const int32 WantFloor = bGlassShot ? FMath::Max(1, B->GetFloors() / 3) : FMath::Min(1, B->GetFloors() - 1);
+		FVector Ns(0, -1, 0);
+		if (bGlassShot)
+		{
+			int32 Cnt[4] = { 0, 0, 0, 0 };
+			for (const FFpvWarOpening& O : B->GetOpenings())
+			{
+				if (O.Kind == EFpvWarOpeningKind::Window && FMath::Abs(O.Normal.Z) < 0.5f)
+				{
+					++Cnt[FMath::Abs(O.Normal.Y) > 0.5f ? (O.Normal.Y < 0.0f ? 0 : 1) : (O.Normal.X < 0.0f ? 2 : 3)];
+				}
+			}
+			int32 Bs = 0;
+			for (int32 i = 1; i < 4; ++i) { Bs = Cnt[i] > Cnt[Bs] ? i : Bs; }
+			static const FVector Ds[4] = { FVector(0, -1, 0), FVector(0, 1, 0), FVector(-1, 0, 0), FVector(1, 0, 0) };
+			Ns = Ds[Bs];
+			const FVector Tg(-Ns.Y, Ns.X, 0.0f);
+			const float Ht = B->GetSpec().Height;
+			const float D = FMath::Clamp(Ht * 1.15f, 4000.0f, 30000.0f);
+			const float Ext = FMath::Abs(Ns.X) * H.X + FMath::Abs(Ns.Y) * H.Y;
+			if (Kind == 0 || Kind == 2)
+			{
+				// first side / height with a clear line of sight to the tower (other buildings, trees and bridges get in the way)
+				FCollisionQueryParams Qs(SCENE_QUERY_STAT(FpvWarGlassShotLos), false, Pawn.Get());
+				Qs.AddIgnoredActor(B);
+				float GlassBest = -1.0f;
+				for (int32 Si = 0; Si < 4; ++Si)
+				{
+					const FVector Nc = Ds[(Bs + Si) % 4];
+					const FVector Tc(-Nc.Y, Nc.X, 0.0f);
+					const float Ex = FMath::Abs(Nc.X) * H.X + FMath::Abs(Nc.Y) * H.Y;
+					for (float Zf : { 0.5f, 0.75f, 1.0f })
+					{
+						for (float Dm : { 1.0f, 1.5f, 2.2f })
+						{
+							const FVector Lc = Kind == 0 ? Nc * (Ex + D * Dm) + FVector(0, 0, Ht * Zf) : Nc * (Ex + D * Dm * 0.6f) - Tc * D * Dm * 0.7f + FVector(0, 0, Ht * Zf);
+							const FVector Lk = Kind == 0 ? Nc * Ex + FVector(0, 0, Ht * 0.45f) : FVector(0.0f, 0.0f, Ht * 0.45f);
+							const FVector Pw = Xf.TransformPosition(Lc), Kw = Xf.TransformPosition(Lk);
+							FHitResult Hh;
+							const bool bBlocked = World->LineTraceSingleByChannel(Hh, Pw, Kw, ECC_WorldStatic, Qs);
+							// also the line to a point 25% / 75% up the facade
+							const FVector Kw2 = Xf.TransformPosition(Lk + FVector(0, 0, Ht * 0.3f)), Kw3 = Xf.TransformPosition(Lk - FVector(0, 0, Ht * 0.3f));
+							FHitResult H2, H3;
+							const bool bB2 = World->LineTraceSingleByChannel(H2, Pw, Kw2, ECC_WorldStatic, Qs);
+							const bool bB3 = World->LineTraceSingleByChannel(H3, Pw, Kw3, ECC_WorldStatic, Qs);
+							const float Sc = (bBlocked ? 0.0f : 2.0f) + (bB2 ? 0.0f : 1.0f) + (bB3 ? 0.0f : 1.0f) - Dm * 0.05f;
+							if (Sc > GlassBest)
+							{
+								GlassBest = Sc;
+								Loc = Pw;
+								Look = Kw;
+							}
+						}
+					}
+				}
+			}
+		}
 		for (const FFpvWarOpening& O : B->GetOpenings())
 		{
-			const bool bWant = Kind == 1 ? (O.Kind == EFpvWarOpeningKind::Window && O.bGlazed && O.Floor == FMath::Min(1, B->GetFloors() - 1)) : (Kind == 2 && O.Kind == EFpvWarOpeningKind::Entrance);
+			if (bGlassShot && Kind != 1)
+			{
+				break;
+			}
+			const bool bWant = Kind == 1 ? (O.Kind == EFpvWarOpeningKind::Window && O.bGlazed && O.Floor == WantFloor && (!bGlassShot || FVector::DotProduct(O.Normal, Ns) > 0.9f)) : (Kind == 2 && O.Kind == EFpvWarOpeningKind::Entrance);
 			if (bWant && FMath::Abs(O.Normal.Z) < 0.5f)
 			{
-				const float Back = Kind == 1 ? 320.0f : 900.0f;
+				const float Back = Kind == 1 ? (bGlassShot ? 1100.0f : 320.0f) : 900.0f;
 				Loc = Xf.TransformPosition(O.Center + O.Normal * Back + FVector(0, 0, Kind == 1 ? 10.0f : 60.0f));
 				Look = Xf.TransformPosition(O.Center - O.Normal * 800.0f);
 				break;
@@ -5864,7 +6041,9 @@ void AFpvWarDirector::TickShots(float Dt)
 	{
 		const FString Name = FString::Printf(TEXT("FpvShot_%s_%02d_%s_%d.png"), *MapName, Bi, IsValid(B) ? AFpvWarBuilding::TypeLabel(B->GetType()) : TEXT("x"), (Shot - Extra) % PerB);
 		FScreenshotRequest::RequestScreenshot(Name, false, false);
-		UE_LOG(LogTemp, Log, TEXT("FPV war shot: %s ('%s')"), *Name, IsValid(B) ? *B->GetSpec().Name : TEXT(""));
+		UE_LOG(LogTemp, Log, TEXT("FPV war shot: %s ('%s') %.0fx%.0fx%.0f m, %d floors, floorH %.0f, %d openings, curtain %d bay %.0f halfW %.0f"), *Name, IsValid(B) ? *B->GetSpec().Name : TEXT(""),
+			IsValid(B) ? B->GetHalfSize().X * 0.02f : 0.0f, IsValid(B) ? B->GetHalfSize().Y * 0.02f : 0.0f, IsValid(B) ? B->GetSpec().Height * 0.01f : 0.0f, IsValid(B) ? B->GetFloors() : 0,
+			IsValid(B) ? B->GetSpec().WinFloorH : 0.0f, IsValid(B) ? B->GetOpenings().Num() : 0, IsValid(B) && B->GetSpec().bWinCurtain ? 1 : 0, IsValid(B) ? B->GetSpec().WinBay : 0.0f, IsValid(B) ? B->GetSpec().WinHalfW : 0.0f);
 		ShotTimer = 0.8f;
 	}
 	++ShotStep;
@@ -7490,6 +7669,10 @@ void AFpvWarDirector::SelfTestWorld(FString& Out, int32& Pass, int32& Total)
 					if (O.Kind != EFpvWarOpeningKind::Window || !O.bGlazed || FMath::Abs(O.Normal.Z) > 0.5f)
 					{
 						continue;
+					}
+					if (Gs.bWinCurtain && FMath::Abs(O.Width - (Gs.WinBay * 3.0f - 12.0f)) > 2.0f)
+					{
+						continue;   // corner-filling curtain panes are wider / narrower than a painted bay triple
 					}
 					const FVector Pw = Gx.TransformPosition(O.Center);
 					const FVector Nw = Gx.TransformVectorNoScale(O.Normal);

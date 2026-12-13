@@ -668,6 +668,7 @@ private:
 	// -FpvWarShot: screenshot tour of the live real buildings (street view + window close-up), then exit.
 	bool bShotMode = false;
 	bool bShotAt = false;
+	bool bGlassShot = false;
 	FVector ShotCenter = FVector::ZeroVector;
 	int32 ShotStep = 0;
 	float ShotTimer = 0.0f;

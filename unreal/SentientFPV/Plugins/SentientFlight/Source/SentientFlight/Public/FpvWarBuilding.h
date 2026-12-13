@@ -80,6 +80,8 @@ struct FFpvWarBuildingSpec
 	float Foundation = 150.0f;
 	/** Sides with no neighbour (windows allowed): 1 = -Y (street / entrance side), 2 = +Y, 4 = -X, 8 = +X. */
 	int32 OpenMask = 15;
+	/** Per open side (S, N, W, E): windows only from this height up (a tree / low neighbour blocks the lower part of a tower side). */
+	float SideMinZ[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
 	/** Entrance centres along the -Y facade (local X, cm); the first is the main one. Empty = automatic. */
 	TArray<float> EntranceX;
 	/** The real building's facade material (exterior walls look like the block they replace); null = dark styles. */
