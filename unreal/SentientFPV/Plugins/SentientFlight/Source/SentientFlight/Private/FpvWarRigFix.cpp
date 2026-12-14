@@ -562,11 +562,11 @@ void AFpvWarAgent::ApplyAnatomicalLimits()
 		{
 		case EJoint::Knee:
 			// Hinge about the lateral axis; the shin folds backward only, 0..150 deg.
-			bHinge = true; TwistAxis = WLat; Twist = 75.0f; Bias = 75.0f; Swing1 = 4.0f; Swing2 = 4.0f;
+			bHinge = true; TwistAxis = WLat; Twist = 75.0f; Bias = -75.0f; Swing1 = 4.0f; Swing2 = 4.0f;
 			break;
 		case EJoint::Elbow:
 			// Hinge: forearm folds forward only, 0..150 deg. Hinge axis is perpendicular to the forearm and the forward bend.
-			bHinge = true; TwistAxis = FVector::CrossProduct(BoneDir(ChildBone), WFwd).GetSafeNormal(); Twist = 75.0f; Bias = -75.0f; Swing1 = 4.0f; Swing2 = 4.0f;
+			bHinge = true; TwistAxis = FVector::CrossProduct(BoneDir(ChildBone), WFwd).GetSafeNormal(); Twist = 75.0f; Bias = 75.0f; Swing1 = 4.0f; Swing2 = 4.0f;
 			if (TwistAxis.IsNearlyZero()) TwistAxis = WLat;
 			break;
 		case EJoint::Hip:
