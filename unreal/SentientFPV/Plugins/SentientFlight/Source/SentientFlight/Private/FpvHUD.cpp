@@ -59,7 +59,11 @@ void AFpvHUD::DrawOSD()
 	DrawArmedIndicator(bArmed);
 
 	// -FpvCleanHud (on for -FpvDemoCapture): just the pilot's OSD and the mode HUD, no dev readouts or key help.
-	static const bool bClean = FParse::Param(FCommandLine::Get(), TEXT("FpvCleanHud")) || AFpvDemoCapture::IsRequested();
+	static const bool bCleanFlag = FParse::Param(FCommandLine::Get(), TEXT("FpvCleanHud")) || AFpvDemoCapture::IsRequested();
+	// War Mode plays with a minimal goggles OSD: the dev readouts (motors, input device, GFX line, key help,
+	// telemetry) only come back with -FpvHudDebug.
+	static const bool bWarDebug = FParse::Param(FCommandLine::Get(), TEXT("FpvHudDebug"));
+	const bool bClean = bCleanFlag || (War && !bWarDebug);
 	if (bClean)
 	{
 		DrawThrottleBar(CachedDrone->GetThrottlePercent());
@@ -538,10 +542,31 @@ void AFpvHUD::DrawEdgeArrow(const FVector& Local, const FLinearColor& Col, float
 	}
 }
 
+namespace
+{
+	/** Minimal War OSD: one short centre message at most. Maps the director's popup stack to a terse word. */
+	FString ShortWarMessage(const FString& T, int32& Priority)
+	{
+		Priority = 0;
+		if (T.Contains(TEXT("ELIMINATED")) || T.Contains(TEXT("DETONATION KILL"))) { Priority = 5; return TEXT("KILL"); }
+		if (T.StartsWith(TEXT("LIMB HIT"))) { Priority = 4; return TEXT("LIMB"); }
+		if (T.Contains(TEXT("CIVILIAN")) && T.Contains(TEXT("INJURED"))) { Priority = 3; return TEXT("CIVILIAN HIT"); }
+		if (T.StartsWith(TEXT("TOO SLOW"))) { Priority = 2; return TEXT("TOO SLOW"); }
+		if (T.StartsWith(TEXT("HIT THE CAR"))) { Priority = 2; return TEXT("USE WINDOW"); }
+		if (T.StartsWith(TEXT("VEHICLE: DETONATE"))) { Priority = 2; return TEXT("DETONATE ONLY"); }
+		// Score / time / chain / next-target / crowd / HUNT / detonator popups: shown at the edges or not at all.
+		return FString();
+	}
+	constexpr float WarMsgLife = 1.5f;
+}
+
 void AFpvHUD::DrawWar(const AFpvWarDirector* War)
 {
 	const float S = FMath::Max(0.6f, Canvas->ClipY / 1080.0f);
 	const float Cx = Canvas->ClipX * 0.5f;
+	const float Cy = Canvas->ClipY * 0.5f;
+	const float W = Canvas->ClipX;
+	const float H = Canvas->ClipY;
 	const float Now = GetWorld() ? static_cast<float>(GetWorld()->GetRealTimeSeconds()) : 0.0f;
 	const EFpvWarState State = War->GetState();
 
@@ -549,14 +574,14 @@ void AFpvHUD::DrawWar(const AFpvWarDirector* War)
 	if (War->GetFailFlash() > 0.0f)
 	{
 		const float F = War->GetFailFlash();
-		FCanvasTileItem Flash(FVector2D::ZeroVector, FVector2D(Canvas->ClipX, Canvas->ClipY), FLinearColor(0.9f, 0.02f, 0.01f, 0.5f * F * F));
+		FCanvasTileItem Flash(FVector2D::ZeroVector, FVector2D(W, H), FLinearColor(0.9f, 0.02f, 0.01f, 0.5f * F * F));
 		Flash.BlendMode = SE_BLEND_Translucent;
 		Canvas->DrawItem(Flash);
 	}
 	if (War->GetKillFlash() > 0.0f)
 	{
 		const float F = War->GetKillFlash();
-		FCanvasTileItem Flash(FVector2D::ZeroVector, FVector2D(Canvas->ClipX, Canvas->ClipY), FLinearColor(1.0f, 0.72f, 0.4f, 0.42f * F * F));
+		FCanvasTileItem Flash(FVector2D::ZeroVector, FVector2D(W, H), FLinearColor(1.0f, 0.72f, 0.4f, 0.42f * F * F));
 		Flash.BlendMode = SE_BLEND_Translucent;
 		Canvas->DrawItem(Flash);
 	}
@@ -572,156 +597,196 @@ void AFpvHUD::DrawWar(const AFpvWarDirector* War)
 		DrawWarOver(War, S);
 		return;
 	}
+
+	// Low-contrast OSD palette.
+	const FLinearColor Osd(0.92f, 0.95f, 0.92f, 0.72f);
+	const FLinearColor OsdDim(0.85f, 0.88f, 0.86f, 0.55f);
+	const float Edge = 44.0f * S;
+
 	if (War->IsBuilding())
 	{
-		DrawRunText(TEXT("ACQUIRING TARGET..."), Cx, Canvas->ClipY * 0.30f, 1.4f * S, FLinearColor(0.8f, 0.8f, 0.8f, 1.0f));
+		DrawRunText(TEXT("ACQUIRING TARGET"), Cx, H - 64.0f * S, 0.85f * S, OsdDim);
 		return;
 	}
 
-	if (bBlastCam)
+	// One short centre message (KILL / LIMB / ...), below the reticle, gone after 1.5 s.
+	auto DrawMessage = [&]()
 	{
+		const AFpvWarDirector::FPopup* Best = nullptr;
+		FString BestText;
+		int32 BestPri = 0;
 		for (const AFpvWarDirector::FPopup& P : War->GetPopups())
 		{
-			const float A = FMath::Clamp(P.Age / FMath::Max(P.Life, 0.01f), 0.0f, 1.0f);
-			FLinearColor C = P.Color;
-			C.A = 1.0f - A * A;
-			DrawRunText(P.Text, Cx, Canvas->ClipY * 0.36f + P.Row * 38.0f * S - A * 30.0f * S, P.Scale * S, C);
+			int32 Pri = 0;
+			const FString Short = ShortWarMessage(P.Text, Pri);
+			if (Short.IsEmpty() || P.Age >= WarMsgLife)
+			{
+				continue;
+			}
+			if (!Best || Pri > BestPri || (Pri == BestPri && P.Age < Best->Age))
+			{
+				Best = &P;
+				BestText = Short;
+				BestPri = Pri;
+			}
 		}
+		if (Best)
+		{
+			const float Fade = FMath::Clamp((WarMsgLife - Best->Age) / 0.6f, 0.0f, 1.0f);
+			FLinearColor C = Best->Color;
+			C.A = Fade;
+			DrawRunText(BestText, Cx, Cy + 64.0f * S, 1.35f * S, C);
+		}
+	};
+
+	if (bBlastCam)
+	{
+		DrawMessage();
 		return;
 	}
 	DrawWarMarkers(War, S);
 	DrawWarCrosshair(War, S);
 
-	// Timer, score, kills.
+	// Top centre: small timer only.
 	const float T = War->GetTimeLeft();
-	FLinearColor TimeColor = WarHud;
-	float TimeScale = 3.0f * S;
+	FLinearColor TimeColor = Osd;
 	if (State == EFpvWarState::Hunting && T < 10.0f)
 	{
 		const float Pulse = 0.5f + 0.5f * FMath::Sin(Now * 12.0f);
 		TimeColor = FMath::Lerp(WarRed, FLinearColor(1.0f, 0.75f, 0.7f, 1.0f), Pulse * 0.45f);
-		TimeScale *= 1.0f + 0.10f * Pulse;
+		TimeColor.A = 0.9f;
 	}
-	else if (State == EFpvWarState::Ready)
+	DrawRunText(FString::Printf(TEXT("%.1f"), T), Cx, 26.0f * S, 1.6f * S, TimeColor);
+
+	// Right edge, under SPEED: score, kills, chain.
+	const float RX = W - 50.0f * S;
+	auto RightText = [&](const FString& Text, float Y, float Scale, const FLinearColor& C)
 	{
-		TimeColor = FLinearColor(0.7f, 0.74f, 0.76f, 1.0f);
-	}
-	const float Top = 44.0f * S;
-	DrawRunText(FString::Printf(TEXT("%.1f"), T), Cx, Top, TimeScale, TimeColor);
+		float TW = 0.0f, TH = 0.0f;
+		GetTextSize(Text, TW, TH, HUDFont, Scale);
+		DrawRunText(Text, RX - TW, Y, Scale, C, false);
+	};
 	const float Mult = War->GetMultiplier();
-	DrawRunText(FString::Printf(TEXT("%s   x%.2f"), *FText::AsNumber(War->GetScore()).ToString(), Mult), Cx, Top + 74.0f * S, 1.6f * S,
-		Mult > 1.0f ? FLinearColor(1.0f, 0.82f, 0.25f, 1.0f) : FLinearColor(0.95f, 0.95f, 0.95f, 1.0f));
-	DrawRunText(FString::Printf(TEXT("KILLS %d      CHAIN %d      BEST %s"), War->GetKills(), War->GetStreak(),
-		*FText::AsNumber(War->GetPersonalBest()).ToString()), Cx, Top + 110.0f * S, 1.0f * S, FLinearColor(0.75f, 0.8f, 0.82f, 1.0f));
-	{
-		const EFpvWarCrowd Level = War->GetCrowdLevel();
-		const FLinearColor CrowdCol = Level == EFpvWarCrowd::Packed ? WarAmber : (Level == EFpvWarCrowd::Heavy ? FLinearColor(1.0f, 0.85f, 0.55f, 1.0f) : FLinearColor(0.62f, 0.72f, 0.76f, 1.0f));
-		DrawRunText(War->GetCrowdSetting() == EFpvWarCrowd::Varying
-			? FString::Printf(TEXT("CROWD: %s   (VARYING)"), AFpvWarDirector::CrowdName(Level))
-			: FString::Printf(TEXT("CROWD: %s"), AFpvWarDirector::CrowdName(Level)), Cx, Top + 134.0f * S, 0.85f * S, CrowdCol);
-	}
+	RightText(FString::Printf(TEXT("%s   x%.2f"), *FText::AsNumber(War->GetScore()).ToString(), Mult),
+		92.0f * S, 1.05f * S, Mult > 1.0f ? FLinearColor(1.0f, 0.85f, 0.4f, 0.8f) : Osd);
+	RightText(FString::Printf(TEXT("KILLS %d   CHAIN %d"), War->GetKills(), War->GetStreak()), 122.0f * S, 0.85f * S, OsdDim);
+	RightText(FString::Printf(TEXT("BEST %s"), *FText::AsNumber(War->GetPersonalBest()).ToString()), 146.0f * S, 0.8f * S, OsdDim);
 
-	// Civilian proximity warning.
-	const float Civ = War->GetNearestCivilianM();
-	if (Civ < 8.0f && State != EFpvWarState::Strike)
+	// Left edge, under ARMED: current target + distance, indoor info.
 	{
-		const float Pulse = 0.5f + 0.5f * FMath::Sin(Now * (Civ < 3.0f ? 18.0f : 9.0f));
-		FLinearColor C = Civ < 3.0f ? WarRed : WarAmber;
-		C.A = 0.65f + 0.35f * Pulse;
-		DrawRunText(FString::Printf(TEXT("CAUTION: CIVILIANS   %.1f m"), Civ), Cx, Canvas->ClipY * 0.5f - 130.0f * S, 1.3f * S, C);
-	}
-
-	if (State == EFpvWarState::Ready)
-	{
-		const bool bArmed = CachedDrone && CachedDrone->IsArmed();
-		const UFpvInputManager* In = CachedDrone ? CachedDrone->GetInputManager() : nullptr;
-		const FString Atk = In ? In->GetAttackSwitchLabel() : FString(TEXT("CH7"));
-		const FString Det = In ? In->GetDetonateSwitchLabel() : FString(TEXT("CH8"));
-		DrawRunText(bArmed ? FString::Printf(TEXT("HUNT THE MARKED %s"), AFpvWarDirector::KindName(War->GetTargetKind()))
-			: FString(TEXT("ARM TO DEPLOY   (radio arm switch / pad A / Enter)")),
-			Cx, Canvas->ClipY * 0.30f, 1.5f * S, bArmed ? WarRed : FLinearColor(0.35f, 1.0f, 0.5f, 1.0f));
-		DrawRunText(FString::Printf(TEXT("Blade out (%s/RB/X/F) and physically hit the target. Detonate (%s/LB/G): area blast, kills civilians nearby."), *Atk, *Det),
-			Cx, Canvas->ClipY * 0.30f + 36.0f * S, 1.0f * S, FLinearColor(0.85f, 0.85f, 0.85f, 1.0f));
-		DrawRunText(TEXT("Head / torso = kill.  Limb = cut off, they live and limp (3 limbs or both legs = kill)."),
-			Cx, Canvas->ClipY * 0.30f + 60.0f * S, 0.9f * S, FLinearColor(0.75f, 0.75f, 0.78f, 1.0f));
-		const FString Hint = War->GetTargetHint();
-		if (!Hint.IsEmpty())
+		FVector Center, Extent;
+		FQuat Rot;
+		EFpvWarKind Kind = EFpvWarKind::Person;
+		APlayerController* PC = GetOwningPlayerController();
+		if (PC && War->GetTarget(Center, Extent, Rot, Kind))
 		{
-			DrawRunText(Hint, Cx, Canvas->ClipY * 0.30f + 86.0f * S, 1.05f * S, FLinearColor(1.0f, 0.7f, 0.25f, 1.0f));
+			FVector CamLoc;
+			FRotator CamRot;
+			PC->GetPlayerViewPoint(CamLoc, CamRot);
+			const float DistM = static_cast<float>(FVector::Dist(Center, CamLoc)) / 100.0f;
+			int32 IndoorFloor = 0;
+			const bool bIndoor = War->IsTargetIndoor(IndoorFloor);
+			DrawRunText(FString::Printf(TEXT("TGT  %s   %.0f m"), *War->GetTargetLabel(), DistM), 90.0f * S, 92.0f * S, 0.95f * S,
+				FLinearColor(1.0f, 0.42f, 0.34f, 0.8f), false);
+			if (bIndoor)
+			{
+				DrawRunText(War->GetTargetBuildingLabel().IsEmpty() ? FString::Printf(TEXT("INDOOR  %dF"), IndoorFloor + 1)
+					: FString::Printf(TEXT("INDOOR  %s"), *War->GetTargetBuildingLabel()), 90.0f * S, 118.0f * S, 0.8f * S,
+					FLinearColor(0.45f, 0.95f, 1.0f, 0.7f), false);
+			}
 		}
 	}
 
-	for (const AFpvWarDirector::FPopup& P : War->GetPopups())
+	// Bottom right: payload state (blade, detonator). Altitude sits bottom left.
 	{
-		const float A = FMath::Clamp(P.Age / FMath::Max(P.Life, 0.01f), 0.0f, 1.0f);
-		FLinearColor C = P.Color;
-		C.A = 1.0f - A * A;
-		const float Pop = 1.0f + 0.3f * (1.0f - FMath::Min(1.0f, P.Age * 8.0f));
-		const float Y = Canvas->ClipY * 0.36f + P.Row * 38.0f * S - A * 30.0f * S;
-		DrawRunText(P.Text, Cx, Y, P.Scale * S * Pop, C);
+		const bool bBlade = CachedDrone && CachedDrone->IsBladeDeployed();
+		RightText(bBlade ? TEXT("BLADE ARMED") : TEXT("BLADE SAFE"), H - 92.0f * S, 0.9f * S,
+			bBlade ? FLinearColor(1.0f, 0.3f, 0.22f, 0.85f) : OsdDim);
+		const bool bDetLive = War->IsDetonatorLive();
+		RightText(bDetLive ? FString::Printf(TEXT("DETONATOR LIVE  %.0f m"), War->GetBlastLethalM()) : FString(TEXT("DETONATOR SAFE")),
+			H - 66.0f * S, 0.8f * S, bDetLive ? FLinearColor(1.0f, 0.55f, 0.2f, 0.75f) : OsdDim);
+		if (CachedDrone)
+		{
+			DrawRunText(FString::Printf(TEXT("ALT %.0f m"), CachedDrone->GetAltitudeMeters()), Edge, H - 66.0f * S, 0.85f * S, OsdDim, false);
+		}
 	}
+
+	// Civilian proximity: small, top centre under the timer.
+	const float Civ = War->GetNearestCivilianM();
+	if (Civ < 8.0f && State != EFpvWarState::Strike)
+	{
+		FLinearColor C = Civ < 3.0f ? WarRed : WarAmber;
+		C.A = 0.75f;
+		DrawRunText(FString::Printf(TEXT("CIV %.1f m"), Civ), Cx, 66.0f * S, 0.85f * S, C);
+	}
+
+	// Controls hint: brief, small, bottom centre. Stays while waiting to arm, fades ~6 s after the hunt starts.
+	{
+		float A = 0.0f;
+		if (State == EFpvWarState::Ready)
+		{
+			A = 1.0f;
+		}
+		else
+		{
+			A = FMath::Clamp((7.5f - War->GetRunSeconds()) / 1.5f, 0.0f, 1.0f);
+		}
+		if (A > 0.0f)
+		{
+			const bool bArmed = CachedDrone && CachedDrone->IsArmed();
+			const UFpvInputManager* In = CachedDrone ? CachedDrone->GetInputManager() : nullptr;
+			const FString Hint = bArmed
+				? FString::Printf(TEXT("BLADE %s / RB / F      DETONATE %s / LB / G      RESET B / R"),
+					In ? *In->GetAttackSwitchLabel() : TEXT("CH7"), In ? *In->GetDetonateSwitchLabel() : TEXT("CH8"))
+				: FString(TEXT("ARM TO DEPLOY   (radio arm switch / A / Enter)"));
+			FLinearColor C = bArmed ? OsdDim : FLinearColor(0.45f, 1.0f, 0.6f, 0.75f);
+			C.A *= A;
+			DrawRunText(Hint, Cx, H - 40.0f * S, 0.75f * S, C);
+		}
+	}
+
+	DrawMessage();
 }
 
 void AFpvHUD::DrawWarCrosshair(const AFpvWarDirector* War, float S)
 {
 	const float Cx = Canvas->ClipX * 0.5f;
 	const float Cy = Canvas->ClipY * 0.5f;
-	const float Now = GetWorld() ? static_cast<float>(GetWorld()->GetRealTimeSeconds()) : 0.0f;
 	const bool bBlade = CachedDrone && CachedDrone->IsBladeDeployed();
 	const float Ext = CachedDrone ? CachedDrone->GetBladeExtension() : 0.0f;
 	const bool bCaution = War->GetNearestCivilianM() < 4.0f;
 	FLinearColor C = bBlade ? WarRed : (bCaution ? WarAmber : WarHud);
-	C.A = 0.9f;
-	const FLinearColor Shadow(0.0f, 0.0f, 0.0f, 0.7f);
-	const float Gap = (6.0f + 5.0f * Ext) * S;
-	const float Len = 11.0f * S;
+	C.A = bBlade ? 0.8f : 0.55f;
+	const FLinearColor Shadow(0.0f, 0.0f, 0.0f, 0.35f);
+	const float Gap = (5.0f + 4.0f * Ext) * S;
+	const float Len = 8.0f * S;
 	auto Seg = [&](const FVector2D& A, const FVector2D& B, float T)
 	{
-		DrawRunLine(A, B, Shadow, T + 2.5f);
+		DrawRunLine(A, B, Shadow, T + 1.5f);
 		DrawRunLine(A, B, C, T);
 	};
-	Seg(FVector2D(Cx - Gap - Len, Cy), FVector2D(Cx - Gap, Cy), 2.0f * S);
-	Seg(FVector2D(Cx + Gap, Cy), FVector2D(Cx + Gap + Len, Cy), 2.0f * S);
-	Seg(FVector2D(Cx, Cy + Gap), FVector2D(Cx, Cy + Gap + Len), 2.0f * S);
-	Seg(FVector2D(Cx, Cy - Gap - Len * 0.6f), FVector2D(Cx, Cy - Gap), 2.0f * S);
-	FCanvasTileItem Dot(FVector2D(Cx - 1.5f * S, Cy - 1.5f * S), FVector2D(3.0f * S, 3.0f * S), C);
+	Seg(FVector2D(Cx - Gap - Len, Cy), FVector2D(Cx - Gap, Cy), 1.5f * S);
+	Seg(FVector2D(Cx + Gap, Cy), FVector2D(Cx + Gap + Len, Cy), 1.5f * S);
+	Seg(FVector2D(Cx, Cy + Gap), FVector2D(Cx, Cy + Gap + Len), 1.5f * S);
+	Seg(FVector2D(Cx, Cy - Gap - Len * 0.6f), FVector2D(Cx, Cy - Gap), 1.5f * S);
+	FCanvasTileItem Dot(FVector2D(Cx - 1.0f * S, Cy - 1.0f * S), FVector2D(2.0f * S, 2.0f * S), C);
 	Canvas->DrawItem(Dot);
 	if (Ext > 0.05f)
 	{
-		// Strike brackets close in as the blade comes out.
-		const float R = FMath::Lerp(60.0f, 30.0f, Ext) * S;
-		const float B = 10.0f * S;
+		// Strike brackets close in as the blade comes out (faint).
+		const float R = FMath::Lerp(52.0f, 28.0f, Ext) * S;
+		const float B = 8.0f * S;
+		FLinearColor BC = C;
+		BC.A *= 0.7f;
 		for (int32 k = 0; k < 4; ++k)
 		{
 			const float Sx = (k % 2) ? 1.0f : -1.0f;
 			const float Sy = (k / 2) ? 1.0f : -1.0f;
 			const FVector2D Corner(Cx + Sx * R, Cy + Sy * R);
-			Seg(Corner, Corner - FVector2D(Sx * B, 0.0f), 2.0f * S);
-			Seg(Corner, Corner - FVector2D(0.0f, Sy * B), 2.0f * S);
+			DrawRunLine(Corner, Corner - FVector2D(Sx * B, 0.0f), BC, 1.5f * S);
+			DrawRunLine(Corner, Corner - FVector2D(0.0f, Sy * B), BC, 1.5f * S);
 		}
 	}
-	// Blade status under the crosshair (well above the view-model blade).
-	const UFpvInputManager* In = CachedDrone ? CachedDrone->GetInputManager() : nullptr;
-	if (bBlade)
-	{
-		const float Pulse = 0.5f + 0.5f * FMath::Sin(Now * 10.0f);
-		DrawRunText(TEXT("BLADE ARMED"), Cx, Cy + 70.0f * S, 1.15f * S, FLinearColor(1.0f, 0.2f + 0.25f * Pulse, 0.12f, 1.0f));
-	}
-	else
-	{
-		DrawRunText(FString::Printf(TEXT("BLADE SAFE   hold %s / RB / F"), In ? *In->GetAttackSwitchLabel() : TEXT("CH7")), Cx, Cy + 70.0f * S, 0.9f * S,
-			FLinearColor(0.7f, 0.75f, 0.75f, 0.75f));
-	}
-	// Target type (what kills it) and the detonator state.
-	const FString Hint = War->GetTargetHint();
-	if (!Hint.IsEmpty())
-	{
-		DrawRunText(Hint, Cx, Cy + 96.0f * S, 0.85f * S, FLinearColor(1.0f, 0.7f, 0.25f, 0.85f));
-	}
-	const bool bDetLive = War->IsDetonatorLive();
-	DrawRunText(bDetLive ? FString::Printf(TEXT("DETONATE  %s / LB / G   (lethal %.0f m)"), In ? *In->GetDetonateSwitchLabel() : TEXT("CH8"), War->GetBlastLethalM())
-		: FString(TEXT("DETONATOR SAFE")), Cx, Cy + 118.0f * S, 0.8f * S,
-		bDetLive ? FLinearColor(1.0f, 0.45f, 0.1f, 0.8f) : FLinearColor(0.6f, 0.65f, 0.65f, 0.6f));
 }
 
 void AFpvHUD::DrawWarMarkers(const AFpvWarDirector* War, float S)
@@ -778,7 +843,7 @@ void AFpvHUD::DrawWarMarkers(const AFpvWarDirector* War, float S)
 				DrawRunLine(Tip + FVector2D(-R, -R), Tip, EntryCol, 2.4f * S);
 				DrawRunLine(Tip + FVector2D(R, -R), Tip, EntryCol, 2.4f * S);
 			}
-			DrawRunText(Text, static_cast<float>(Scr.X), static_cast<float>(Scr.Y) - 52.0f * S + Bob, 0.9f * S, EntryCol);
+			DrawRunText(Text, static_cast<float>(Scr.X), static_cast<float>(Scr.Y) - 52.0f * S + Bob, 0.75f * S, EntryCol * FLinearColor(1, 1, 1, 0.8f));
 		}
 	}
 
@@ -789,12 +854,6 @@ void AFpvHUD::DrawWarMarkers(const AFpvWarDirector* War, float S)
 	{
 		return;
 	}
-	const float DistM = static_cast<float>(FVector::Dist(Center, CamLoc)) / 100.0f;
-	int32 IndoorFloor = 0;
-	const FString Label = War->IsTargetIndoor(IndoorFloor)
-		? FString::Printf(TEXT("TARGET: %s (%s)   %.0f m"), *War->GetTargetLabel(),
-			War->GetTargetBuildingLabel().IsEmpty() ? *FString::Printf(TEXT("INDOOR · %dF"), IndoorFloor + 1) : *War->GetTargetBuildingLabel(), DistM)
-		: FString::Printf(TEXT("TARGET: %s   %.0f m"), *War->GetTargetLabel(), DistM);
 	const float Pulse = 0.5f + 0.5f * FMath::Sin(Now * 6.0f);
 	FLinearColor Col = WarRed;
 	Col.A = 0.85f + 0.15f * Pulse;
@@ -820,7 +879,7 @@ void AFpvHUD::DrawWarMarkers(const AFpvWarDirector* War, float S)
 	const bool bOnScreen = bAll && Max.X > Margin && Min.X < Canvas->ClipX - Margin && Max.Y > Margin && Min.Y < Canvas->ClipY - Margin;
 	if (!bOnScreen)
 	{
-		DrawEdgeArrow(CamRot.UnrotateVector(Center - CamLoc), Col, S, Label);
+		DrawEdgeArrow(CamRot.UnrotateVector(Center - CamLoc), Col, S, FString());
 		return;
 	}
 	// Minimum bracket size so a far target stays readable; small breathing pad.
@@ -845,16 +904,7 @@ void AFpvHUD::DrawWarMarkers(const AFpvWarDirector* War, float S)
 	// Center pip.
 	DrawRunLine(Mid - FVector2D(4.0f * S, 0.0f), Mid + FVector2D(4.0f * S, 0.0f), Col, 2.0f * S);
 	DrawRunLine(Mid - FVector2D(0.0f, 4.0f * S), Mid + FVector2D(0.0f, 4.0f * S), Col, 2.0f * S);
-	// Label pill above the bracket.
-	float TW = 0.0f, TH = 0.0f;
-	GetTextSize(Label, TW, TH, HUDFont, 1.05f * S);
-	const float Ly = static_cast<float>(Mid.Y - Half.Y) - TH - 10.0f * S;
-	FCanvasTileItem Tile(FVector2D(Mid.X - TW * 0.5f - 8.0f * S, Ly - 3.0f * S), FVector2D(TW + 16.0f * S, TH + 6.0f * S), FLinearColor(0.0f, 0.0f, 0.0f, 0.65f));
-	Tile.BlendMode = SE_BLEND_Translucent;
-	Canvas->DrawItem(Tile);
-	FCanvasTileItem Stripe(FVector2D(Mid.X - TW * 0.5f - 8.0f * S, Ly - 3.0f * S), FVector2D(3.0f * S, TH + 6.0f * S), Col);
-	Canvas->DrawItem(Stripe);
-	DrawRunText(Label, static_cast<float>(Mid.X), Ly, 1.05f * S, Col);
+	// Target label / distance is drawn at the left edge (DrawWar), not over the target.
 }
 
 void AFpvHUD::DrawWarPip(float S)
