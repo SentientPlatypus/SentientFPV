@@ -23,9 +23,9 @@ I built SentientFPV to practice FPV flying. The FPV sims on Steam aren't free, s
 - Glass skyscrapers have full-facade curtain-wall glass, floor to ceiling and corner to corner, and you can fly through it.
 - **War Mode**: kamikaze FPV strike contracts. Hunt the marked target through a live crowd. The blade has to physically hit them: a head or torso hit cuts through and ragdolls them, a limb hit only takes off that limb (three limbs is a kill). The separate detonator (CH8 / LB / G) is an 8 m area blast, the only way to kill vehicle targets, and it kills civilians nearby too. Any civilian hurt fails the mission. Targets are Realistic or Stylized characters.
 
-![War Mode kamikaze strikes, ending on an indoor target taken through a window](docs/gifs/kamikaze_compilation.gif)
+![War Mode kamikaze strikes, ending on a Stylized window break-in](docs/gifs/kamikaze_compilation.gif)
 
-*War Mode strikes on street targets in New York (Realistic and Stylized), then an indoor target: in through the glass, seen from a camera inside the room, slowed down.*
+*War Mode strikes on street targets in New York (Realistic and Stylized): a blade kill and ragdoll, a severed limb, a car detonation, then a Stylized indoor contract entered through the shop window in FPV.*
 
 ![Glass skyscraper curtain-wall facades in New York](docs/screenshots/glass_tower_facade.jpg)
 
