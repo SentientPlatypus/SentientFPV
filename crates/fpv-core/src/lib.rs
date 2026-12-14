@@ -114,6 +114,34 @@ impl QuadConfig {
     }
 }
 
+impl QuadConfig {
+    /// War Mode strike quad: 3.5" props on a ~150 mm X frame, 4S, blade arms. Lower-KV motors and
+    /// low-pitch props (3" pitch x ~22k rpm loaded = 28 m/s pitch speed) put the full-throttle level
+    /// top speed near 100 km/h instead of the 5" freestyle quad's ~165 km/h.
+    pub fn strike_3p5inch() -> Self {
+        Self {
+            mass: 0.38,
+            arm_length: 0.075,
+            inertia: [0.0014, 0.0014, 0.0027],
+            thrust_coefficient: 5.0e-6,
+            thrust_to_weight: 4.7,
+            motor_time_constant: 0.018,
+            throttle_idle: 0.06,
+            linear_drag: 0.0,
+            quadratic_drag: 0.0,
+            prop_wash_factor: 0.25,
+            battery_sag_enabled: false,
+            air_density: 1.225,
+            // 3.5" props (0.089 m): 4 * pi * 0.0445^2 = 0.0249 m^2. Open frame plus six blade arms:
+            // a little more frontal / side area than the ducted 3".
+            drag_area: [0.0055, 0.0075, 0.0090],
+            rotor_drag_coeff: 0.016,
+            prop_pitch_speed: 28.0,
+            rotor_disc_area: 0.0249,
+        }
+    }
+}
+
 /// Airframe presets selectable in the in-game QUAD menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -127,6 +155,8 @@ pub enum QuadPreset {
     Race5inch = 2,
     /// 3" ducted cinewhoop on 4S.
     Cinewhoop3inch = 3,
+    /// 3.5" War Mode strike quad on 4S. Used by War Mode only; not listed in the QUAD menu.
+    Strike3p5inch = 4,
 }
 
 impl QuadPreset {
@@ -138,6 +168,9 @@ impl QuadPreset {
     ];
 
     pub fn from_index(i: u32) -> Option<Self> {
+        if i == QuadPreset::Strike3p5inch as u32 {
+            return Some(QuadPreset::Strike3p5inch);
+        }
         Self::ALL.get(i as usize).copied()
     }
 
@@ -152,6 +185,7 @@ impl QuadPreset {
             QuadPreset::Freestyle5inchGopro => "5\" Freestyle 6S + GoPro\0",
             QuadPreset::Race5inch => "5\" Race 6S\0",
             QuadPreset::Cinewhoop3inch => "3\" Cinewhoop 4S\0",
+            QuadPreset::Strike3p5inch => "3.5\" Strike 4S\0",
         }
     }
 
@@ -166,6 +200,7 @@ impl QuadPreset {
             QuadPreset::Freestyle5inch6s | QuadPreset::Freestyle5inchGopro => QuadConfig::freestyle_5inch(),
             QuadPreset::Race5inch => QuadConfig::race_5inch(),
             QuadPreset::Cinewhoop3inch => QuadConfig::cinewhoop_3inch(),
+            QuadPreset::Strike3p5inch => QuadConfig::strike_3p5inch(),
         }
     }
 }
@@ -209,6 +244,8 @@ impl QuadSetup {
             QuadPreset::Race5inch => (430.0, 1750.0, 45.0, 120.0),
             // 3" ducted on 1404-class motors + 4S 650.
             QuadPreset::Cinewhoop3inch => (330.0, 480.0, 15.0, 120.0),
+            // ~240 g dry (150 mm frame, 1804-class motors, blade arms) + 4S 850 (~95 g) + blades: T/W ~4.7.
+            QuadPreset::Strike3p5inch => (380.0, 450.0, 30.0, 120.0),
         };
         Self { preset, auw_g, motor_thrust_g, camera_tilt_deg, fov_deg }
     }

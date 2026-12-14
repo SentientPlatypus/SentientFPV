@@ -60,6 +60,8 @@ Deterministic rigid-body quad simulator with no engine dependencies:
 **Presets**:
 - `freestyle_5inch`: 650g, TWR 10, 110mm arms
 - `cinewhoop_3inch`: 350g, TWR 6, 65mm arms
+- `QuadPreset::Strike3p5inch` (index 4, War Mode only, not in the QUAD menu): 380g, TWR 4.7, 75mm arms, 3.5" props,
+  28 m/s prop pitch speed: ~100 km/h level top speed at full throttle vs ~155 km/h for the 5" freestyle
 
 **Physics simplifications**:
 - Motor response modeled as first-order lag (no cogging, saturation, or voltage dynamics beyond optional battery sag)
@@ -543,6 +545,13 @@ in `unreal/SentientFPV/Tools/README_war.md`.
   Vehicle targets die only to the detonator. The drone is always lost; a blast camera shows the explosion.
 - Agents keep actor collision off until they need physics (contact bodies, ragdoll, cut-off limb); then every other part
   of the agent is forced to NoCollision first.
+- **Blade pass-through**: a target limb cut has no collision response. The quad keeps its attitude, body rates and line
+  at 94 % of its speed (`BladePassThrough`, one `fpv_quad_set_kinematics` in the sim frame), and that agent's cut limb is
+  skipped by the contact sweeps for 0.5 s so it is never hit twice. Head / torso bodies behind it still kill.
+- **Airframe**: War Mode flies the 3.5" strike quad (`AFpvDronePawn::RefreshAirframe`: preset 4, 380 g, 450 g per motor;
+  third-person model drawn at 0.6 scale, world collision sphere 8 cm, body contact sphere 10 cm). Free Fly / Run go back
+  to the profile airframe. The rate profile is never touched; the PID is rescaled to the reference response, so the
+  same sticks give the same rotation rates. `-FpvWarFullQuad` keeps the profile airframe in War Mode.
 
 ## Demo capture (README GIFs)
 

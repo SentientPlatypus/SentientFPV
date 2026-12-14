@@ -93,8 +93,24 @@ public:
 	void Relaunch(const FVector& Location, float Yaw, const FVector& Velocity);
 	/** Camera shake impulse (0..1 trauma, decays). */
 	void AddCameraKick(float Amount) { CameraTrauma = FMath::Clamp(CameraTrauma + Amount, 0.0f, 1.0f); }
-	/** War limb hit: the quad glances off (new velocity, rates zeroed, same pose) and keeps flying. */
-	void KnockBack(const FVector& Velocity);
+	/** War limb cut with the blade out: the quad flies straight through. Keeps its attitude, spin and line, and
+	 *  SpeedKeep (0..1) of its velocity. */
+	void BladePassThrough(float SpeedKeep);
+
+	/** Airframe for the current mode: War Mode flies the 3.5" strike quad (smaller model and collision sphere, its
+	 *  own mass / thrust / aero; -FpvWarFullQuad keeps the profile airframe), Free Fly / Run fly the profile airframe.
+	 *  Rates are always the profile's and are never touched here. */
+	void RefreshAirframe();
+	/** Selftest: force the War strike airframe (true) or the profile airframe (false). */
+	void ApplyAirframe(bool bWar);
+	bool IsWarAirframe() const { return bWarAirframe; }
+	float GetCollisionRadius() const { return CollisionRadius; }
+	/** Third-person model scale (1 = the 5" model). */
+	float GetModelScale() const { return ModelScale; }
+	/** Mass (kg) and thrust-to-weight the Rust sim is flying now. */
+	bool GetAirframeStats(float& OutMassKg, float& OutTwr) const;
+	/** True when the sim's rate curves (roll / pitch / yaw / throttle) are exactly the saved profile's. */
+	bool RatesMatchProfile() const;
 
 	/** War attack blade: 0 retracted .. 1 fully out. Kills count only when deployed. */
 	float GetBladeExtension() const { return BladeExtension; }
@@ -404,6 +420,11 @@ private:
 	TArray<TPair<FLinearColor, float>> ViewBladeColors;
 
 	bool bSimFrozen = false;
+	bool bWarAirframe = false;
+	bool bAirframeSet = false;
+	float ModelScale = 1.0f;
+	/** CollisionRadius as authored (the profile airframe's); War swaps in the strike quad's. */
+	float BaseCollisionRadius = -1.0f;
 	bool bBenchDrive = false;
 	bool bPipActive = false;
 	bool bBladeWanted = false;

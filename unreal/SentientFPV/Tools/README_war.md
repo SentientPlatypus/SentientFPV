@@ -80,7 +80,8 @@ Kamikaze FPV strike contracts on any built map. No map rebuild: targets, crowd a
 - **Limb hit (hand / forearm / upper arm / foot / calf / thigh) = not a kill**: the bone chain from the hit bone down is
   hidden (`HideBoneByName`) and a simulated chunk drops off; the person staggers, flinches and keeps its animation and AI
   (flees). A lost leg = hard limp at 30 % speed; a lost arm / hand = they keep going without it. Target limb hit:
-  **LIMB HIT n/3** (+150), the quad glances off backward at 25 % speed with 0.6 s grace, the hunt goes on.
+  **LIMB HIT n/3** (+150), the blade cuts straight through: no bounce, the quad keeps its line, attitude and spin at
+  94 % of its speed, and that limb is ignored by the contact sweeps for 0.5 s (no second cut). The hunt goes on.
   **3 severs, or both legs, = kill** (ragdoll).
 - Civilians follow the same rules (a limb hit leaves them alive and running) but any cut or kill is still collateral.
 - Person in a car (road maps, ~30 % of person contracts, `-FpvWarKind=incar`): seated driver, translucent cabin glass that
@@ -104,6 +105,10 @@ Kamikaze FPV strike contracts on any built map. No map rebuild: targets, crowd a
 - Third-person PiP (mid-right): `USceneCaptureComponent2D` on a damped chase boom (1.5 m behind the direction of travel, wall
   pull-in) into a 320² `SCS_FinalColorLDR` target at 30 Hz, War Mode only (motion blur, DOF, volumetric fog, SSR,
   Lumen reflections, contact shadows, DFAO off in the capture). Bezel, corner ticks, `3P CAM`, `BLADE ARMED` badge, red pulse.
+- Airframe: War Mode flies a 3.5" strike quad (fpv-core preset 4: 380 g, T/W 4.7, ~100 km/h level top speed, hover
+  throttle ~0.42 vs ~0.25 on the 5"), on the pilot's own rates (never changed). The model below is drawn at 0.6 scale,
+  world collision sphere 8 cm (12 cm on the 5"), body contact sphere 10 cm (15 cm). `-FpvWarFullQuad` flies the
+  profile airframe instead.
 - Matte black 5" quad (X frame, plates, stack, camera cage + 30° camera, LiPo + strap + XT60, antenna, motors, 3-blade props
   that spin with throttle, rear LED green / cyan armed / red blade out, blade housing). Visible only to the PiP capture.
 - Twin-edge steel blade with carbon spine, red emissive edges and a diamond tip: on the model (PiP) and as a view-model at the
@@ -121,7 +126,10 @@ Kamikaze FPV strike contracts on any built map. No map rebuild: targets, crowd a
 simulated crowd / traffic (400 × 0.05 s), movement per kind, blade-kill / no-blade / miss / collateral (with and without blade) /
 graze / clear classification, the relaunch vantage point, and the full kill → next target → re-launch flow.
 Combat checks: `blade-contact` (physics-body hit with a bone), `blade-miss`, `blade-too-slow`, `blade-sever-ragdoll`,
-`limb-hit-alive` (bone hidden, still the target, +150), `limb-hit-moving` (limps away), `limb-third-kills`, `head-kills`,
+`war-airframe` (strike quad mass / T/W / scale / radii), `war-rates-unchanged` (sim rate curves == profile),
+`other-modes-airframe` (profile airframe, radius and rates come back exactly),
+`limb-hit-alive` (bone hidden, still the target, +150), `limb-pass-through` (same direction, >= 90 % speed, no crash),
+`limb-no-rehit` (the cut limb is ignored), `limb-hit-moving` (limps away), `limb-third-kills`, `head-kills`,
 `detonate-safety`, `detonate-vehicle`, `detonate-collateral`.
 Logs `FPV war selftest: ...` and `FPV war selftest done: <Map> PASS`.
 

@@ -1742,7 +1742,15 @@ deadband = 0.02
             let name = unsafe { CStr::from_ptr(fpv_quad_preset_name(i)) }.to_str().unwrap();
             assert!(!name.is_empty());
         }
-        assert!(fpv_quad_preset_name(4).is_null());
+        // Index 4 is the War Mode strike airframe: addressable, but not one of the QUAD menu presets.
+        let war = unsafe { CStr::from_ptr(fpv_quad_preset_name(4)) }.to_str().unwrap();
+        assert!(war.contains("Strike"));
+        assert!(fpv_quad_setup_default(4, &mut setup));
+        assert_eq!(setup.preset, 4);
+        assert!(fpv_quad_set_config(handle, &setup));
+        assert!(fpv_quad_get_mass_twr(handle, &mut m, &mut twr));
+        assert!((m - 0.38).abs() < 1e-6);
+        assert!(fpv_quad_preset_name(5).is_null());
         assert!(!fpv_quad_setup_default(9, &mut setup));
         fpv_quad_destroy(handle);
     }

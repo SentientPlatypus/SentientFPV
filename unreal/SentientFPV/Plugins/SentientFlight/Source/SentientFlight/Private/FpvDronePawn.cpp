@@ -34,7 +34,8 @@
 
 namespace
 {
-	// War quad model: X-frame 5" (motor-to-motor ~250 mm), all matte black carbon.
+	// War quad model: built as an X-frame 5" (motor-to-motor ~250 mm), all matte black carbon; War Mode draws it at
+	// WarModelScale (the 3.5" strike quad, ~150 mm).
 	const FLinearColor QuadCarbon(0.010f, 0.010f, 0.011f);
 	const FLinearColor QuadMatte(0.018f, 0.018f, 0.020f);
 	const FLinearColor QuadBell(0.032f, 0.032f, 0.036f);
@@ -50,6 +51,14 @@ namespace
 	const FVector BladeMount(7.5f, 0.0f, -2.2f);
 	constexpr float BladeLength = 34.0f;
 	constexpr float ViewBladeModel = 42.0f;
+
+	// War Mode strike airframe (fpv-core QuadPreset::Strike3p5inch): 3.5" props on a ~150 mm frame, 4S, 380 g AUW,
+	// 450 g per motor (T/W 4.7), 28 m/s prop pitch speed: ~100 km/h level top speed vs ~155 km/h for the 5".
+	constexpr uint32 WarAirframePreset = 4;
+	constexpr float WarAuwG = 380.0f;
+	constexpr float WarMotorThrustG = 450.0f;
+	constexpr float WarModelScale = 0.6f;
+	constexpr float WarCollisionRadius = 8.0f;
 }
 
 AFpvDronePawn::AFpvDronePawn()
@@ -569,6 +578,7 @@ void AFpvDronePawn::SyncWarDirector()
 		SetSimFrozen(false);
 		UE_LOG(LogTemp, Log, TEXT("FPV: War Mode off"));
 	}
+	RefreshAirframe();
 }
 
 void AFpvDronePawn::SetRunMode(bool bRun)
@@ -635,19 +645,96 @@ void AFpvDronePawn::Relaunch(const FVector& Location, float Yaw, const FVector& 
 	bPipSnap = true;
 }
 
-void AFpvDronePawn::KnockBack(const FVector& Velocity)
+void AFpvDronePawn::BladePassThrough(float SpeedKeep)
 {
 	if (!QuadHandle)
 	{
 		return;
 	}
-	FpvVector3 NoSpin;
-	NoSpin.x = 0.0f;
-	NoSpin.y = 0.0f;
-	NoSpin.z = 0.0f;
-	fpv_quad_set_kinematics(QuadHandle, UnrealToRustVector(GetActorLocation()), UnrealToRustVector(Velocity), NoSpin);
-	CurrentVelocity = Velocity;
-	AddCameraKick(0.35f);
+	// Everything in the sim's own frame: same position, attitude and body rates, velocity scaled along its line.
+	FpvState St;
+	if (!fpv_quad_get_state(QuadHandle, &St))
+	{
+		return;
+	}
+	const float K = FMath::Clamp(SpeedKeep, 0.0f, 1.0f);
+	St.velocity.x *= K;
+	St.velocity.y *= K;
+	St.velocity.z *= K;
+	fpv_quad_set_kinematics(QuadHandle, St.position, St.velocity, St.angular_velocity);
+	CurrentVelocity *= K;
+	AddCameraKick(0.15f);
+}
+
+void AFpvDronePawn::RefreshAirframe()
+{
+	static const bool bFullQuad = FParse::Param(FCommandLine::Get(), TEXT("FpvWarFullQuad"));
+	const bool bWar = IsWarMode() && IsFlightSessionStarted() && !bFullQuad;
+	if (!bAirframeSet || bWar != bWarAirframe)
+	{
+		ApplyAirframe(bWar);
+	}
+}
+
+void AFpvDronePawn::ApplyAirframe(bool bWar)
+{
+	if (BaseCollisionRadius < 0.0f)
+	{
+		BaseCollisionRadius = CollisionRadius;
+	}
+	bAirframeSet = true;
+	bWarAirframe = bWar;
+	ModelScale = bWar ? WarModelScale : 1.0f;
+	CollisionRadius = bWar ? WarCollisionRadius : BaseCollisionRadius;
+	if (ModelRoot)
+	{
+		ModelRoot->SetRelativeScale3D(FVector(ModelScale));
+	}
+	if (QuadHandle)
+	{
+		// Only the airframe changes (mass, thrust, geometry, aero; the PID is rescaled to the reference response).
+		// Camera tilt / FOV and the rates stay the pilot's.
+		FpvQuadSetup Quad = Profile.quad;
+		if (bWar)
+		{
+			Quad.preset = WarAirframePreset;
+			Quad.auw_g = WarAuwG;
+			Quad.motor_thrust_g = WarMotorThrustG;
+		}
+		fpv_quad_set_config(QuadHandle, &Quad);
+	}
+}
+
+bool AFpvDronePawn::GetAirframeStats(float& OutMassKg, float& OutTwr) const
+{
+	OutMassKg = OutTwr = 0.0f;
+	return QuadHandle && fpv_quad_get_mass_twr(QuadHandle, &OutMassKg, &OutTwr);
+}
+
+bool AFpvDronePawn::RatesMatchProfile() const
+{
+	FpvRates R;
+	if (!QuadHandle || !fpv_quad_get_rates(QuadHandle, &R) || R.rates_type != Profile.rates.rates_type)
+	{
+		return false;
+	}
+	for (int32 i = 0; i <= 16; ++i)
+	{
+		const float S = -1.0f + i / 8.0f;
+		for (uint32 Axis = 0; Axis < 3; ++Axis)
+		{
+			if (FMath::Abs(fpv_rates_eval(&R, Axis, S) - fpv_rates_eval(&Profile.rates, Axis, S)) > 1.0e-3f)
+			{
+				return false;
+			}
+		}
+		const float T = i / 16.0f;
+		if (FMath::Abs(fpv_rates_eval_throttle(&R, T) - fpv_rates_eval_throttle(&Profile.rates, T)) > 1.0e-5f)
+		{
+			return false;
+		}
+	}
+	return true;
 }
 
 void AFpvDronePawn::SetBenchPose(const FVector& Location, const FRotator& Rotation, const FVector& Velocity, float DeltaTime)
@@ -709,8 +796,9 @@ void AFpvDronePawn::SetDetonated(bool bGone)
 void AFpvDronePawn::GetBladeSegment(FVector& OutBase, FVector& OutTip) const
 {
 	const FTransform& T = GetActorTransform();
-	OutBase = T.TransformPosition(BladeMount);
-	OutTip = T.TransformPosition(BladeMount + FVector(BladeLength * BladeExtension + 1.2f, 0.0f, 0.0f));
+	// The mount sits on the (scaled) model's nose; the blade reach is the same for every airframe.
+	OutBase = T.TransformPosition(BladeMount * ModelScale);
+	OutTip = T.TransformPosition(BladeMount * ModelScale + FVector(BladeLength * BladeExtension + 1.2f, 0.0f, 0.0f));
 }
 
 UMaterialInstanceDynamic* AFpvDronePawn::MakeModelMid(UStaticMeshComponent* Part, const FLinearColor& Color, bool bGlow, float Intensity)
@@ -938,8 +1026,9 @@ void AFpvDronePawn::TickWarVisuals(float DeltaTime)
 	}
 	// Side 3/4 chase (behind-right of the travel heading), close enough that the arched spine, cable loop,
 	// keel and all six blades fill the 320x320 frame; pulled slightly wider while the blades are flared.
-	const float PipDist = 64.0f + 14.0f * BladeExtension;
-	FVector Desired = Loc + FRotator(0.0f, PipYaw + 140.0f, 0.0f).Vector() * PipDist + FVector(0.0f, 0.0f, 24.0f + 6.0f * BladeExtension);
+	// The boom scales with the model, so the smaller War quad still fills the frame (and the world reads bigger).
+	const float PipDist = (64.0f + 14.0f * BladeExtension) * ModelScale;
+	FVector Desired = Loc + FRotator(0.0f, PipYaw + 140.0f, 0.0f).Vector() * PipDist + FVector(0.0f, 0.0f, (24.0f + 6.0f * BladeExtension) * ModelScale);
 	bool bBlocked = false;
 	if (UWorld* World = GetWorld())
 	{
@@ -953,7 +1042,7 @@ void AFpvDronePawn::TickWarVisuals(float DeltaTime)
 	}
 	PipLocation = (bPipSnap || bBlocked) ? Desired : FMath::Lerp(PipLocation, Desired, 1.0f - FMath::Exp(-12.0f * Dt));
 	bPipSnap = false;
-	PipCapture->SetWorldLocationAndRotation(PipLocation, (Loc + GetActorForwardVector() * (4.0f + 8.0f * BladeExtension) + FVector(0.0f, 0.0f, -3.0f) - PipLocation).Rotation());
+	PipCapture->SetWorldLocationAndRotation(PipLocation, (Loc + GetActorForwardVector() * (4.0f + 8.0f * BladeExtension) * ModelScale + FVector(0.0f, 0.0f, -3.0f * ModelScale) - PipLocation).Rotation());
 
 	static const bool bNoPip = FParse::Param(FCommandLine::Get(), TEXT("FpvNoPip"));
 	PipTimer -= Dt;
@@ -1699,7 +1788,8 @@ void AFpvDronePawn::ApplyProfile(const FpvProfile& NewProfile)
 	if (QuadHandle)
 	{
 		// Neither call moves the quad: position, attitude, motors and PID state are kept.
-		fpv_quad_set_config(QuadHandle, &Profile.quad);
+		bAirframeSet = false;
+		RefreshAirframe();
 		fpv_quad_set_rates(QuadHandle, &Profile.rates);
 	}
 

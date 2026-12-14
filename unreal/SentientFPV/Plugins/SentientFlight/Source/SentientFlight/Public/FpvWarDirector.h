@@ -170,7 +170,7 @@ public:
 	bool HasPhysicsBodies() const;
 	void SetContactBodies(bool bOn);
 	/** Sphere (Radius cm) swept From -> To against the physics-asset bodies; nearest hit + its bone. */
-	bool SweepBodies(const FVector& From, const FVector& To, float Radius, FHitResult& OutHit, FName& OutBone) const;
+	bool SweepBodies(const FVector& From, const FVector& To, float Radius, FHitResult& OutHit, FName& OutBone, int32 IgnoreLimb = -1) const;
 	/** Sphere overlap against the physics-asset bodies. */
 	bool OverlapBodies(const FVector& P, float Radius) const;
 	/** Blade hit: full ragdoll (upper body only when seated in a car), sever at Bone (or its nearest constrained parent),
@@ -988,7 +988,14 @@ private:
 
 	static constexpr float StartTime = 75.0f;
 	static constexpr float MaxTime = 120.0f;
-	static constexpr float DroneRadius = 15.0f;
+	/** The quad body's contact sphere (cm): 10 for the War strike quad, 15 for the 5" profile airframe (-FpvWarFullQuad). */
+	float DroneRadius = 10.0f;
+	/** Blade pass-through: after a limb cut the quad flies on through, and that agent's cut limb is ignored for PassTimer s. */
+	TWeakObjectPtr<AFpvWarAgent> PassAgent;
+	int32 PassLimb = -1;
+	float PassTimer = 0.0f;
+	/** Fraction of the quad's speed kept when its blade cuts through a limb. */
+	static constexpr float LimbCutSpeedKeep = 0.94f;
 	/** Blade cuts need at least this speed (cm/s); slower contact does nothing. */
 	static constexpr float MinBladeCms = 500.0f;
 	/** Detonator safety after take-off / each re-launch (s of hunting). */

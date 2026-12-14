@@ -728,7 +728,7 @@ void AFpvWarAgent::SetContactBodies(bool bOn)
 	}
 }
 
-bool AFpvWarAgent::SweepBodies(const FVector& From, const FVector& To, float Radius, FHitResult& OutHit, FName& OutBone) const
+bool AFpvWarAgent::SweepBodies(const FVector& From, const FVector& To, float Radius, FHitResult& OutHit, FName& OutBone, int32 IgnoreLimb) const
 {
 	if (!HasPhysicsBodies())
 	{
@@ -747,6 +747,10 @@ bool AFpvWarAgent::SweepBodies(const FVector& From, const FVector& To, float Rad
 		if (B->BodySetup.IsValid() && Skel->IsBoneHiddenByName(B->BodySetup->BoneName))
 		{
 			continue;   // a limb already cut off
+		}
+		if (IgnoreLimb >= 0 && B->BodySetup.IsValid() && LimbOf(B->BodySetup->BoneName) == IgnoreLimb)
+		{
+			continue;   // the limb the blade is cutting through right now
 		}
 		FHitResult H;
 		bool bHit = false;
@@ -3495,6 +3499,7 @@ bool AFpvWarDirector::LimbHit(AFpvWarAgent* A, const FVector& Point, FName Bone,
 		return false;
 	}
 	const FVector V = P->GetVelocityCms();
+	const int32 Limb = A->LimbOf(Bone);
 	const bool bLethal = A->SeverLimb(Bone, Point, V);
 	FireFx(Point, EFpvWarFxStyle::Cut);
 	RecentSounds.Add(FpvSynth::Play(this, { FpvSynth::Noise(0.0f, 0.09f, 0.35f, 28.0f, 0.15f), FpvSynth::Sweep(420.0f, 140.0f, 0.0f, 0.12f, 0.18f, 18.0f) }, 0.7f));
@@ -3508,9 +3513,12 @@ bool AFpvWarDirector::LimbHit(AFpvWarAgent* A, const FVector& Point, FName Bone,
 	{
 		Score += LimbScore;
 		AddPopup(FString::Printf(TEXT("LIMB HIT %d/3  +%d"), A->GetLimbsLost(), LimbScore), FLinearColor(1.0f, 0.55f, 0.2f, 1.0f), 1.3f, 1.4f);
-		// The quad glances off the body and keeps flying: back along its line at a quarter of the speed, a little up.
-		P->KnockBack(-V.GetSafeNormal() * V.Size() * 0.25f + FVector(0.0f, 0.0f, 250.0f));
-		InvulnTimer = FMath::Max(InvulnTimer, 0.6f);
+		// The blade cuts straight through: no collision response, the quad keeps its line and most of its speed, and
+		// the rest of this limb is ignored until the quad is through it (no second cut, no bounce).
+		P->BladePassThrough(LimbCutSpeedKeep);
+		PassAgent = A;
+		PassLimb = Limb;
+		PassTimer = 0.5f;
 	}
 	return true;
 }
@@ -4063,21 +4071,22 @@ EFpvWarContact AFpvWarDirector::CheckContact(AFpvWarAgent*& OutAgent, FVector& O
 		if (A->GetKind() == EFpvWarKind::Person && A->HasPhysicsBodies())
 		{
 			// Real contact: the blade (its edge now, and its tip's path this frame) and the quad's swept body sphere
-			// against the person's physics-asset bodies. No proximity radius.
+			// against the person's physics-asset bodies. No proximity radius. A limb just cut is passed through.
+			const int32 Ign = (PassTimer > 0.0f && PassAgent.Get() == A) ? PassLimb : -1;
 			FHitResult H;
-			if (bBlade && A->SweepBodies(Base, Tip, 1.5f, H, Bone))
+			if (bBlade && A->SweepBodies(Base, Tip, 1.5f, H, Bone, Ign))
 			{
 				bHit = true;
 				Pt = H.ImpactPoint.IsNearlyZero() ? H.Location : H.ImpactPoint;
 				bTip = FVector::Dist(Pt, Base) > 0.6f * BladeLen;
 			}
-			else if (bBlade && A->SweepBodies(TipPrev, Tip, 1.5f, H, Bone))
+			else if (bBlade && A->SweepBodies(TipPrev, Tip, 1.5f, H, Bone, Ign))
 			{
 				bHit = true;
 				Pt = H.ImpactPoint.IsNearlyZero() ? H.Location : H.ImpactPoint;
 				bTip = true;
 			}
-			else if (A->SweepBodies(Prev, Now, DroneRadius, H, Bone))
+			else if (A->SweepBodies(Prev, Now, DroneRadius, H, Bone, Ign))
 			{
 				bHit = true;
 				Pt = H.ImpactPoint.IsNearlyZero() ? H.Location : H.ImpactPoint;
@@ -4506,6 +4515,8 @@ void AFpvWarDirector::Tick(float DeltaSeconds)
 	{
 		return;
 	}
+	DroneRadius = P->IsWarAirframe() ? 10.0f : 15.0f;
+	PassTimer = FMath::Max(0.0f, PassTimer - Dt);
 	if (bPendingBuild)
 	{
 		BuildContract();
@@ -8342,6 +8353,28 @@ void AFpvWarDirector::SelfTestCombat(FString& Out, int32& Pass, int32& Total)
 	};
 	FString Info;
 
+	// 0) War airframe: the 3.5" strike quad (smaller model and contact spheres, real lower mass / thrust), the
+	// pilot's rate curves untouched; the profile airframe comes back exactly for Free Fly / Run.
+	{
+		float M = 0.0f, Twr = 0.0f;
+		const bool bStats = P->GetAirframeStats(M, Twr);
+		Check(TEXT("war-airframe"), bStats && P->IsWarAirframe() && P->GetModelScale() < 0.75f && P->GetCollisionRadius() < 10.0f
+			&& DroneRadius < 12.0f && FMath::Abs(M - 0.38f) < 0.01f && Twr > 4.0f && Twr < 5.5f);
+		Check(TEXT("war-rates-unchanged"), P->RatesMatchProfile());
+		FpvQuadStats Ps;
+		const bool bPs = fpv_quad_setup_stats(&P->GetProfile().quad, &Ps);
+		P->ApplyAirframe(false);
+		float M2 = 0.0f, Twr2 = 0.0f;
+		P->GetAirframeStats(M2, Twr2);
+		const bool bBack = bPs && !P->IsWarAirframe() && FMath::Abs(M2 - Ps.mass_kg) < 1.0e-3f && FMath::Abs(Twr2 - Ps.thrust_to_weight) < 1.0e-2f
+			&& P->GetCollisionRadius() > 11.0f && P->GetModelScale() == 1.0f && P->RatesMatchProfile();
+		const float R2 = P->GetCollisionRadius();
+		P->ApplyAirframe(true);
+		Check(TEXT("other-modes-airframe"), bBack);
+		Info += FString::Printf(TEXT("airframe: war %.0f g T/W %.2f r %.0f cm x%.2f, profile %.0f g T/W %.2f r %.0f cm; "),
+			M * 1000.0f, Twr, P->GetCollisionRadius(), P->GetModelScale(), M2 * 1000.0f, Twr2, R2);
+	}
+
 	// 1) Blade contact against the physics-asset bodies: hit / miss / too slow, then sever + ragdoll.
 	if (AFpvWarAgent* T1 = FreshTarget(EFpvWarKind::Person))
 	{
@@ -8407,6 +8440,23 @@ void AFpvWarDirector::SelfTestCombat(FString& Out, int32& Pass, int32& Total)
 		const bool bAlive1 = Leg != NAME_None && !T4->bWreck && !T4->IsRagdoll() && T4->GetLimbsLost() == 1 && T4->IsBoneSevered(Leg)
 			&& Target.Get() == T4 && State == EFpvWarState::Hunting && Score == S0 + LimbScore;
 		Check(TEXT("limb-hit-alive"), bAlive1);
+		// Blade pass-through: no bounce, same line, at most a few % of speed lost, and the cut limb is not hit again.
+		const FVector VCut = P->GetVelocityCms();
+		const bool bThrough = !P->IsCrashed() && FVector::DotProduct(VCut.GetSafeNormal(), Fwd) > 0.995f
+			&& VCut.Size() >= 0.9f * 2000.0f && VCut.Size() <= 2000.5f;
+		Check(TEXT("limb-pass-through"), bThrough);
+		bool bNoRehit = PassAgent.Get() == T4 && PassTimer > 0.0f && PassLimb >= 0 && PassLimb == T4->LimbOf(Leg);
+		{
+			FHitResult H;
+			FName B = NAME_None;
+			const FVector At = T4->GetBonePoint(Leg);
+			if (T4->SweepBodies(At - Fwd * 20.0f, At + Fwd * 20.0f, DroneRadius, H, B, PassLimb) && T4->LimbOf(B) == PassLimb)
+			{
+				bNoRehit = false;
+			}
+		}
+		Check(TEXT("limb-no-rehit"), bNoRehit);
+		Info += FString::Printf(TEXT("pass-through %.0f -> %.0f cm/s (dot %.3f); "), 2000.0f, VCut.Size(), FVector::DotProduct(VCut.GetSafeNormal(), Fwd));
 		// Drone hovering 8 m above: the target limps away from it.
 		P->Relaunch(T4->GetActorLocation() + FVector(0.0f, 0.0f, 800.0f), 0.0f, FVector::ZeroVector);
 		PrevLocation = P->GetActorLocation();
