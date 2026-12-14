@@ -379,6 +379,8 @@ void AFpvWarAgent::BuildVan(const FFpvWarKit& Kit)
 	TargetParts.Add(AddPart(Body, Cube, FVector(186.0f, 0.0f, 186.0f), FVector(120.0f, 26.0f, 2.0f), FRotator::ZeroRotator, MidRed, false));
 }
 
+namespace { int32 FindTargetPreset(const FString& Want); }
+
 void AFpvWarAgent::SetTargetLook(bool bTargetLook, bool bAnime)
 {
 	if (Skel)
@@ -388,7 +390,17 @@ void AFpvWarAgent::SetTargetLook(bool bTargetLook, bool bAnime)
 		{
 			if (TargetPreset < 0)
 			{
-				BuildPreset(FMath::RandRange(0, NumTargetPresets() - 1));
+				int32 Pick = FMath::RandRange(0, NumTargetPresets() - 1);
+				FString Want;
+				if (FParse::Value(FCommandLine::Get(), TEXT("FpvWarTarget="), Want) && !Want.IsEmpty())
+				{
+				const int32 Found = FindTargetPreset(Want);
+				if (Found != INDEX_NONE)
+				{
+					Pick = Found;
+				}
+				}
+				BuildPreset(Pick);
 			}
 		}
 		else if (TargetPreset >= 0)
@@ -887,6 +899,7 @@ bool AFpvWarAgent::StartRagdoll(bool bUpperOnly)
 			Skel->BreakConstraint(FVector::ZeroVector, Skel->GetBoneLocation(B), B);
 		}
 	}
+	ApplyAnatomicalLimits();
 	return true;
 }
 
@@ -1335,6 +1348,22 @@ FString AFpvWarAgent::GetPresetName(int32 Preset)
 }
 
 
+namespace
+{
+	int32 FindTargetPreset(const FString& Want)
+	{
+		const TArray<FNpcPreset>& All = ActivePresets();
+		for (int32 p = 0; p < All.Num(); ++p)
+		{
+			if (All[p].Key.Equals(Want, ESearchCase::IgnoreCase) || All[p].Name.Equals(Want, ESearchCase::IgnoreCase))
+			{
+				return p;
+			}
+		}
+		return INDEX_NONE;
+	}
+}
+
 int32 AFpvWarAgent::NumTargetPresets()
 {
 	return ActivePresets().Num();
@@ -1467,6 +1496,7 @@ void AFpvWarAgent::ApplyNpcModel(int32 Index, float Scale)
 		Skel->PlayAnimation(M.Idle, true);
 		NpcAnim = 0;
 	}
+	InstallRigFix();
 }
 
 void AFpvWarAgent::ApplyNpcTints(const FLinearColor& Hair, const FLinearColor& Top, const FLinearColor& Bottom, const FLinearColor& Skin)
@@ -1562,6 +1592,7 @@ bool AFpvWarAgent::ApplyTargetPreset(int32 Preset)
 	NpcRate = 1.0f;
 	Skel->PlayAnimation(X.Idle.Get(), true);
 	NpcAnim = 0;
+	InstallRigFix();
 	return true;
 }
 

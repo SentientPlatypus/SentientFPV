@@ -263,6 +263,9 @@ private:
 	bool StartRagdoll(bool bUpperOnly);
 	void SpawnLimbChunk(const FVector& From, const FVector& To, const FLinearColor& Color, const FVector& DroneVel, float Thick);
 	void ApplyLimp(float Dt, float SpeedCms);
+	/** Runtime rig correction (live pose) and anatomical ragdoll joint limits; never modifies content. */
+	void InstallRigFix();
+	void ApplyAnatomicalLimits();
 	void ClearLimbs();
 	/** Agents are built with actor collision off; contact bodies, ragdolls and cut-off limbs need it on, with every
 	 *  other part of the actor explicitly NoCollision so nothing else starts blocking. */
