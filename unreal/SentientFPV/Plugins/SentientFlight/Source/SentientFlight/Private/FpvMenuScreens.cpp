@@ -544,7 +544,7 @@ TSharedRef<SWidget> SFpvMenuRoot::BuildMapPicker(EFpvPlayMode Mode)
 			]
 			+ SHorizontalBox::Slot().FillWidth(1.0f).HAlign(HAlign_Right).VAlign(VAlign_Center)
 			[
-				FpvLabel(bWar ? TEXT("Enter / A / click: deploy    Esc / B: back    attack: CH7 / RB / F    reset (CH6 / B / R) = new contract")
+				FpvLabel(bWar ? TEXT("Enter / A / click: deploy    Esc / B: back    blade: CH7 / RB / F    detonate: CH8 / LB / G    reset (CH6 / B / R) = new contract")
 					: bRun ? TEXT("Enter / A / click: run    Esc / B: back    in a run: reset (CH6 / B / R) = instant new run")
 					: TEXT("Enter / A / click: fly    Esc / B: back    in flight: 1-9, 0, M / N or D-pad left / right"), 11)
 			]
@@ -951,6 +951,17 @@ TSharedRef<SWidget> SFpvMenuRoot::BuildInputTest()
 		},
 		[](const UFpvInputManager* In, const AFpvDronePawn*) { return In->GetAttackSource().IsEmpty() ? FpvMenuStyle::Text : FLinearColor(1.0f, 0.3f, 0.2f, 1.0f); });
 
+	TSharedRef<SWidget> DetonateState = StateLine(
+		[](const UFpvInputManager* In, const AFpvDronePawn*)
+		{
+			const FString Source = In->GetDetonateSource();
+			const FString Switch = In->GetRadioView().DeviceKind == 1
+				? FString::Printf(TEXT("DETONATE (%s / LB / G):  "), *In->GetDetonateSwitchLabel())
+				: FString(TEXT("DETONATE (LB / G):  "));
+			return Switch + (Source.IsEmpty() ? FString(TEXT("idle")) : FString::Printf(TEXT("PRESSED  [%s]"), *Source));
+		},
+		[](const UFpvInputManager* In, const AFpvDronePawn*) { return In->GetDetonateSource().IsEmpty() ? FpvMenuStyle::Text : FLinearColor(1.0f, 0.55f, 0.1f, 1.0f); });
+
 	TSharedRef<SWidget> Left =
 		SNew(SVerticalBox)
 		+ SVerticalBox::Slot().AutoHeight() [ FpvSection(TEXT("STICKS"), Sticks) ]
@@ -963,13 +974,14 @@ TSharedRef<SWidget> SFpvMenuRoot::BuildInputTest()
 		SNew(SVerticalBox)
 		+ SVerticalBox::Slot().AutoHeight()
 		[
-			FpvSection(TEXT("ARM / RESET / ATTACK"),
+			FpvSection(TEXT("ARM / RESET / ATTACK / DETONATE"),
 				SNew(SVerticalBox)
 				+ SVerticalBox::Slot().AutoHeight().Padding(FMargin(0.0f, 2.0f)) [ ArmState ]
 				+ SVerticalBox::Slot().AutoHeight().Padding(FMargin(0.0f, 2.0f)) [ ArmSwitch ]
 				+ SVerticalBox::Slot().AutoHeight().Padding(FMargin(0.0f, 2.0f)) [ ArmBlock ]
 				+ SVerticalBox::Slot().AutoHeight().Padding(FMargin(0.0f, 2.0f)) [ ResetState ]
-				+ SVerticalBox::Slot().AutoHeight().Padding(FMargin(0.0f, 2.0f)) [ AttackState ])
+				+ SVerticalBox::Slot().AutoHeight().Padding(FMargin(0.0f, 2.0f)) [ AttackState ]
+				+ SVerticalBox::Slot().AutoHeight().Padding(FMargin(0.0f, 2.0f)) [ DetonateState ])
 		];
 
 	// ---- Raw channels ----
@@ -988,6 +1000,11 @@ TSharedRef<SWidget> SFpvMenuRoot::BuildInputTest()
 				if (Atk.kind == 1 && Atk.index == static_cast<uint32>(i + 1))
 				{
 					return &Atk;
+				}
+				const FpvAuxSwitch& Det = AttackIn->GetDetonateSwitch();
+				if (Det.kind == 1 && Det.index == static_cast<uint32>(i + 1))
+				{
+					return &Det;
 				}
 			}
 			const FpvAuxSwitch* Modes[2] = { &S->Radio.arm, &S->Radio.reset };
@@ -1062,7 +1079,8 @@ TSharedRef<SWidget> SFpvMenuRoot::BuildInputTest()
 						const TCHAR* Tag = TEXT("");
 						if (Sw)
 						{
-							Tag = Sw == &S->Radio.arm ? TEXT("  ARM") : (Sw == &S->Radio.reset ? TEXT("  RESET") : TEXT("  ATTACK"));
+							Tag = Sw == &S->Radio.arm ? TEXT("  ARM") : (Sw == &S->Radio.reset ? TEXT("  RESET")
+								: ((In && Sw == &In->GetDetonateSwitch()) ? TEXT("  DETONATE") : TEXT("  ATTACK")));
 						}
 						return FText::FromString(FString::Printf(TEXT("%4.0f us%s"), Us, Tag));
 					})

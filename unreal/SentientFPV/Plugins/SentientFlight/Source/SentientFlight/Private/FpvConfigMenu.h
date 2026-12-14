@@ -68,7 +68,7 @@ private:
 	FpvAuxSwitch& AuxRef(int32 Target);
 	void RadioChanged();
 	void PadChanged();
-	/** "Flip switch now to detect": Target 0 = arm, 1 = reset, 2 = map next, 3 = map prev. */
+	/** "Flip switch now to detect": Target 0 = arm, 1 = reset, 2 = map next, 3 = map prev, 4 = attack, 5 = detonate. */
 	void BeginDetect(int32 Target);
 	void TickDetect();
 
@@ -81,6 +81,8 @@ private:
 	FpvRadioConfig RadioCfg = {};
 	/** War attack blade switch (UE-side, GameUserSettings.ini). */
 	FpvAuxSwitch AttackCfg = {};
+	/** War detonator switch (UE-side, GameUserSettings.ini). */
+	FpvAuxSwitch DetonateCfg = {};
 	FpvGamepadConfig PadCfg = {};
 	FpvStickMap StickMap = {};
 	bool bHaveStickMap = false;

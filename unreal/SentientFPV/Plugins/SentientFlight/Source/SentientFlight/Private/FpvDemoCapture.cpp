@@ -57,6 +57,14 @@ void AFpvDemoCapture::Bind(AFpvDronePawn* InPawn, const FString& InMode)
 	FParse::Value(FCommandLine::Get(), TEXT("FpvDemoFrames="), CaptureFrames);
 	bIndoorOnly = FParse::Param(FCommandLine::Get(), TEXT("FpvDemoIndoor"));
 	bRoomCam = FParse::Param(FCommandLine::Get(), TEXT("FpvDemoRoomCam"));
+	bSideCam = FParse::Param(FCommandLine::Get(), TEXT("FpvDemoSideCam"));
+	{
+		FString AimStr;
+		if (FParse::Value(FCommandLine::Get(), TEXT("FpvDemoAim="), AimStr))
+		{
+			AimLimb = AimStr == TEXT("leg") ? 2 : (AimStr == TEXT("arm") ? 0 : (AimStr == TEXT("head") ? -1 : -2));
+		}
+	}
 	float SpeedMs = 0.0f;
 	MaxSpeed = Mode == EMode::Run ? 2600.0f : (Mode == EMode::War ? 3000.0f : 1800.0f);
 	if (FParse::Value(FCommandLine::Get(), TEXT("FpvDemoSpeed="), SpeedMs) && SpeedMs > 1.0f)
@@ -309,13 +317,21 @@ void AFpvDemoCapture::TickWar(float Dt)
 		Speed = 0.0f;
 		IndoorStage = 0;
 		EntryPoint = FVector::ZeroVector;
+		bDetonateSent = false;
 		SetRoomCam(false, FVector::ZeroVector);
 	};
 	if (State == EFpvWarState::Over)
 	{
+		if (W->IsBlastCamActive() && BlastHold < 3.2f)
+		{
+			BlastHold += Dt;   // watch the explosion before the next contract
+			return;
+		}
+		BlastHold = 0.0f;
 		Restart();
 		return;
 	}
+	BlastHold = 0.0f;
 	if (State == EFpvWarState::Strike || P->IsSimFrozen())
 	{
 		// hitstop: the director holds the quad and re-launches it over the next target
@@ -323,6 +339,7 @@ void AFpvDemoCapture::TickWar(float Dt)
 		Speed = 700.0f;
 		IndoorStage = 0;   // (the room camera stays on through the hitstop)
 		bWasStrike = true;
+		bDetonateSent = false;
 		EntryPoint = FVector::ZeroVector;
 		return;
 	}
@@ -423,6 +440,59 @@ void AFpvDemoCapture::TickWar(float Dt)
 	{
 		Turn = 400.0f;   // terminal phase: the strike lands
 	}
+	if (bSideCam && Kind == EFpvWarKind::Person && !bIndoor)
+	{
+		if (!bRoomCamOn && FVector::Dist(Loc, Center) < 1600.0f)
+		{
+			StartSideCam(Center, Loc);
+		}
+		else if (bSideMode)
+		{
+			RoomTarget = Center;
+		}
+	}
+	if (AimLimb != -2 && Kind == EFpvWarKind::Person && !bIndoor && FVector::Dist(Loc, Center) < 3000.0f)
+	{
+		FVector LimbPt;
+		if (W->GetTargetLimbPoint(AimLimb, LimbPt))
+		{
+			Aim = LimbPt;
+			Turn = 450.0f;
+		}
+	}
+	FVector VLoc;
+	FQuat VRot;
+	if (W->GetTargetVehicle(VLoc, VRot) && FVector::Dist2D(Loc, Center) < 4000.0f)
+	{
+		// Person in a car: come down beside the car and go in through the side window at chest height.
+		FVector Side = VRot.GetRightVector();
+		if (FVector::DotProduct(Loc - VLoc, Side) < 0.0)
+		{
+			Side = -Side;
+		}
+		const FVector Chest(Center.X, Center.Y, VLoc.Z + 104.0f);
+		const float Lat = static_cast<float>(FVector::DotProduct(Loc - Chest, Side));
+		const float Along = static_cast<float>(FVector::DotProduct(Loc - Chest, VRot.GetForwardVector()));
+		if (Lat > 200.0f && FMath::Abs(Along) < 120.0f + Lat * 0.25f && FMath::Abs(Loc.Z - Chest.Z) < 60.0f + Lat * 0.2f)
+		{
+			Aim = Chest;
+			Cruise = 1400.0f;
+			Turn = 420.0f;
+		}
+		else
+		{
+			Aim = Chest + Side * 900.0f;
+			Cruise = 1500.0f;
+			Turn = 280.0f;
+		}
+	}
+	else if (Kind != EFpvWarKind::Person && !bIndoor && !bDetonateSent && FVector::Dist(Loc, Center) < 450.0f)
+	{
+		// Vehicles only die to the detonator: dive in and blow it a few metres out.
+		P->RequestDetonate();
+		bDetonateSent = true;
+		LogEvent(TEXT("detonate"));
+	}
 	const FVector Want = (Aim - Loc).GetSafeNormal();
 	FVector Dir = WarVel.IsNearlyZero() ? P->GetActorForwardVector() : WarVel.GetSafeNormal();
 	const float TurnDeg = Turn * Dt;
@@ -442,6 +512,7 @@ void AFpvDemoCapture::SetRoomCam(bool bOn, const FVector& Target)
 		return;
 	}
 	bRoomCamOn = bOn;
+	bSideMode = false;
 	P->SetDemoSpectator(bOn);
 	// Slow motion while the room camera is on, for the window break and the hit.
 	GetWorld()->GetWorldSettings()->SetTimeDilation(bOn ? 0.4f : 1.0f);
@@ -530,12 +601,61 @@ void AFpvDemoCapture::CutRoomCamToTarget(const FVector& Target)
 	LogEvent(TEXT("roomcam cut to target"));
 }
 
+void AFpvDemoCapture::StartSideCam(const FVector& Target, const FVector& DroneLoc)
+{
+	AFpvDronePawn* P = Pawn.Get();
+	APlayerController* PC = P ? Cast<APlayerController>(P->GetController()) : nullptr;
+	if (!PC || bRoomCamOn)
+	{
+		return;
+	}
+	const FVector Along = (Target - DroneLoc).GetSafeNormal2D();
+	const FVector Side = FVector::CrossProduct(Along.IsNearlyZero() ? FVector::ForwardVector : Along, FVector::UpVector).GetSafeNormal();
+	SideOffset = Side * 420.0f - Along * 120.0f + FVector(0.0f, 0.0f, 90.0f);
+	FVector Want = Target + SideOffset;
+	FHitResult Hit;
+	FCollisionQueryParams Q(SCENE_QUERY_STAT(FpvDemo), false, P);
+	if (GetWorld()->SweepSingleByChannel(Hit, Target, Want, FQuat::Identity, ECC_Visibility, FCollisionShape::MakeSphere(25.0f), Q))
+	{
+		SideOffset = (Want - Target).GetSafeNormal() * FMath::Max(120.0f, Hit.Distance - 40.0f);
+		Want = Target + SideOffset;
+	}
+	bRoomCamOn = true;
+	bSideMode = true;
+	RoomTarget = Target;
+	P->SetDemoSpectator(true);
+	GetWorld()->GetWorldSettings()->SetTimeDilation(0.4f);
+	if (!RoomCam.IsValid())
+	{
+		FActorSpawnParameters Params;
+		Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		RoomCam = GetWorld()->SpawnActor<ACameraActor>(ACameraActor::StaticClass(), Want, FRotator::ZeroRotator, Params);
+		if (RoomCam.IsValid())
+		{
+			RoomCam->GetCameraComponent()->SetFieldOfView(70.0f);
+			RoomCam->GetCameraComponent()->bConstrainAspectRatio = false;
+		}
+	}
+	if (ACameraActor* Cam = RoomCam.Get())
+	{
+		Cam->SetActorLocationAndRotation(Want, (Target - Want).Rotation());
+		PC->SetViewTarget(Cam);
+	}
+	LogEvent(TEXT("sidecam on"));
+}
+
 void AFpvDemoCapture::TickRoomCam(float Dt)
 {
 	ACameraActor* Cam = RoomCam.Get();
 	const AFpvDronePawn* P = Pawn.Get();
 	if (!bRoomCamOn || !Cam || !P)
 	{
+		return;
+	}
+	if (bSideMode)
+	{
+		Cam->SetActorLocation(FMath::VInterpTo(Cam->GetActorLocation(), RoomTarget + SideOffset, Dt, 2.5f));
+		Cam->SetActorRotation(FMath::RInterpTo(Cam->GetActorRotation(), (RoomTarget - Cam->GetActorLocation()).Rotation(), Dt, 9.0f));
 		return;
 	}
 	// Pan with the quad like a camera operator (it is the subject), never snapping.

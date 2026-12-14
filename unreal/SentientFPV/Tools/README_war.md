@@ -6,15 +6,15 @@ Kamikaze FPV strike contracts on any built map. No map rebuild: targets, crowd a
 - Main menu → **WAR** → pick a map (tiles show per-map BEST score / kills / chain). Pause menu: **NEW CONTRACT**,
   **RUN MODE** / **FREE FLY** (switch on the current map, no reload), **CHANGE MAP**. Free Fly and Run pause menus have **WAR MODE**.
 - `-FpvNoMenu -FpvWar` boots straight into a contract.
-- Goal: ram the marked **TARGET** (person, car or van) with the **blade out**. One target per contract at a time; the kind rotates
+- Goal: take out the marked **TARGET** (person, person in a car, car or van): people with the **blade out** (real contact)
+  or the **detonator**, vehicles with the **detonator** only. One target per contract at a time; the kind rotates
   (never the same twice in a row). Targets wander, then flee and weave once you are within ~30 m (person) / ~45 m (vehicles),
   and get faster with every kill.
 - Civilians: pedestrians and cars / vans by crowd tier (see **Crowd density** below), recycled around the hunt. They are grounded by traces,
   steer around walls / props / water / ledges, brake for traffic, and pedestrians scatter from a buzzing drone.
-  **Any touch of a civilian = COLLATERAL HIT – MISSION FAILED** (blade or not, zero tolerance).
-- Contact is analytic (agents have no collision): the drone's swept path (12 cm steps) against each body (person capsule,
-  vehicle box), plus 7 samples along the blade when it is out. Target + blade = **KILL**; target without the blade =
-  **NO KILL – DEPLOY BLADE TO STRIKE** (contract over).
+  **Any civilian killed or cut (blade, impact or blast) = COLLATERAL – MISSION FAILED** (zero tolerance).
+- Contact on people is real physics contact (see **Blade contact** below). Vehicles keep an analytic box. Target without
+  the blade = **NO KILL – DEPLOY BLADE TO STRIKE** (contract over); blade on a vehicle does nothing (the quad crashes).
 - Kill: hitstop + camera shake + explosion + debris / sparks / smoke, confirm cue, banner. ~1.25 s later the quad is re-launched
   armed from a clear vantage point 70–115 m from the next target (≥ 26 m above it, line of sight preferred), nose on the target,
   moving 7 m/s, with 1.6 s of grace.
@@ -22,7 +22,8 @@ Kamikaze FPV strike contracts on any built map. No map rebuild: targets, crowd a
   Beeps under 10 s.
 - Score per kill: (1000 + 6 × (km/h − 30) + 40 × (30 − hunt seconds) + 350 precision [blade tip]) × chain multiplier.
   Kills under 30 s apart chain (+0.25× each, max ×3).
-- Contract over: COLLATERAL HIT, BLADE NOT DEPLOYED, CRASHED (the pawn's normal 7 m/s impact threshold) or TIME EXPIRED.
+- Contract over: COLLATERAL HIT, BLADE NOT DEPLOYED, CRASHED (the pawn's normal 7 m/s impact threshold, or hitting a vehicle),
+  DETONATED with no target in the lethal radius, or TIME EXPIRED.
 - Reset (radio reset switch CH6, pad B, R, or Enter / A on the card) = instant new contract (no reload).
 - Bests per map: `Saved/Config/WindowsEditor/GameUserSettings.ini` → `[SentientFPV.War]` `<Map>_BestScore / _BestKills / _BestStreak`.
 
@@ -67,6 +68,37 @@ Kamikaze FPV strike contracts on any built map. No map rebuild: targets, crowd a
 - Keyboard / mouse: **F** or **left mouse**.
 - Input Test shows ATTACK state and tags the attack channel.
 
+## Blade contact, limb cuts and ragdolls
+
+- No proximity radius. People within 35 m of the quad get query-only physics bodies from their physics asset (they ignore
+  every trace channel; dropped again beyond 50 m). Each frame the director sweeps the blade edge, the blade tip's path and
+  the quad's body sphere directly against those bodies (`FBodyInstance::Sweep`), which gives the hit bone.
+- Blade out (≥ 75 %) and ≥ 18 km/h (5 m/s) needed; slower = **TOO SLOW TO CUT** (no kill, keep flying).
+- **Head / neck / torso hit = kill**: full ragdoll (`SetAllBodiesSimulatePhysics`, physics-only collision against the world,
+  never blocks the drone), the joint at the hit bone (or its nearest constrained parent) is broken with an impulse at the
+  hit point along the drone's velocity, scaled by speed and limb mass, plus a red cut burst.
+- **Limb hit (hand / forearm / upper arm / foot / calf / thigh) = not a kill**: the bone chain from the hit bone down is
+  hidden (`HideBoneByName`) and a simulated chunk drops off; the person staggers, flinches and keeps its animation and AI
+  (flees). A lost leg = hard limp at 30 % speed; a lost arm / hand = they keep going without it. Target limb hit:
+  **LIMB HIT n/3** (+150), the quad glances off backward at 25 % speed with 0.6 s grace, the hunt goes on.
+  **3 severs, or both legs, = kill** (ragdoll).
+- Civilians follow the same rules (a limb hit leaves them alive and running) but any cut or kill is still collateral.
+- Person in a car (road maps, ~30 % of person contracts, `-FpvWarKind=incar`): seated driver, translucent cabin glass that
+  shatters when the quad gets close; go in through a side window or the windshield. The car body bounces the blade. A
+  seated kill ragdolls the upper body only.
+- Meshes without a physics asset fall back to the old body volume and a tip-over fall (logged once per mesh).
+
+## Detonator
+
+- Separate trigger, rising edge: radio AUX **CH8 1700–2100 us** (Settings → RADIO → DETONATE row, saved as
+  `DetonateKind / DetonateIndex / DetonateMinUs / DetonateMaxUs` in `[SentientFPV.Controls]`), gamepad **LB**, keyboard **G**.
+- Safe until the quad is armed and has hunted for 1 s after spawn / re-launch (HUD: DETONATOR SAFE / DETONATE).
+- Blast: lethal **8 m**, injure / knock down **15 m** (walls between double the distance). People in the lethal radius
+  ragdoll and are thrown; vehicles in it are destroyed. Civilian killed = collateral (fails); civilian injured in the
+  outer ring = knocked down, −250 each. Target dead = kill (no precision bonus), else DETONATED – NO KILL.
+- The quad is always lost; an outside blast camera (15 m back, shake, orange flash) shows the explosion, then the next
+  contract / re-launch. `-FpvBlastLethal=<m>` / `-FpvBlastInjure=<m>` override the radii.
+
 ## Visuals
 
 - Third-person PiP (mid-right): `USceneCaptureComponent2D` on a damped chase boom (1.5 m behind the direction of travel, wall
@@ -88,6 +120,9 @@ Kamikaze FPV strike contracts on any built map. No map rebuild: targets, crowd a
 `-FpvWarSelfTest` builds a contract, then checks: target + civilian counts, grounding error at spawn and after 20 s of
 simulated crowd / traffic (400 × 0.05 s), movement per kind, blade-kill / no-blade / miss / collateral (with and without blade) /
 graze / clear classification, the relaunch vantage point, and the full kill → next target → re-launch flow.
+Combat checks: `blade-contact` (physics-body hit with a bone), `blade-miss`, `blade-too-slow`, `blade-sever-ragdoll`,
+`limb-hit-alive` (bone hidden, still the target, +150), `limb-hit-moving` (limps away), `limb-third-kills`, `head-kills`,
+`detonate-safety`, `detonate-vehicle`, `detonate-collateral`.
 Logs `FPV war selftest: ...` and `FPV war selftest done: <Map> PASS`.
 
 ```powershell

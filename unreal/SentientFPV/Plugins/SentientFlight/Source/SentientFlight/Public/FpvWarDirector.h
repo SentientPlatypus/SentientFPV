@@ -41,7 +41,9 @@ enum class EFpvWarEnd : uint8
 	Collateral,
 	NoBlade,
 	Crashed,
-	TimeExpired
+	TimeExpired,
+	/** Detonated with no target in the blast (and no civilian killed). */
+	Detonated
 };
 
 /** Result of the drone (body sphere or deployed blade) touching an agent. */
@@ -50,7 +52,11 @@ enum class EFpvWarContact : uint8
 	None,
 	Kill,
 	NoBlade,
-	Collateral
+	Collateral,
+	/** Hit a vehicle target (or the target's own car): blades do nothing to cars, the quad crashes. */
+	Bounce,
+	/** Blade touched the target below the minimum cutting speed. */
+	TooSlow
 };
 
 /** Crowd density: Varying rolls / escalates per contract, the rest are fixed tiers. */
@@ -68,7 +74,11 @@ enum class EFpvWarFxStyle : uint8
 {
 	Explosion,
 	Collateral,
-	Thud
+	Thud,
+	/** Blade cut: small dark-red burst + a few sparks. */
+	Cut,
+	/** Car window breaking: pale shards. */
+	Glass
 };
 
 /** One anime-style pedestrian model (/Game/WarData/NPCs/<Name>, imported by Tools/import_anime_npcs.py). */
@@ -147,6 +157,54 @@ public:
 	/** Footprint radius (cm) for spawn clearance and spacing. */
 	float GetRadius() const;
 	float GetHeight() const;
+	/** Contact distance for the drone: the body volume, except a car carrying the target is open through its windows
+	 *  (chassis below the window line + roof only). */
+	float ContactDistance(const FVector& P) const;
+	/** Distance to the cabin (window band) of a car. */
+	float DistanceToCabin(const FVector& P) const;
+
+	// ---- physical contact, blade cuts and ragdolls (skinned people) ---------------------------------
+	/** Mesh has a physics asset (per-bone bodies). */
+	bool HasPhysicsAsset() const;
+	/** Query-only kinematic physics-asset bodies are live (enabled for people near the drone). */
+	bool HasPhysicsBodies() const;
+	void SetContactBodies(bool bOn);
+	/** Sphere (Radius cm) swept From -> To against the physics-asset bodies; nearest hit + its bone. */
+	bool SweepBodies(const FVector& From, const FVector& To, float Radius, FHitResult& OutHit, FName& OutBone) const;
+	/** Sphere overlap against the physics-asset bodies. */
+	bool OverlapBodies(const FVector& P, float Radius) const;
+	/** Blade hit: full ragdoll (upper body only when seated in a car), sever at Bone (or its nearest constrained parent),
+	 *  impulse at Point along DroneVel scaled by speed and limb mass. No physics asset: tip-over fallback. Returns true when
+	 *  a constraint was broken. */
+	bool SliceAndRagdoll(FName Bone, const FVector& Point, const FVector& DroneVel);
+	/** Blast: ragdoll + radial impulse (Strength = velocity change in cm/s at the centre, linear falloff to Radius). */
+	void BlastRagdoll(const FVector& Origin, float Radius, float Strength);
+	/** Back to the animated, collision-free pose (pool reuse). */
+	void ClearRagdoll();
+	bool IsRagdoll() const { return bRagdoll; }
+	/** Ragdoll with its root body (or, seated, the upper body) actually simulating. */
+	bool IsRagdollSimulating() const;
+	/** Blade limb hits: 0 left arm, 1 right arm, 2 left leg, 3 right leg; -1 = head / neck / torso (lethal). */
+	int32 LimbOf(FName Bone) const;
+	/** Cut the limb off at Bone: that bone chain is hidden, a simulated chunk drops, the person staggers and keeps going
+	 *  (limping if a leg is gone). Returns true when the person can no longer live (3 severs, or both legs). */
+	bool SeverLimb(FName Bone, const FVector& Point, const FVector& DroneVel);
+	int32 GetLimbsLost() const { return LimbsLost; }
+	/** World position of a body bone (demo autopilot / selftests). */
+	FVector GetBonePoint(FName Bone) const;
+	bool IsBoneSevered(FName Bone) const;
+	/** Movement multiplier: one leg gone = slow limp, stagger = nearly stopped. */
+	float GetMoveScale() const;
+	bool IsStaggering() const { return StaggerTimer > 0.0f; }
+	/** A bone of a physics body that is still attached and visible (selftests pick limb / head bones). */
+	FName FindBodyBone(int32 WantLimb) const;
+	bool UsedFallFallback() const { return bFallFallback; }
+	FName GetSeveredJoint() const { return SeveredJoint; }
+	bool IsSeveredJointBroken() const;
+	/** Car carrying the target: see-through glass that breaks when the quad goes in. */
+	void SetHostGlass(bool bHostCar);
+	void BreakGlass();
+	bool IsGlassBroken() const { return bGlassBroken; }
 
 	// ---- movement state, driven by AFpvWarDirector ------------------------------------------------
 	bool bActive = false;
@@ -190,7 +248,57 @@ public:
 	/** People re-trace the ground at 10 Hz (the steering probes check the ground ahead anyway). */
 	float GroundTimer = 0.0f;
 
+	// ---- person in a car (target seated in a civilian car) -----------------------------------------
+	/** Person: the car this person sits in. */
+	TWeakObjectPtr<AFpvWarAgent> Vehicle;
+	/** Car: the target sitting in it. */
+	TWeakObjectPtr<AFpvWarAgent> Driver;
+	/** Car carrying the target (not recycled, touching it crashes the quad, destroying it is not collateral). */
+	bool bHost = false;
+	/** Civilian knocked down (not killed) by the outer blast ring. */
+	bool bInjured = false;
+
 private:
+	/** Ragdoll setup shared by blade and blast (bUpperOnly: seated, legs stay kinematic in the car). */
+	bool StartRagdoll(bool bUpperOnly);
+	void SpawnLimbChunk(const FVector& From, const FVector& To, const FLinearColor& Color, const FVector& DroneVel, float Thick);
+	void ApplyLimp(float Dt, float SpeedCms);
+	void ClearLimbs();
+	/** Agents are built with actor collision off; contact bodies, ragdolls and cut-off limbs need it on, with every
+	 *  other part of the actor explicitly NoCollision so nothing else starts blocking. */
+	void SetPhysicsCollision(bool bOn);
+	TArray<FName> SeveredLimbBones;
+	uint8 LimbMask = 0;
+	int32 LimbsLost = 0;
+	float StaggerTimer = 0.0f;
+	float LimpPhase = 0.0f;
+	bool bLimbBase = false;
+	FTransform LimbBaseRel;
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<UStaticMeshComponent>> LimbChunks;
+	UStaticMesh* KitCylinder = nullptr;
+	UMaterialInterface* KitLit = nullptr;
+	FLinearColor TopTint = FLinearColor(0.25f, 0.27f, 0.32f, 1.0f);
+	FLinearColor BottomTint = FLinearColor(0.12f, 0.13f, 0.16f, 1.0f);
+	FName NearestBody(const FVector& P) const;
+	/** First body above the root (spine), for a seated ragdoll. */
+	FName UpperBody() const;
+	/** Ragdoll-less death: tip over away from Dir (meshes without a physics asset, primitive people). */
+	void TipOver(const FVector& Dir);
+	bool bRagdoll = false;
+	bool bBodiesOn = false;
+	bool bFallFallback = false;
+	bool bGlassBroken = false;
+	FName SeveredJoint;
+	FTransform SkelRel = FTransform::Identity;
+	UMaterialInterface* KitGlassMat = nullptr;
+
+	UPROPERTY()
+	TArray<TObjectPtr<UStaticMeshComponent>> GlassParts;
+
+	UPROPERTY()
+	TObjectPtr<UMaterialInstanceDynamic> MidHostGlass;
+
 	UStaticMeshComponent* AddPart(USceneComponent* Parent, UStaticMesh* Mesh, const FVector& Loc, const FVector& SizeCm,
 		const FRotator& Rot, UMaterialInstanceDynamic* Mid, bool bShadow);
 	USceneComponent* AddPivot(USceneComponent* Parent, const FVector& Loc);
@@ -230,7 +338,6 @@ private:
 	UStaticMesh* KitCube = nullptr;
 	UStaticMesh* KitCyl = nullptr;
 	UStaticMesh* KitSphere = nullptr;
-	UMaterialInterface* KitLit = nullptr;
 	UMaterialInterface* KitGlow = nullptr;
 	int32 CivModel = -1;
 	int32 NpcModel = -1;
@@ -516,6 +623,21 @@ public:
 	/** Indoor target: the window on its floor closest to it (point 80 cm outside the opening, outward normal). */
 	bool GetTargetWindow(FVector& OutPoint, FVector& OutNormal) const;
 	bool HasRoadGraph() const { return Roads.IsValid(); }
+	/** Target is a person seated in a car (blade through the windows, or detonate). */
+	bool IsTargetInVehicle() const;
+	/** The target's car (person-in-car targets). */
+	bool GetTargetVehicle(FVector& OutLoc, FQuat& OutRot) const;
+	/** "VEHICLE: DETONATE ONLY" etc. */
+	FString GetTargetHint() const;
+	/** Detonation allowed now (hunting, past the arm/safety delay). */
+	bool IsDetonatorLive() const;
+	/** Demo autopilot: world point of the target's limb (0..3) or -1 head, false when it has no such body. */
+	bool GetTargetLimbPoint(int32 Limb, FVector& Out) const;
+	/** The post-detonation spectator camera is the view. */
+	bool IsBlastCamActive() const { return bBlastCam; }
+	float GetBlastLethalM() const { return BlastLethalCm / 100.0f; }
+	float GetBlastInjureM() const { return BlastInjureCm / 100.0f; }
+	int32 GetInjured() const { return Injured; }
 	int32 GetBuildingCount() const { return Buildings.Num(); }
 	/** HUD tag for an indoor target's building: "MALL · 3F", "KEY FOOD · MARKET · 1F", "WAREHOUSE". Empty when outdoor. */
 	FString GetTargetBuildingLabel() const;
@@ -539,16 +661,34 @@ private:
 	void UpdateBeacon(float Time);
 
 	/** First agent the drone touched between PrevLocation and the current location (and with the blade). */
-	EFpvWarContact CheckContact(AFpvWarAgent*& OutAgent, FVector& OutPoint, bool& bOutBladeTip) const;
+	EFpvWarContact CheckContact(AFpvWarAgent*& OutAgent, FVector& OutPoint, bool& bOutBladeTip, FName* OutBone = nullptr) const;
 	/** Pure classification of a probe point (self-test): what touching P would mean. */
 	EFpvWarContact ClassifyPoint(const FVector& P, bool bBlade, AFpvWarAgent** OutAgent = nullptr) const;
-	void OnKill(AFpvWarAgent* Agent, const FVector& Point, bool bBladeTip);
+	/** bDetonation: killed by the blast (no cut, no precision bonus). Bone: blade hit bone for the sever. */
+	void OnKill(AFpvWarAgent* Agent, const FVector& Point, bool bBladeTip, bool bDetonation = false, FName Bone = NAME_None);
+	/** Blow the quad up at At: radial damage (lethal / injure radii), ragdolls, vehicles destroyed, then kill / collateral / over. */
+	/** Blade contact on a person (target or civilian): limb = sever that limb, it lives (returns true);
+	 *  head / torso, or a limb hit that leaves it unable to live = false (the caller kills it). */
+	bool LimbHit(AFpvWarAgent* A, const FVector& Point, FName Bone, bool bCivilian);
+	/** Blade kill-contact on the target: a limb hit (alive, "LIMB HIT n/3") or the kill. */
+	void ResolveBladeHit(AFpvWarAgent* A, const FVector& Point, FName Bone, bool bTip);
+	static constexpr int32 LimbScore = 150;
+	/** Bone of the last civilian contact (EndContract collateral: limb cut vs ragdoll). */
+	FName LastContactBone = NAME_None;
+	void Detonate(const FVector& At);
+	bool SpawnDriverTarget(const FVector& From, float MinR, float MaxR);
+	void PlaceDriver(AFpvWarAgent* A);
+	void StartBlastCam(const FVector& At, const FVector& Dir);
+	void EndBlastCam();
+	void PlayBlastCue();
 	void EndContract(EFpvWarEnd Cause, AFpvWarAgent* Agent, const FVector& Point);
 	void Relaunch();
 	bool FindRelaunchPoint(const FVector& TargetLoc, const FVector& FromDir, FVector& OutLoc, float& OutYaw) const;
 	void AddPopup(const FString& Text, const FLinearColor& Color, float Scale = 1.6f, float Life = 1.4f);
 	void FireFx(const FVector& Location, EFpvWarFxStyle Style);
 	void SelfTest();
+	/** Blade contact / sever / ragdoll and detonation (vehicle kill, AOE collateral) checks. */
+	void SelfTestCombat(FString& Out, int32& Pass, int32& Total);
 	void SelfTestWorld(FString& OutLog, int32& Pass, int32& Total);
 
 	// Crowd tiers.
@@ -846,4 +986,32 @@ private:
 	static constexpr float StartTime = 75.0f;
 	static constexpr float MaxTime = 120.0f;
 	static constexpr float DroneRadius = 15.0f;
+	/** Blade cuts need at least this speed (cm/s); slower contact does nothing. */
+	static constexpr float MinBladeCms = 500.0f;
+	/** Detonator safety after take-off / each re-launch (s of hunting). */
+	static constexpr float DetonateSafety = 1.0f;
+
+public:
+	/** Detonation radii (cm): everything inside Lethal dies / is destroyed, people out to Injure are knocked down (civilian
+	 *  = INJURED, score penalty). -FpvBlastLethal=<m> / -FpvBlastInjure=<m> override. */
+	UPROPERTY(EditAnywhere, Category = "War")
+	float BlastLethalCm = 800.0f;
+	UPROPERTY(EditAnywhere, Category = "War")
+	float BlastInjureCm = 1500.0f;
+	UPROPERTY(EditAnywhere, Category = "War")
+	int32 InjuryPenalty = 250;
+
+private:
+	/** -FpvWarKind=person|car|van|incar (dev / demo): force the target kind. */
+	int32 ForcedKind = -1;
+	bool bForcedKindParsed = false;
+	void ParseForcedKind();
+	EFpvWarKind PickKind(EFpvWarKind Rolled) const;
+	int32 Injured = 0;
+	float TooSlowTimer = 0.0f;
+	bool bBlastCam = false;
+	float BlastCamAge = 0.0f;
+	FRotator BlastCamRot = FRotator::ZeroRotator;
+	TWeakObjectPtr<class ACameraActor> BlastCam;
+	int32 DbgNoPhysicsLogged = 0;
 };

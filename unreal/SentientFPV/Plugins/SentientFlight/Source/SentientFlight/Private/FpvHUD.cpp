@@ -40,6 +40,11 @@ void AFpvHUD::DrawHUD()
 	{
 		DrawOSD();
 	}
+	else if (CachedDrone && !CachedDrone->IsConfigMenuOpen() && CachedDrone->GetWarDirector() && CachedDrone->GetWarDirector()->IsBlastCamActive())
+	{
+		// Detonation camera: banners, flashes and the end card, no flight OSD.
+		DrawWar(CachedDrone->GetWarDirector());
+	}
 }
 
 void AFpvHUD::DrawOSD()
@@ -556,7 +561,11 @@ void AFpvHUD::DrawWar(const AFpvWarDirector* War)
 		Canvas->DrawItem(Flash);
 	}
 
-	DrawWarPip(S);
+	const bool bBlastCam = War->IsBlastCamActive();
+	if (!bBlastCam)
+	{
+		DrawWarPip(S);
+	}
 
 	if (State == EFpvWarState::Over)
 	{
@@ -569,6 +578,17 @@ void AFpvHUD::DrawWar(const AFpvWarDirector* War)
 		return;
 	}
 
+	if (bBlastCam)
+	{
+		for (const AFpvWarDirector::FPopup& P : War->GetPopups())
+		{
+			const float A = FMath::Clamp(P.Age / FMath::Max(P.Life, 0.01f), 0.0f, 1.0f);
+			FLinearColor C = P.Color;
+			C.A = 1.0f - A * A;
+			DrawRunText(P.Text, Cx, Canvas->ClipY * 0.36f + P.Row * 38.0f * S - A * 30.0f * S, P.Scale * S, C);
+		}
+		return;
+	}
 	DrawWarMarkers(War, S);
 	DrawWarCrosshair(War, S);
 
@@ -616,11 +636,19 @@ void AFpvHUD::DrawWar(const AFpvWarDirector* War)
 		const bool bArmed = CachedDrone && CachedDrone->IsArmed();
 		const UFpvInputManager* In = CachedDrone ? CachedDrone->GetInputManager() : nullptr;
 		const FString Atk = In ? In->GetAttackSwitchLabel() : FString(TEXT("CH7"));
+		const FString Det = In ? In->GetDetonateSwitchLabel() : FString(TEXT("CH8"));
 		DrawRunText(bArmed ? FString::Printf(TEXT("HUNT THE MARKED %s"), AFpvWarDirector::KindName(War->GetTargetKind()))
 			: FString(TEXT("ARM TO DEPLOY   (radio arm switch / pad A / Enter)")),
 			Cx, Canvas->ClipY * 0.30f, 1.5f * S, bArmed ? WarRed : FLinearColor(0.35f, 1.0f, 0.5f, 1.0f));
-		DrawRunText(FString::Printf(TEXT("Blade out (%s / RB / X / F) and ram the target = kill.   No blade = no kill.   Touch a civilian = mission failed."), *Atk),
+		DrawRunText(FString::Printf(TEXT("Blade out (%s/RB/X/F) and physically hit the target. Detonate (%s/LB/G): area blast, kills civilians nearby."), *Atk, *Det),
 			Cx, Canvas->ClipY * 0.30f + 36.0f * S, 1.0f * S, FLinearColor(0.85f, 0.85f, 0.85f, 1.0f));
+		DrawRunText(TEXT("Head / torso = kill.  Limb = cut off, they live and limp (3 limbs or both legs = kill)."),
+			Cx, Canvas->ClipY * 0.30f + 60.0f * S, 0.9f * S, FLinearColor(0.75f, 0.75f, 0.78f, 1.0f));
+		const FString Hint = War->GetTargetHint();
+		if (!Hint.IsEmpty())
+		{
+			DrawRunText(Hint, Cx, Canvas->ClipY * 0.30f + 86.0f * S, 1.05f * S, FLinearColor(1.0f, 0.7f, 0.25f, 1.0f));
+		}
 	}
 
 	for (const AFpvWarDirector::FPopup& P : War->GetPopups())
@@ -684,6 +712,16 @@ void AFpvHUD::DrawWarCrosshair(const AFpvWarDirector* War, float S)
 		DrawRunText(FString::Printf(TEXT("BLADE SAFE   hold %s / RB / F"), In ? *In->GetAttackSwitchLabel() : TEXT("CH7")), Cx, Cy + 70.0f * S, 0.9f * S,
 			FLinearColor(0.7f, 0.75f, 0.75f, 0.75f));
 	}
+	// Target type (what kills it) and the detonator state.
+	const FString Hint = War->GetTargetHint();
+	if (!Hint.IsEmpty())
+	{
+		DrawRunText(Hint, Cx, Cy + 96.0f * S, 0.85f * S, FLinearColor(1.0f, 0.7f, 0.25f, 0.85f));
+	}
+	const bool bDetLive = War->IsDetonatorLive();
+	DrawRunText(bDetLive ? FString::Printf(TEXT("DETONATE  %s / LB / G   (lethal %.0f m)"), In ? *In->GetDetonateSwitchLabel() : TEXT("CH8"), War->GetBlastLethalM())
+		: FString(TEXT("DETONATOR SAFE")), Cx, Cy + 118.0f * S, 0.8f * S,
+		bDetLive ? FLinearColor(1.0f, 0.45f, 0.1f, 0.8f) : FLinearColor(0.6f, 0.65f, 0.65f, 0.6f));
 }
 
 void AFpvHUD::DrawWarMarkers(const AFpvWarDirector* War, float S)
@@ -893,6 +931,7 @@ void AFpvHUD::DrawWarOver(const AFpvWarDirector* War, float S)
 	const float Y0 = Canvas->ClipY * 0.5f - H * 0.5f;
 	const EFpvWarEnd Cause = War->GetEndCause();
 	const bool bFailed = Cause == EFpvWarEnd::Collateral || Cause == EFpvWarEnd::NoBlade;
+	const FString InjuredLine = War->GetInjured() > 0 ? FString::Printf(TEXT("   (%d civilians injured)"), War->GetInjured()) : FString();
 	const FLinearColor Accent = bFailed ? WarRed : FLinearColor(1.0f, 0.55f, 0.06f, 1.0f);
 
 	FCanvasTileItem Bg(FVector2D(X0, Y0), FVector2D(W, H), FLinearColor(0.035f, 0.035f, 0.040f, 0.9f));
@@ -905,15 +944,16 @@ void AFpvHUD::DrawWarOver(const AFpvWarDirector* War, float S)
 	const TCHAR* Reason = TEXT("");
 	switch (Cause)
 	{
-	case EFpvWarEnd::Collateral: Title = TEXT("COLLATERAL HIT - MISSION FAILED"); Reason = TEXT("COLLATERAL HIT: you touched a civilian."); break;
+	case EFpvWarEnd::Collateral: Title = TEXT("COLLATERAL HIT - MISSION FAILED"); Reason = TEXT("COLLATERAL: a civilian was killed (blade, impact or blast)."); break;
 	case EFpvWarEnd::NoBlade: Title = TEXT("NO KILL - DEPLOY BLADE TO STRIKE"); Reason = TEXT("BLADE NOT DEPLOYED: hold attack before impact."); break;
 	case EFpvWarEnd::Crashed: Title = TEXT("CRASHED"); Reason = TEXT("CRASHED: the quad hit the world too hard."); break;
 	case EFpvWarEnd::TimeExpired: Title = TEXT("TIME EXPIRED"); Reason = TEXT("TIME EXPIRED: every kill adds time."); break;
+	case EFpvWarEnd::Detonated: Title = TEXT("DETONATED - NO KILL"); Reason = TEXT("The target was outside the lethal radius. Get closer before you detonate."); break;
 	default: break;
 	}
 	const float Pulse = 0.5f + 0.5f * FMath::Sin(Now * 6.0f);
 	DrawRunText(Title, Cx, Y0 + 22.0f * S, (bFailed ? 1.9f + 0.05f * Pulse : 2.2f) * S, Accent);
-	DrawRunText(Reason, Cx, Y0 + 80.0f * S, 1.1f * S, FLinearColor(0.85f, 0.85f, 0.88f, 1.0f));
+	DrawRunText(FString(Reason) + InjuredLine, Cx, Y0 + 80.0f * S, 1.1f * S, FLinearColor(0.85f, 0.85f, 0.88f, 1.0f));
 	DrawRunText(FText::AsNumber(War->GetScore()).ToString(), Cx, Y0 + 110.0f * S, 3.0f * S, FLinearColor(1.0f, 0.85f, 0.3f, 1.0f));
 	if (War->IsNewBest())
 	{

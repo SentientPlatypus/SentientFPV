@@ -524,6 +524,26 @@ preset (or console `r.ScreenPercentage 67`, `r.VolumetricFog 0`). If **Game** or
 is CPU-side: check the laptop is on AC power in Turbo/Performance mode with the dGPU active (not Eco /
 iGPU). `t.MaxFPS 0` uncaps the frame rate, `t.MaxFPS 60` locks it.
 
+## War Mode combat (blade contact, limb cuts, detonator)
+
+All runtime code in `AFpvWarDirector` / `AFpvWarAgent` (`FpvWarDirector.cpp`); no content changes. Details and tuning
+in `unreal/SentientFPV/Tools/README_war.md`.
+
+- **Contact**: people near the quad (< 35 m) get query-only physics-asset bodies (`ECC_PhysicsBody`, every channel
+  ignored, so no other trace sees them). The director sweeps the blade segment, the blade tip's path and the quad's swept
+  sphere straight against each `FBodyInstance` and takes the first hit's bone. Hidden (cut-off) bodies are skipped.
+  Vehicles use an analytic box; blades only bounce off them.
+- **Kill vs. limb**: head / neck / torso bones kill: ragdoll (`SetAllBodiesSimulatePhysics`, PhysicsOnly vs. world) plus
+  `BreakConstraint` at the hit bone's joint with an impulse along the drone velocity scaled by limb mass. Limb bones
+  (classified by bone name, side from L/R tokens or geometry) cut the chain with `HideBoneByName`, drop a simulated chunk,
+  stagger the person and keep them animated and fleeing (lost leg = limp at 30 % speed). 3 cuts or both legs = kill.
+  Same rules for civilians, but any civilian cut / kill is collateral.
+- **Detonator**: rising edge on CH8 / LB / G (rebindable, `[SentientFPV.Controls] Detonate*`), live after 1 s of armed
+  hunting. Radial: 8 m lethal, 15 m injure (walls double the distance), ragdolls via `AddRadialImpulse`, destroys vehicles.
+  Vehicle targets die only to the detonator. The drone is always lost; a blast camera shows the explosion.
+- Agents keep actor collision off until they need physics (contact bodies, ragdoll, cut-off limb); then every other part
+  of the agent is forced to NoCollision first.
+
 ## Demo capture (README GIFs)
 
 The GIFs in the README are flown by an autopilot, not by hand, and rendered offscreen. `-FpvDemoCapture=run|war|free`
@@ -536,6 +556,11 @@ takes over the quad and writes one PNG per frame. Run it with a fixed timestep s
   the window break, then to a second camera near the target for the hit. The spectator view hides the HUD, shows the
   third-person quad model and turns the PiP studio lights off so the black quad is not blown out.
 - `free`: smooth line about 16 m over the ground or roofs, turning away from obstacles.
+
+War combat captures: `-FpvWarKind=person|car|van|incar` forces the target type, `-FpvDemoAim=leg|arm|head` makes the strike go for
+that body part (default: the torso), `-FpvDemoSideCam` cuts to a slow-motion camera beside an outdoor person target so the
+cut-off limb / ragdoll is visible, and on a vehicle target the autopilot presses the detonator ~4.5 m out and then lingers on
+the blast camera for about 3 s.
 
 Other flags: `-FpvDemoOut=<folder>`, `-FpvDemoWarm=<frames held at the spawn first>`, `-FpvDemoFrames=<frames to write>`,
 `-FpvDemoSpeed=<m/s>`, `-FpvStyle=stylized|real` and `-FpvQuality=0..3` (this session only, nothing saved), and

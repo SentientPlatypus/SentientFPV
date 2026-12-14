@@ -196,6 +196,17 @@ public:
 	/** "CH7", "BTN3" or "OFF". */
 	FString GetAttackSwitchLabel() const;
 
+	/** Detonate held: radio AUX (default CH8 high), G, gamepad LB. The pawn fires on the rising edge. */
+	bool IsDetonateHeld() const;
+	/** "RADIO CH8" / "KEYBOARD" / "GAMEPAD" while held, else empty. */
+	FString GetDetonateSource() const;
+	bool IsDetonateSwitchActive() const { return IsAuxSwitchActive(DetonateSwitch); }
+	const FpvAuxSwitch& GetDetonateSwitch() const { return DetonateSwitch; }
+	void SetDetonateSwitch(const FpvAuxSwitch& Switch) { DetonateSwitch = Switch; }
+	void SaveDetonateSwitch() const;
+	void ResetDetonateSwitch();
+	FString GetDetonateSwitchLabel() const;
+
 protected:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "FPV Input")
 	FRadioProfile CurrentProfile;
@@ -240,6 +251,10 @@ private:
 	FFpvRadioView RadioView;
 	FpvAuxSwitch AttackSwitch = { 1u, 7u, 1700.0f, 2100.0f };
 	void LoadAttackSwitch();
+	/** War detonator (default CH8 high; G; gamepad LB). Same storage as ATTACK: GameUserSettings.ini [SentientFPV.Controls] Detonate*. */
+	FpvAuxSwitch DetonateSwitch = { 1u, 8u, 1700.0f, 2100.0f };
+	void LoadDetonateSwitch();
+	bool IsAuxSwitchActive(const FpvAuxSwitch& Sw) const;
 	int32 RadioArmCommand = 0;
 	bool bUiMode = false;
 

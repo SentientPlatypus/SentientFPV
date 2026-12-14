@@ -21,7 +21,7 @@ I built SentientFPV to practice FPV flying. The FPV sims on Steam aren't free, s
 - Real-city maps (New York, Los Angeles, Seattle, Jakarta, Singapore, Tokyo) built from OpenStreetMap and lidar data. New York has about 85,000 buildings, and buildings near the drone stream into enterable versions on the fly.
 - Every building window is enterable: openings are at least 1.9 x 1.9 m, glass panes shatter on contact, and there are furnished interiors behind them.
 - Glass skyscrapers have full-facade curtain-wall glass, floor to ceiling and corner to corner, and you can fly through it.
-- **War Mode**: kamikaze FPV strike contracts. Hunt the marked target through a live crowd, blade out to score; touching a civilian fails the mission.
+- **War Mode**: kamikaze FPV strike contracts. Hunt the marked target through a live crowd. The blade has to physically hit them: a head or torso hit cuts through and ragdolls them, a limb hit only takes off that limb (three limbs is a kill). The separate detonator (CH8 / LB / G) is an 8 m area blast, the only way to kill vehicle targets, and it kills civilians nearby too. Any civilian hurt fails the mission. Targets are Realistic or Stylized characters.
 
 ![War Mode kamikaze strikes, ending on an indoor target taken through a window](docs/gifs/kamikaze_compilation.gif)
 
@@ -121,7 +121,7 @@ Or jump straight into a mode on New York (`-FpvNoMenu` skips the menu):
 & "D:\Epic\UE_5.8\Engine\Binaries\Win64\UnrealEditor.exe" "D:\Code\SentientFPV\unreal\SentientFPV\SentientFPV.uproject" /Game/Maps/NewYork -game -windowed -ResX=1600 -ResY=900 -FpvNoMenu -FpvWar
 ```
 
-Add `-FpvSafeTargets` to War Mode to use the original target characters instead of the optional anime roster.
+Add `-FpvSafeTargets` to War Mode to use the original target characters instead of the optional Stylized roster.
 
 ## Controls
 

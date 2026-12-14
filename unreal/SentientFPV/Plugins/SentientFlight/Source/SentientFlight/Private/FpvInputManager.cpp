@@ -91,6 +91,7 @@ void UFpvInputManager::BeginPlay()
 {
 	Super::BeginPlay();
 	LoadAttackSwitch();
+	LoadDetonateSwitch();
 	
 	InputHandle = fpv_input_create();
 	if (InputHandle)
@@ -864,15 +865,15 @@ FString UFpvInputManager::GetAttackSwitchLabel() const
 	return TEXT("OFF");
 }
 
-bool UFpvInputManager::IsAttackSwitchActive() const
+bool UFpvInputManager::IsAuxSwitchActive(const FpvAuxSwitch& Sw) const
 {
-	if (!RadioView.bValid || RadioView.DeviceKind != 1 || AttackSwitch.index < 1)
+	if (!RadioView.bValid || RadioView.DeviceKind != 1 || Sw.index < 1)
 	{
 		return false;
 	}
-	const int32 Bit = static_cast<int32>(AttackSwitch.index) - 1;
+	const int32 Bit = static_cast<int32>(Sw.index) - 1;
 	float Us = 0.0f;
-	if (AttackSwitch.kind == 1)
+	if (Sw.kind == 1)
 	{
 		if (Bit >= 16 || ((RadioView.AxisSeenMask >> Bit) & 1u) == 0)
 		{
@@ -880,7 +881,7 @@ bool UFpvInputManager::IsAttackSwitchActive() const
 		}
 		Us = RadioView.AxisUs[Bit];
 	}
-	else if (AttackSwitch.kind == 2)
+	else if (Sw.kind == 2)
 	{
 		if (Bit >= 32)
 		{
@@ -892,7 +893,12 @@ bool UFpvInputManager::IsAttackSwitchActive() const
 	{
 		return false;
 	}
-	return Us >= AttackSwitch.min_us && Us <= AttackSwitch.max_us;
+	return Us >= Sw.min_us && Us <= Sw.max_us;
+}
+
+bool UFpvInputManager::IsAttackSwitchActive() const
+{
+	return IsAuxSwitchActive(AttackSwitch);
 }
 
 FString UFpvInputManager::GetAttackSource() const
@@ -925,4 +931,89 @@ FString UFpvInputManager::GetAttackSource() const
 bool UFpvInputManager::IsAttackHeld() const
 {
 	return !bUiMode && !GetAttackSource().IsEmpty();
+}
+
+// ---- War Mode detonator ---------------------------------------------------------------------
+
+void UFpvInputManager::LoadDetonateSwitch()
+{
+	ResetDetonateSwitch();
+	if (!GConfig)
+	{
+		return;
+	}
+	int32 Kind = static_cast<int32>(DetonateSwitch.kind);
+	int32 Index = static_cast<int32>(DetonateSwitch.index);
+	float MinUs = DetonateSwitch.min_us;
+	float MaxUs = DetonateSwitch.max_us;
+	GConfig->GetInt(FpvControlsSection, TEXT("DetonateKind"), Kind, GGameUserSettingsIni);
+	GConfig->GetInt(FpvControlsSection, TEXT("DetonateIndex"), Index, GGameUserSettingsIni);
+	GConfig->GetFloat(FpvControlsSection, TEXT("DetonateMinUs"), MinUs, GGameUserSettingsIni);
+	GConfig->GetFloat(FpvControlsSection, TEXT("DetonateMaxUs"), MaxUs, GGameUserSettingsIni);
+	DetonateSwitch.kind = static_cast<uint32>(FMath::Clamp(Kind, 0, 2));
+	DetonateSwitch.index = static_cast<uint32>(FMath::Clamp(Index, 1, 32));
+	DetonateSwitch.min_us = FMath::Clamp(MinUs, 800.0f, 2200.0f);
+	DetonateSwitch.max_us = FMath::Clamp(MaxUs, DetonateSwitch.min_us, 2200.0f);
+}
+
+void UFpvInputManager::SaveDetonateSwitch() const
+{
+	if (!GConfig)
+	{
+		return;
+	}
+	GConfig->SetInt(FpvControlsSection, TEXT("DetonateKind"), static_cast<int32>(DetonateSwitch.kind), GGameUserSettingsIni);
+	GConfig->SetInt(FpvControlsSection, TEXT("DetonateIndex"), static_cast<int32>(DetonateSwitch.index), GGameUserSettingsIni);
+	GConfig->SetFloat(FpvControlsSection, TEXT("DetonateMinUs"), DetonateSwitch.min_us, GGameUserSettingsIni);
+	GConfig->SetFloat(FpvControlsSection, TEXT("DetonateMaxUs"), DetonateSwitch.max_us, GGameUserSettingsIni);
+	GConfig->Flush(false, GGameUserSettingsIni);
+}
+
+void UFpvInputManager::ResetDetonateSwitch()
+{
+	// CH8: the first AUX channel after ARM (CH5), RESET (CH6) and ATTACK (CH7).
+	DetonateSwitch.kind = 1u;
+	DetonateSwitch.index = 8u;
+	DetonateSwitch.min_us = 1700.0f;
+	DetonateSwitch.max_us = 2100.0f;
+}
+
+FString UFpvInputManager::GetDetonateSwitchLabel() const
+{
+	if (DetonateSwitch.kind == 1)
+	{
+		return FString::Printf(TEXT("CH%u"), DetonateSwitch.index);
+	}
+	if (DetonateSwitch.kind == 2)
+	{
+		return FString::Printf(TEXT("BTN%u"), DetonateSwitch.index);
+	}
+	return TEXT("OFF");
+}
+
+FString UFpvInputManager::GetDetonateSource() const
+{
+	if (IsDetonateSwitchActive())
+	{
+		return FString::Printf(TEXT("RADIO %s"), *GetDetonateSwitchLabel());
+	}
+	const APlayerController* PC = GetOwnerPlayerController();
+	if (!PC)
+	{
+		return FString();
+	}
+	if (PC->IsInputKeyDown(EKeys::G))
+	{
+		return TEXT("KEYBOARD");
+	}
+	if (PC->IsInputKeyDown(EKeys::Gamepad_LeftShoulder))
+	{
+		return TEXT("GAMEPAD");
+	}
+	return FString();
+}
+
+bool UFpvInputManager::IsDetonateHeld() const
+{
+	return !bUiMode && !GetDetonateSource().IsEmpty();
 }

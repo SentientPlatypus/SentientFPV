@@ -57,6 +57,8 @@ private:
 	void SetRoomCam(bool bOn, const FVector& Target);
 	void TickRoomCam(float Dt);
 	void CutRoomCamToTarget(const FVector& Target);
+	/** -FpvDemoSideCam: third-person camera a few metres beside an outdoor person target, slow motion, tracking it. */
+	void StartSideCam(const FVector& Target, const FVector& DroneLoc);
 
 	bool LineClear(const FVector& A, const FVector& B) const;
 	bool GroundZ(const FVector& P, float& OutZ) const;
@@ -94,6 +96,15 @@ private:
 	bool bRoomCam = false;
 	bool bRoomCamOn = false;
 	bool bWasStrike = false;
+	/** War: detonator already pressed on this vehicle run (until the next re-launch / contract). */
+	bool bDetonateSent = false;
+	/** -FpvDemoAim=leg|arm|head: the strike goes for that body part (-2 = torso, the default). */
+	int32 AimLimb = -2;
+	bool bSideCam = false;
+	/** Seconds the autopilot lingers on the blast camera after a detonation ends the contract. */
+	float BlastHold = 0.0f;
+	bool bSideMode = false;
+	FVector SideOffset = FVector::ZeroVector;
 	FVector RoomTarget = FVector::ZeroVector;
 	TWeakObjectPtr<class ACameraActor> RoomCam;
 	int32 LastState = -1;

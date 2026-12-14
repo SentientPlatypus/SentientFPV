@@ -36,6 +36,11 @@
 #include "Camera/CameraComponent.h"
 #include "UnrealClient.h"
 #include "Misc/ScopeExit.h"
+#include "Camera/PlayerCameraManager.h"
+#include "PhysicsEngine/BodyInstance.h"
+#include "PhysicsEngine/BodySetup.h"
+#include "PhysicsEngine/ConstraintInstance.h"
+#include "PhysicsEngine/PhysicsAsset.h"
 
 namespace
 {
@@ -217,6 +222,8 @@ void AFpvWarAgent::Build(EFpvWarKind InKind, const FFpvWarKit& Kit, int32 Seed)
 	KitSphere = Kit.Sphere;
 	KitLit = Kit.Lit;
 	KitGlow = Kit.Glow;
+	KitGlassMat = Kit.Glass;
+	KitCylinder = Kit.Cylinder;
 	if (Kind == EFpvWarKind::Person)
 	{
 		CivMain = Pick(Rng, TopColors());
@@ -307,11 +314,11 @@ void AFpvWarAgent::BuildCar(const FFpvWarKit& Kit)
 	AddPart(Body, Cube, FVector(0.0f, 0.0f, 33.0f), FVector(400.0f, 170.0f, 10.0f), FRotator::ZeroRotator, MidSecond, false);    // sill
 	AddPart(Body, Cube, FVector(224.0f, 0.0f, 44.0f), FVector(14.0f, 176.0f, 24.0f), FRotator::ZeroRotator, MidSecond, false);   // bumpers
 	AddPart(Body, Cube, FVector(-224.0f, 0.0f, 46.0f), FVector(14.0f, 176.0f, 24.0f), FRotator::ZeroRotator, MidSecond, false);
-	AddPart(Body, Cube, FVector(-20.0f, 0.0f, 104.0f), FVector(210.0f, 158.0f, 46.0f), FRotator::ZeroRotator, MidGlass, true);   // cabin glass
+	GlassParts.Add(AddPart(Body, Cube, FVector(-20.0f, 0.0f, 104.0f), FVector(210.0f, 158.0f, 46.0f), FRotator::ZeroRotator, MidGlass, true));   // cabin glass
 	AddPart(Body, Cube, FVector(-30.0f, 0.0f, 129.0f), FVector(172.0f, 162.0f, 7.0f), FRotator::ZeroRotator, MidMain, true);     // roof
 	AddPart(Body, Cube, FVector(-22.0f, 0.0f, 104.0f), FVector(14.0f, 162.0f, 46.0f), FRotator::ZeroRotator, MidMain, false);    // B pillar
-	AddPart(Body, Cube, FVector(86.0f, 0.0f, 104.0f), FVector(74.0f, 156.0f, 4.0f), FRotator(-33.0f, 0.0f, 0.0f), MidGlass, false); // windshield
-	AddPart(Body, Cube, FVector(-122.0f, 0.0f, 104.0f), FVector(58.0f, 156.0f, 4.0f), FRotator(38.0f, 0.0f, 0.0f), MidGlass, false); // rear window
+	GlassParts.Add(AddPart(Body, Cube, FVector(86.0f, 0.0f, 104.0f), FVector(74.0f, 156.0f, 4.0f), FRotator(-33.0f, 0.0f, 0.0f), MidGlass, false)); // windshield
+	GlassParts.Add(AddPart(Body, Cube, FVector(-122.0f, 0.0f, 104.0f), FVector(58.0f, 156.0f, 4.0f), FRotator(38.0f, 0.0f, 0.0f), MidGlass, false)); // rear window
 	for (int32 Side = -1; Side <= 1; Side += 2)
 	{
 		AddPart(Body, Cube, FVector(58.0f, 93.0f * Side, 92.0f), FVector(10.0f, 14.0f, 8.0f), FRotator::ZeroRotator, MidMain, false);   // mirrors
@@ -487,6 +494,10 @@ void AFpvWarAgent::Animate(float Dt, float SpeedCms)
 	if (Skel)
 	{
 		AnimateNpc(SpeedCms);
+		if (bLimbBase && !bRagdoll)
+		{
+			ApplyLimp(Dt, SpeedCms);
+		}
 		return;
 	}
 	if (Kind == EFpvWarKind::Person)
@@ -521,6 +532,10 @@ void AFpvWarAgent::Animate(float Dt, float SpeedCms)
 
 void AFpvWarAgent::AnimateWreck(float Dt)
 {
+	if (bRagdoll)
+	{
+		return;   // physics owns the body
+	}
 	WreckFall = FMath::Min(1.0f, WreckFall + Dt / 0.45f);
 	const float E = 1.0f - FMath::Square(1.0f - WreckFall);
 	if (Kind == EFpvWarKind::Person)
@@ -602,6 +617,438 @@ float AFpvWarAgent::DistanceTo(const FVector& P) const
 	const FVector Outside(FMath::Max(D.X, 0.0), FMath::Max(D.Y, 0.0), FMath::Max(D.Z, 0.0));
 	const float Inside = static_cast<float>(FMath::Min(FMath::Max3(D.X, D.Y, D.Z), 0.0));
 	return static_cast<float>(Outside.Size()) + Inside;
+}
+
+
+// ---- physical contact, blade cuts, ragdolls -----------------------------------------------------------
+
+namespace
+{
+	float BoxDistance(const FVector& P, const FVector& C, const FVector& E, const FQuat& Q)
+	{
+		const FVector L = Q.UnrotateVector(P - C);
+		const FVector D(FMath::Abs(L.X) - E.X, FMath::Abs(L.Y) - E.Y, FMath::Abs(L.Z) - E.Z);
+		const FVector Outside(FMath::Max(D.X, 0.0), FMath::Max(D.Y, 0.0), FMath::Max(D.Z, 0.0));
+		const float Inside = static_cast<float>(FMath::Min(FMath::Max3(D.X, D.Y, D.Z), 0.0));
+		return static_cast<float>(Outside.Size()) + Inside;
+	}
+}
+
+float AFpvWarAgent::ContactDistance(const FVector& P) const
+{
+	if (!bHost || Kind != EFpvWarKind::Car || bWreck)
+	{
+		return DistanceTo(P);
+	}
+	// The target's car: the quad can go in through the (breakable) windows; chassis and roof still block.
+	const FQuat Q = GetActorQuat();
+	const FVector Loc = GetActorLocation();
+	const float Chassis = BoxDistance(P, Loc + Q.RotateVector(FVector(0.0f, 0.0f, 42.0f)), FVector(228.0f * BodyScale, 93.0f, 40.0f), Q);
+	const float Roof = BoxDistance(P, Loc + Q.RotateVector(FVector(-30.0f * BodyScale, 0.0f, 131.0f)), FVector(86.0f * BodyScale, 81.0f, 4.0f), Q);
+	return FMath::Min(Chassis, Roof);
+}
+
+float AFpvWarAgent::DistanceToCabin(const FVector& P) const
+{
+	const FQuat Q = GetActorQuat();
+	return BoxDistance(P, GetActorLocation() + Q.RotateVector(FVector(-20.0f * BodyScale, 0.0f, 104.0f)), FVector(105.0f * BodyScale, 79.0f, 23.0f), Q);
+}
+
+bool AFpvWarAgent::HasPhysicsAsset() const
+{
+	return Skel && Skel->GetSkeletalMeshAsset() && Skel->GetPhysicsAsset() != nullptr;
+}
+
+bool AFpvWarAgent::HasPhysicsBodies() const
+{
+	return Skel && bBodiesOn && !bRagdoll && Skel->Bodies.Num() > 0;
+}
+
+void AFpvWarAgent::SetContactBodies(bool bOn)
+{
+	if (!Skel || bRagdoll)
+	{
+		return;
+	}
+	if (bOn && !HasPhysicsAsset())
+	{
+		return;
+	}
+	const ECollisionEnabled::Type Cur = Skel->GetCollisionEnabled();
+	if (bOn && bBodiesOn && Cur == ECollisionEnabled::QueryOnly && Skel->Bodies.Num() > 0)
+	{
+		return;
+	}
+	if (!bOn && !bBodiesOn && Cur == ECollisionEnabled::NoCollision && Skel->Bodies.Num() == 0)
+	{
+		return;
+	}
+	bBodiesOn = bOn;
+	if (bOn)
+	{
+		// Query-only, every channel ignored: nothing else (drone sweeps, agent probes) sees these bodies; the director
+		// sweeps them directly. They stay kinematic and follow the animated pose.
+		SetPhysicsCollision(true);
+		Skel->SetCollisionObjectType(ECC_PhysicsBody);
+		Skel->SetCollisionResponseToAllChannels(ECR_Ignore);
+		Skel->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
+		if (Skel->Bodies.Num() == 0)
+		{
+			Skel->RecreatePhysicsState();
+		}
+		if (Skel->Bodies.Num() == 0)
+		{
+			bBodiesOn = false;
+			Skel->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		}
+	}
+	else
+	{
+		Skel->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		if (Skel->Bodies.Num() > 0)
+		{
+			Skel->RecreatePhysicsState();   // no collision = no physics state: drops the bodies
+		}
+		if (LimbChunks.Num() == 0)
+		{
+			SetPhysicsCollision(false);
+		}
+	}
+}
+
+bool AFpvWarAgent::SweepBodies(const FVector& From, const FVector& To, float Radius, FHitResult& OutHit, FName& OutBone) const
+{
+	if (!HasPhysicsBodies())
+	{
+		return false;
+	}
+	const FCollisionShape Shape = FCollisionShape::MakeSphere(FMath::Max(Radius, 0.5f));
+	const bool bStatic = FVector::DistSquared(From, To) < 1.0;
+	bool bAny = false;
+	for (int32 i = 0; i < Skel->Bodies.Num(); ++i)
+	{
+		const FBodyInstance* B = Skel->Bodies[i];
+		if (!B || !B->IsValidBodyInstance())
+		{
+			continue;
+		}
+		if (B->BodySetup.IsValid() && Skel->IsBoneHiddenByName(B->BodySetup->BoneName))
+		{
+			continue;   // a limb already cut off
+		}
+		FHitResult H;
+		bool bHit = false;
+		if (bStatic)
+		{
+			bHit = B->OverlapTest(To, FQuat::Identity, Shape);
+			if (bHit)
+			{
+				H.Time = 0.0f;
+				H.ImpactPoint = To;
+				H.Location = To;
+			}
+		}
+		else
+		{
+			bHit = B->Sweep(H, From, To, FQuat::Identity, Shape, false);
+		}
+		if (bHit && (!bAny || H.Time < OutHit.Time))
+		{
+			OutHit = H;
+			OutBone = B->BodySetup.IsValid() ? B->BodySetup->BoneName : NAME_None;
+			bAny = true;
+		}
+	}
+	return bAny;
+}
+
+bool AFpvWarAgent::OverlapBodies(const FVector& P, float Radius) const
+{
+	FHitResult H;
+	FName Bone;
+	return SweepBodies(P, P, Radius, H, Bone);
+}
+
+FName AFpvWarAgent::NearestBody(const FVector& P) const
+{
+	FName Best = NAME_None;
+	float BestD = 1.0e12f;
+	for (const FBodyInstance* B : Skel->Bodies)
+	{
+		if (!B || !B->BodySetup.IsValid())
+		{
+			continue;
+		}
+		const FName N = B->BodySetup->BoneName;
+		const float D = static_cast<float>(FVector::DistSquared(Skel->GetBoneLocation(N), P));
+		if (D < BestD)
+		{
+			BestD = D;
+			Best = N;
+		}
+	}
+	return Best;
+}
+
+FName AFpvWarAgent::UpperBody() const
+{
+	// Root body = the one no constraint has as its child; the spine is its highest child.
+	const UPhysicsAsset* Pa = Skel ? Skel->GetPhysicsAsset() : nullptr;
+	if (!Pa)
+	{
+		return NAME_None;
+	}
+	FName RootBone = NAME_None;
+	for (const FBodyInstance* B : Skel->Bodies)
+	{
+		if (!B || !B->BodySetup.IsValid())
+		{
+			continue;
+		}
+		const FName N = B->BodySetup->BoneName;
+		bool bChild = false;
+		for (const FConstraintInstance* C : Skel->Constraints)
+		{
+			bChild |= C && C->ConstraintBone1 == N;
+		}
+		if (!bChild)
+		{
+			RootBone = N;
+			break;
+		}
+	}
+	FName Best = NAME_None;
+	float BestZ = -1.0e12f;
+	for (const FConstraintInstance* C : Skel->Constraints)
+	{
+		if (C && C->ConstraintBone2 == RootBone)
+		{
+			const float Z = static_cast<float>(Skel->GetBoneLocation(C->ConstraintBone1).Z);
+			if (Z > BestZ)
+			{
+				BestZ = Z;
+				Best = C->ConstraintBone1;
+			}
+		}
+	}
+	return Best;
+}
+
+bool AFpvWarAgent::StartRagdoll(bool bUpperOnly)
+{
+	if (!Skel || !HasPhysicsAsset())
+	{
+		return false;
+	}
+	if (bRagdoll)
+	{
+		return true;
+	}
+	SkelRel = bLimbBase ? LimbBaseRel : Skel->GetRelativeTransform();
+	bBodiesOn = false;
+	SetPhysicsCollision(true);
+	Skel->bPauseAnims = true;
+	Skel->SetCollisionObjectType(ECC_PhysicsBody);
+	Skel->SetCollisionResponseToAllChannels(ECR_Ignore);
+	Skel->SetCollisionResponseToChannel(ECC_WorldStatic, ECR_Block);
+	Skel->SetCollisionResponseToChannel(ECC_WorldDynamic, ECR_Block);
+	// Physics only: the ragdoll lands on the world but never blocks the drone's or the agents' traces.
+	Skel->SetCollisionEnabled(ECollisionEnabled::PhysicsOnly);
+	if (Skel->Bodies.Num() == 0)
+	{
+		Skel->RecreatePhysicsState();
+	}
+	if (Skel->Bodies.Num() == 0)
+	{
+		Skel->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		return false;
+	}
+	Skel->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones;
+	Skel->bComponentUseFixedSkelBounds = false;
+	const FName UpperBone = bUpperOnly ? UpperBody() : NAME_None;
+	if (UpperBone != NAME_None)
+	{
+		// Seated: slump from the waist up, legs stay in the car.
+		Skel->SetAllBodiesBelowSimulatePhysics(UpperBone, true, true);
+	}
+	else
+	{
+		Skel->SetSimulatePhysics(true);
+		Skel->SetAllBodiesSimulatePhysics(true);
+	}
+	Skel->WakeAllRigidBodies();
+	Skel->bBlendPhysics = true;
+	bRagdoll = true;
+	// Limbs already cut off (hidden) come free instead of dangling.
+	for (const FName& B : SeveredLimbBones)
+	{
+		if (Skel->FindConstraintIndex(B) != INDEX_NONE)
+		{
+			Skel->BreakConstraint(FVector::ZeroVector, Skel->GetBoneLocation(B), B);
+		}
+	}
+	return true;
+}
+
+void AFpvWarAgent::TipOver(const FVector& Dir)
+{
+	// AnimateWreck pitches the body back (toward -X): face against the push so the fall goes along it.
+	bFallFallback = true;
+	const FVector D = Dir.GetSafeNormal2D();
+	if (!D.IsNearlyZero())
+	{
+		SetActorRotation(FRotator(0.0f, static_cast<float>((-D).Rotation().Yaw), 0.0f));
+	}
+	WreckFall = 0.0f;
+}
+
+bool AFpvWarAgent::SliceAndRagdoll(FName Bone, const FVector& Point, const FVector& DroneVel)
+{
+	bFallFallback = false;
+	SeveredJoint = NAME_None;
+	if (!StartRagdoll(Vehicle.IsValid()))
+	{
+		static TSet<FString> Logged;
+		const FString Who = Skel && Skel->GetSkeletalMeshAsset() ? Skel->GetSkeletalMeshAsset()->GetName() : FString(TEXT("primitive person"));
+		if (!Logged.Contains(Who))
+		{
+			Logged.Add(Who);
+			UE_LOG(LogTemp, Warning, TEXT("FPV war: %s has no physics asset: blade kill falls back to a tip-over (no ragdoll / sever)"), *Who);
+		}
+		TipOver(DroneVel);
+		return false;
+	}
+	if (Bone == NAME_None || Skel->GetBoneIndex(Bone) == INDEX_NONE || !Skel->GetBodyInstance(Bone))
+	{
+		Bone = NearestBody(Point);
+	}
+	// Sever where it was hit: the hit bone's joint, else the nearest parent that has one, else (root body hit) the
+	// root's child joint closest to the cut.
+	FName Joint = NAME_None;
+	for (FName B = Bone; B != NAME_None; B = Skel->GetParentBone(B))
+	{
+		if (Skel->FindConstraintIndex(B) != INDEX_NONE)
+		{
+			Joint = B;
+			break;
+		}
+	}
+	if (Joint == NAME_None)
+	{
+		float BestD = 1.0e12f;
+		for (const FConstraintInstance* C : Skel->Constraints)
+		{
+			if (C && C->ConstraintBone2 == Bone)
+			{
+				const float D = static_cast<float>(FVector::DistSquared(Skel->GetBoneLocation(C->ConstraintBone1), Point));
+				if (D < BestD)
+				{
+					BestD = D;
+					Joint = C->JointName;
+				}
+			}
+		}
+	}
+	const FVector RootLoc = Skel->GetBoneLocation(Skel->GetBoneName(0));
+	// Whole body: shoved along the drone's line (about a tenth of its speed), so it falls / spins with the hit.
+	Skel->AddImpulseToAllBodiesBelow(DroneVel * 0.10f, NAME_None, true, true);
+	if (Joint != NAME_None)
+	{
+		const FBodyInstance* Limb = Skel->GetBodyInstance(Joint);
+		const float Mass = Limb ? FMath::Clamp(Limb->GetBodyMass(), 0.5f, 40.0f) : 4.0f;
+		// The cut piece takes ~35 % of the drone's velocity (kg cm/s), at the point of contact (spins it).
+		Skel->BreakConstraint(DroneVel * 0.35f * Mass, Point, Joint);
+		SeveredJoint = Joint;
+	}
+	UE_LOG(LogTemp, Log, TEXT("FPV war: blade cut %s at bone %s -> severed joint %s (%.0f km/h)%s"), *GetName(), *Bone.ToString(),
+		*Joint.ToString(), DroneVel.Size() * 0.036f, Vehicle.IsValid() ? TEXT(", seated") : TEXT(""));
+	(void)RootLoc;
+	return Joint != NAME_None;
+}
+
+void AFpvWarAgent::BlastRagdoll(const FVector& Origin, float Radius, float Strength)
+{
+	bFallFallback = false;
+	if (!StartRagdoll(Vehicle.IsValid()))
+	{
+		TipOver(GetActorLocation() - Origin);
+		return;
+	}
+	// From slightly below the blast: thrown up and out.
+	Skel->AddRadialImpulse(Origin - FVector(0.0f, 0.0f, 120.0f), Radius, Strength, RIF_Linear, true);
+}
+
+bool AFpvWarAgent::IsSeveredJointBroken() const
+{
+	if (!Skel || SeveredJoint == NAME_None)
+	{
+		return false;
+	}
+	const int32 I = Skel->FindConstraintIndex(SeveredJoint);
+	return Skel->Constraints.IsValidIndex(I) && Skel->Constraints[I] && Skel->Constraints[I]->IsTerminated();
+}
+
+void AFpvWarAgent::ClearRagdoll()
+{
+	bFallFallback = false;
+	bInjured = false;
+	SeveredJoint = NAME_None;
+	ClearLimbs();
+	if (!Skel)
+	{
+		return;
+	}
+	if (bRagdoll)
+	{
+		Skel->SetAllBodiesSimulatePhysics(false);
+		Skel->SetSimulatePhysics(false);
+		Skel->bBlendPhysics = false;
+		Skel->AttachToComponent(Body, FAttachmentTransformRules::KeepRelativeTransform);
+		Skel->SetRelativeTransform(SkelRel);
+		Skel->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::OnlyTickPoseWhenRendered;
+		Skel->bComponentUseFixedSkelBounds = true;
+		Skel->bPauseAnims = false;
+		bRagdoll = false;
+	}
+	if (Skel->GetCollisionEnabled() != ECollisionEnabled::NoCollision || Skel->Bodies.Num() > 0)
+	{
+		Skel->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		Skel->SetCollisionResponseToAllChannels(ECR_Ignore);
+		Skel->RecreatePhysicsState();   // fresh bodies / constraints next time
+	}
+	bBodiesOn = false;
+	SetPhysicsCollision(false);
+}
+
+void AFpvWarAgent::SetHostGlass(bool bHostCar)
+{
+	bGlassBroken = false;
+	if (bHostCar && KitGlassMat && !MidHostGlass)
+	{
+		MidHostGlass = UMaterialInstanceDynamic::Create(KitGlassMat, this);
+		MidHostGlass->SetVectorParameterValue(TEXT("Color"), FLinearColor(0.42f, 0.52f, 0.58f, 1.0f));
+		MidHostGlass->SetScalarParameterValue(TEXT("Opacity"), 0.28f);
+	}
+	for (UStaticMeshComponent* C : GlassParts)
+	{
+		if (C)
+		{
+			C->SetVisibility(true);
+			C->SetMaterial(0, (bHostCar && MidHostGlass) ? static_cast<UMaterialInterface*>(MidHostGlass) : static_cast<UMaterialInterface*>(MidGlass));
+		}
+	}
+}
+
+void AFpvWarAgent::BreakGlass()
+{
+	bGlassBroken = true;
+	for (UStaticMeshComponent* C : GlassParts)
+	{
+		if (C)
+		{
+			C->SetVisibility(false);
+		}
+	}
 }
 
 // =============================================================================================
@@ -1030,6 +1477,8 @@ void AFpvWarAgent::ApplyNpcTints(const FLinearColor& Hair, const FLinearColor& T
 	}
 	MidNpc->SetVectorParameterValue(TEXT("HairTint"), Hair);
 	MidNpc->SetVectorParameterValue(TEXT("TopTint"), Top);
+	TopTint = Top;
+	BottomTint = Bottom;
 	MidNpc->SetVectorParameterValue(TEXT("BottomTint"), Bottom);
 	MidNpc->SetVectorParameterValue(TEXT("SkinTint"), Skin);
 	MidNpc->SetScalarParameterValue(TEXT("Burnt"), 0.0f);
@@ -1428,10 +1877,16 @@ void AFpvWarFx::Fire(const FVector& Location, EFpvWarFxStyle InStyle, int32 Seed
 	Age = 0.0f;
 	SetActorLocation(Location);
 	const bool bBoom = Style == EFpvWarFxStyle::Explosion;
-	const int32 NumDebris = bBoom ? Debris.Num() : (Style == EFpvWarFxStyle::Thud ? 8 : 6);
-	const int32 NumSparks = bBoom ? Sparks.Num() : (Style == EFpvWarFxStyle::Collateral ? 16 : 8);
+	const bool bSmall = Style == EFpvWarFxStyle::Cut || Style == EFpvWarFxStyle::Glass;
+	const int32 NumDebris = bBoom ? Debris.Num() : (Style == EFpvWarFxStyle::Thud ? 8 : (Style == EFpvWarFxStyle::Glass ? 14 : (Style == EFpvWarFxStyle::Cut ? 10 : 6)));
+	const int32 NumSparks = bBoom ? Sparks.Num() : (Style == EFpvWarFxStyle::Collateral ? 16 : (Style == EFpvWarFxStyle::Cut ? 10 : 8));
 	const int32 NumSmoke = bBoom ? Smoke.Num() : (Style == EFpvWarFxStyle::Thud ? 2 : 0);
-	Life = bBoom ? 3.0f : 1.4f;
+	Life = bBoom ? 3.0f : (bSmall ? 1.1f : 1.4f);
+	if (DebrisMid)
+	{
+		DebrisMid->SetVectorParameterValue(TEXT("Color"), Style == EFpvWarFxStyle::Cut ? FLinearColor(0.16f, 0.006f, 0.004f, 1.0f)
+			: (Style == EFpvWarFxStyle::Glass ? FLinearColor(0.55f, 0.65f, 0.72f, 1.0f) : Charcoal));
+	}
 
 	DebrisBits.Reset();
 	SparkBits.Reset();
@@ -1443,8 +1898,8 @@ void AFpvWarFx::Fire(const FVector& Location, EFpvWarFxStyle InStyle, int32 Seed
 		{
 			const FVector Dir = (Rng.VRand() + FVector(0.0f, 0.0f, 0.9f)).GetSafeNormal();
 			B.Pos = Location;
-			B.Vel = Dir * Rng.FRandRange(bBoom ? 500.0f : 200.0f, bBoom ? 1700.0f : 600.0f);
-			B.Size = FVector(Rng.FRandRange(5.0f, bBoom ? 24.0f : 9.0f), Rng.FRandRange(4.0f, bBoom ? 18.0f : 7.0f), Rng.FRandRange(2.0f, 8.0f));
+			B.Vel = Dir * Rng.FRandRange(bBoom ? 500.0f : 200.0f, bBoom ? 1700.0f : 600.0f) * (bSmall ? 0.75f : 1.0f);
+			B.Size = FVector(Rng.FRandRange(5.0f, bBoom ? 24.0f : 9.0f), Rng.FRandRange(4.0f, bBoom ? 18.0f : 7.0f), Rng.FRandRange(2.0f, 8.0f)) * (bSmall ? 0.5f : 1.0f);
 			B.Rot = FRotator(Rng.FRandRange(0.0f, 360.0f), Rng.FRandRange(0.0f, 360.0f), 0.0f);
 			B.Spin = FRotator(Rng.FRandRange(-720.0f, 720.0f), Rng.FRandRange(-720.0f, 720.0f), Rng.FRandRange(-720.0f, 720.0f));
 			B.Life = Rng.FRandRange(1.2f, Life);
@@ -1497,11 +1952,13 @@ void AFpvWarFx::Fire(const FVector& Location, EFpvWarFxStyle InStyle, int32 Seed
 	if (SparkMid)
 	{
 		const FLinearColor SparkColor = Style == EFpvWarFxStyle::Collateral ? FLinearColor(1.0f, 0.05f, 0.03f, 1.0f)
-			: (Style == EFpvWarFxStyle::Thud ? FLinearColor(1.0f, 0.55f, 0.2f, 1.0f) : FLinearColor(1.0f, 0.62f, 0.12f, 1.0f));
+			: (Style == EFpvWarFxStyle::Thud ? FLinearColor(1.0f, 0.55f, 0.2f, 1.0f)
+			: (Style == EFpvWarFxStyle::Cut ? FLinearColor(0.55f, 0.02f, 0.01f, 1.0f)
+			: (Style == EFpvWarFxStyle::Glass ? FLinearColor(0.8f, 0.9f, 1.0f, 1.0f) : FLinearColor(1.0f, 0.62f, 0.12f, 1.0f))));
 		SparkMid->SetVectorParameterValue(TEXT("Color"), SparkColor);
 		if (bGlowMaterial)
 		{
-			SparkMid->SetScalarParameterValue(TEXT("Intensity"), Style == EFpvWarFxStyle::Thud ? 4.0f : 12.0f);
+			SparkMid->SetScalarParameterValue(TEXT("Intensity"), Style == EFpvWarFxStyle::Thud ? 4.0f : (Style == EFpvWarFxStyle::Cut ? 1.6f : (Style == EFpvWarFxStyle::Glass ? 3.0f : 12.0f)));
 			SparkMid->SetScalarParameterValue(TEXT("PulseSpeed"), 0.0f);
 		}
 	}
@@ -1529,7 +1986,7 @@ void AFpvWarFx::Tick(float DeltaSeconds)
 	const bool bBoom = Style == EFpvWarFxStyle::Explosion;
 	const float FlashLife = bBoom ? 0.55f : 0.22f;
 	const float FA = FMath::Clamp(1.0f - Age / FlashLife, 0.0f, 1.0f);
-	Flash->SetVisibility(FA > 0.0f && Style != EFpvWarFxStyle::Thud);
+	Flash->SetVisibility(FA > 0.0f && Style != EFpvWarFxStyle::Thud && Style != EFpvWarFxStyle::Cut && Style != EFpvWarFxStyle::Glass);
 	if (FA > 0.0f)
 	{
 		const float MaxSize = bBoom ? 620.0f : 190.0f;
@@ -1868,6 +2325,14 @@ void AFpvWarDirector::ReleaseAgent(AFpvWarAgent* Agent)
 	Agent->RoadPath.Reset();
 	Agent->Waypoints.Reset();
 	Agent->WaypointRooms.Reset();
+	Agent->ClearRagdoll();
+	if (Agent->bHost || Agent->Driver.IsValid())
+	{
+		Agent->SetHostGlass(false);
+	}
+	Agent->bHost = false;
+	Agent->Vehicle.Reset();
+	Agent->Driver.Reset();
 	Agent->SetActorHiddenInGame(true);
 	Active.Remove(Agent);
 	if (Target.Get() == Agent)
@@ -2175,6 +2640,11 @@ bool AFpvWarDirector::PlaceAgent(AFpvWarAgent* Agent, const FVector& Center, flo
 
 bool AFpvWarDirector::SpawnTarget(const FVector& From, float MinR, float MaxR)
 {
+	if (TargetKind == EFpvWarKind::Person && Roads.IsValid() && !bNpcShotMode && (ForcedKind == 3 || (ForcedKind < 0 && Rng.FRand() < 0.3f))
+		&& SpawnDriverTarget(From, MinR, MaxR))
+	{
+		return true;   // the target is sitting in a car
+	}
 	AFpvWarAgent* A = TakeAgent(TargetKind);
 	if (!A)
 	{
@@ -2313,6 +2783,7 @@ void AFpvWarDirector::BuildContract()
 	FailFlash = 0.0f;
 	KillFlash = 0.0f;
 	Score = 0;
+	Injured = 0;
 	Kills = 0;
 	Streak = 0;
 	BestStreak = 0;
@@ -2402,7 +2873,9 @@ void AFpvWarDirector::BuildContract()
 		FMemory::Memzero(DbgBld, sizeof(DbgBld));
 	}
 
-	TargetKind = bNpcShotMode ? EFpvWarKind::Person : static_cast<EFpvWarKind>(Rng.RandRange(0, 2));
+	ParseForcedKind();
+	EndBlastCam();
+	TargetKind = bNpcShotMode ? EFpvWarKind::Person : PickKind(static_cast<EFpvWarKind>(Rng.RandRange(0, 2)));
 	LastKind = TargetKind;
 	if (!SpawnAnyTarget(SpawnPoint, 11000.0f, 23000.0f) && !SpawnTarget(SpawnPoint, 4000.0f, 42000.0f) && !SpawnTarget(SpawnPoint, 1500.0f, 60000.0f))
 	{
@@ -2475,8 +2948,9 @@ void AFpvWarDirector::FireFx(const FVector& Location, EFpvWarFxStyle Style)
 	}
 }
 
-void AFpvWarDirector::OnKill(AFpvWarAgent* Agent, const FVector& Point, bool bBladeTip)
+void AFpvWarDirector::OnKill(AFpvWarAgent* Agent, const FVector& Point, bool bBladeTip, bool bDetonation, FName Bone)
 {
+	bBladeTip = bBladeTip && !bDetonation;
 	AFpvDronePawn* P = Pawn.Get();
 	if (!P || !Agent)
 	{
@@ -2494,23 +2968,47 @@ void AFpvWarDirector::OnKill(AFpvWarAgent* Agent, const FVector& Point, bool bBl
 	TimeLeft = FMath::Min(TimeLeft + Bonus, MaxTime);
 	LastBeepSecond = -1;
 
+	const bool bPerson = Agent->GetKind() == EFpvWarKind::Person;
 	Agent->bWreck = true;
 	Agent->bFleeing = false;
 	Agent->Speed = 0.0f;
 	Agent->WreckAge = 0.0f;
-	Agent->SetWrecked(true);
+	if (!bDetonation)
+	{
+		// Blade: a person is cut where the blade met the body and goes limp along the hit (ragdoll + sever).
+		Agent->SetWrecked(!bPerson);
+		if (bPerson)
+		{
+			Agent->SliceAndRagdoll(Bone, Point, P->GetVelocityCms());
+		}
+	}
+	if (AFpvWarAgent* Car = Agent->Vehicle.Get())
+	{
+		// Target seated in a car: the car stops (and is an ordinary wreck from now on).
+		Car->bHost = false;
+		if (!Car->bWreck)
+		{
+			Car->bWreck = true;
+			Car->Speed = 0.0f;
+			Car->WreckAge = 0.0f;
+			Car->SetWrecked(false);
+		}
+	}
 	Target.Reset();
 	if (Beacon)
 	{
 		Beacon->SetShown(false);
 	}
-	FireFx(Point, EFpvWarFxStyle::Explosion);
-	KillFlash = 1.0f;
+	if (!bDetonation)
+	{
+		FireFx(Point, bPerson ? EFpvWarFxStyle::Cut : EFpvWarFxStyle::Explosion);
+		KillFlash = bPerson ? 0.55f : 1.0f;
+		P->AddCameraKick(bPerson ? 0.6f : 1.0f);
+	}
 	P->SetSimFrozen(true);
-	P->AddCameraKick(1.0f);
 	PlayKillCue();
 
-	AddPopup(TEXT("TARGET ELIMINATED"), FLinearColor(1.0f, 0.32f, 0.08f, 1.0f), 2.6f, 1.7f);
+	AddPopup(bDetonation ? TEXT("DETONATION KILL") : TEXT("TARGET ELIMINATED"), FLinearColor(1.0f, 0.32f, 0.08f, 1.0f), 2.6f, 1.7f);
 	AddPopup(FString::Printf(TEXT("+%s"), *FText::AsNumber(Points).ToString()), FLinearColor(1.0f, 0.85f, 0.25f, 1.0f), 1.9f, 1.6f);
 	AddPopup(FString::Printf(TEXT("+%.0fs"), Bonus), FLinearColor(0.35f, 1.0f, 0.5f, 1.0f), 1.4f, 1.6f);
 	if (bBladeTip)
@@ -2521,16 +3019,16 @@ void AFpvWarDirector::OnKill(AFpvWarAgent* Agent, const FVector& Point, bool bBl
 	{
 		AddPopup(FString::Printf(TEXT("CHAIN %d   x%.2f"), Streak, GetMultiplier()), FLinearColor(0.4f, 0.85f, 1.0f, 1.0f), 1.5f, 1.7f);
 	}
-	UE_LOG(LogTemp, Log, TEXT("FPV war: KILL %d (%s) +%d at %.0f km/h, hunt %.1f s%s, chain %d"),
-		Kills, KindName(Agent->GetKind()), Points, SpeedKmh, HuntSeconds, bBladeTip ? TEXT(", precision") : TEXT(""), Streak);
+	UE_LOG(LogTemp, Log, TEXT("FPV war: KILL %d (%s, %s) +%d at %.0f km/h, hunt %.1f s%s, chain %d"),
+		Kills, KindName(Agent->GetKind()), bDetonation ? TEXT("detonation") : TEXT("blade"), Points, SpeedKmh, HuntSeconds, bBladeTip ? TEXT(", precision") : TEXT(""), Streak);
 
 	State = EFpvWarState::Strike;
-	StrikeTimer = 1.25f;
+	StrikeTimer = bDetonation ? 2.2f : 1.25f;
 	KillPoint = Point;
 
 	// Next, harder target: a different kind, somewhere new.
 	const int32 Shift = Rng.RandRange(1, 2);
-	TargetKind = bNpcShotMode ? EFpvWarKind::Person : static_cast<EFpvWarKind>((static_cast<int32>(LastKind) + Shift) % 3);
+	TargetKind = bNpcShotMode ? EFpvWarKind::Person : PickKind(static_cast<EFpvWarKind>((static_cast<int32>(LastKind) + Shift) % 3));
 	LastKind = TargetKind;
 	// The streets change with the hunt: re-roll / escalate the crowd (Varying), new hotspots.
 	ZoneCenter = Point;
@@ -2558,6 +3056,7 @@ void AFpvWarDirector::Relaunch()
 	{
 		return;
 	}
+	EndBlastCam();
 	const FVector Fwd = FRotator(0.0f, RelaunchYaw, 0.0f).Vector();
 	P->Relaunch(RelaunchLoc, RelaunchYaw, Fwd * 700.0f);
 	P->SetSimFrozen(false);
@@ -2574,6 +3073,733 @@ void AFpvWarDirector::Relaunch()
 		AddPopup(FString::Printf(TEXT("CROWD: %s"), CrowdName(CrowdLevel)), FLinearColor(0.75f, 0.85f, 0.9f, 1.0f), 1.1f, 2.0f);
 	}
 	PlayPing(true);
+}
+
+
+// ---- detonation, person-in-car targets, blast camera -------------------------------------------------
+
+void AFpvWarDirector::ParseForcedKind()
+{
+	if (bForcedKindParsed)
+	{
+		return;
+	}
+	bForcedKindParsed = true;
+	FString K;
+	if (FParse::Value(FCommandLine::Get(), TEXT("-FpvWarKind="), K))
+	{
+		K = K.ToLower();
+		ForcedKind = K == TEXT("person") ? 0 : (K == TEXT("car") ? 1 : (K == TEXT("van") ? 2 : (K == TEXT("incar") ? 3 : -1)));
+		UE_LOG(LogTemp, Log, TEXT("FPV war: -FpvWarKind=%s (forced target kind %d)"), *K, ForcedKind);
+	}
+	float M = 0.0f;
+	if (FParse::Value(FCommandLine::Get(), TEXT("-FpvBlastLethal="), M))
+	{
+		BlastLethalCm = FMath::Clamp(M, 1.0f, 60.0f) * 100.0f;
+	}
+	if (FParse::Value(FCommandLine::Get(), TEXT("-FpvBlastInjure="), M))
+	{
+		BlastInjureCm = FMath::Clamp(M, 1.0f, 100.0f) * 100.0f;
+	}
+	BlastInjureCm = FMath::Max(BlastInjureCm, BlastLethalCm);
+}
+
+EFpvWarKind AFpvWarDirector::PickKind(EFpvWarKind Rolled) const
+{
+	if (ForcedKind < 0)
+	{
+		return Rolled;
+	}
+	return ForcedKind == 1 ? EFpvWarKind::Car : (ForcedKind == 2 ? EFpvWarKind::Van : EFpvWarKind::Person);
+}
+
+bool AFpvWarDirector::IsTargetInVehicle() const
+{
+	const AFpvWarAgent* T = Target.Get();
+	return T && T->bActive && !T->bWreck && T->Vehicle.IsValid();
+}
+
+bool AFpvWarDirector::GetTargetVehicle(FVector& OutLoc, FQuat& OutRot) const
+{
+	const AFpvWarAgent* T = Target.Get();
+	const AFpvWarAgent* Car = (T && T->bActive && !T->bWreck) ? T->Vehicle.Get() : nullptr;
+	if (!Car)
+	{
+		return false;
+	}
+	OutLoc = Car->GetActorLocation();
+	OutRot = Car->GetActorQuat();
+	return true;
+}
+
+FString AFpvWarDirector::GetTargetHint() const
+{
+	const AFpvWarAgent* T = Target.Get();
+	if (!T || !T->bActive || T->bWreck)
+	{
+		return FString();
+	}
+	if (T->GetKind() != EFpvWarKind::Person)
+	{
+		return TEXT("VEHICLE: DETONATE ONLY");
+	}
+	if (T->Vehicle.IsValid())
+	{
+		return TEXT("PERSON IN CAR: BLADE IN THROUGH THE WINDOW, OR DETONATE");
+	}
+	return TEXT("PERSON: BLADE CONTACT OR DETONATE");
+}
+
+static int32 FpvLimbClass(FName Bone)
+{
+	// 0 head / neck / torso, 1 arm, 2 leg.
+	FString N = Bone.ToString().ToLower();
+	N = N.Replace(TEXT("armature"), TEXT(""));   // "pelvis_Armature" etc. must not read as "arm"
+	static const TCHAR* Legs[] = { TEXT("leg"), TEXT("thigh"), TEXT("calf"), TEXT("knee"), TEXT("foot"), TEXT("toe"), TEXT("ankle"), TEXT("shin") };
+	static const TCHAR* Arms[] = { TEXT("arm"), TEXT("hand"), TEXT("elbow"), TEXT("wrist"), TEXT("finger"), TEXT("thumb") };
+	for (const TCHAR* K : Legs)
+	{
+		if (N.Contains(K))
+		{
+			return 2;
+		}
+	}
+	for (const TCHAR* K : Arms)
+	{
+		if (N.Contains(K))
+		{
+			return 1;
+		}
+	}
+	return 0;
+}
+
+static int32 FpvBoneSide(FName Bone)
+{
+	// -1 left, 1 right, 0 unknown, from the name: Left / Right words or an L / R token (J_Bip_L_, Bip01-R-, _l, .R).
+	const FString N = Bone.ToString().ToLower();
+	if (N.Contains(TEXT("left")))
+	{
+		return -1;
+	}
+	if (N.Contains(TEXT("right")))
+	{
+		return 1;
+	}
+	TArray<FString> Tok;
+	FString Cur;
+	for (TCHAR Ch : N)
+	{
+		if (FChar::IsAlnum(Ch))
+		{
+			Cur.AppendChar(Ch);
+		}
+		else if (!Cur.IsEmpty())
+		{
+			Tok.Add(Cur);
+			Cur.Reset();
+		}
+	}
+	if (!Cur.IsEmpty())
+	{
+		Tok.Add(Cur);
+	}
+	for (const FString& T : Tok)
+	{
+		if (T == TEXT("l"))
+		{
+			return -1;
+		}
+		if (T == TEXT("r"))
+		{
+			return 1;
+		}
+	}
+	return 0;
+}
+
+int32 AFpvWarAgent::LimbOf(FName Bone) const
+{
+	const int32 Cls = Bone == NAME_None ? 0 : FpvLimbClass(Bone);
+	if (Cls == 0)
+	{
+		return -1;
+	}
+	int32 Side = FpvBoneSide(Bone);
+	if (Side == 0)
+	{
+		const FVector L = Skel ? Skel->GetBoneLocation(Bone) : GetActorLocation();
+		Side = FVector::DotProduct(L - GetActorLocation(), GetActorRightVector()) < 0.0 ? -1 : 1;
+	}
+	return (Cls == 2 ? 2 : 0) + (Side < 0 ? 0 : 1);
+}
+
+bool AFpvWarAgent::IsBoneSevered(FName Bone) const
+{
+	return Skel && Bone != NAME_None && Skel->GetBoneIndex(Bone) != INDEX_NONE && Skel->IsBoneHiddenByName(Bone);
+}
+
+float AFpvWarAgent::GetMoveScale() const
+{
+	float K = (LimbMask & 12) != 0 ? 0.3f : 1.0f;
+	if (StaggerTimer > 0.0f)
+	{
+		K *= 0.15f;
+	}
+	return K;
+}
+
+FName AFpvWarAgent::FindBodyBone(int32 WantLimb) const
+{
+	if (!Skel)
+	{
+		return NAME_None;
+	}
+	// WantLimb -1: head (else the highest torso body); 0..3: that limb's highest body (upper arm / thigh).
+	FName Best = NAME_None;
+	float BestZ = -1.0e9f;
+	for (const FBodyInstance* B : Skel->Bodies)
+	{
+		if (!B || !B->BodySetup.IsValid())
+		{
+			continue;
+		}
+		const FName N = B->BodySetup->BoneName;
+		if (Skel->IsBoneHiddenByName(N) || LimbOf(N) != WantLimb)
+		{
+			continue;
+		}
+		const float Z = static_cast<float>(Skel->GetBoneLocation(N).Z) + (WantLimb < 0 && N.ToString().ToLower().Contains(TEXT("head")) ? 1.0e6f : 0.0f);
+		if (Z > BestZ)
+		{
+			BestZ = Z;
+			Best = N;
+		}
+	}
+	return Best;
+}
+
+bool AFpvWarAgent::SeverLimb(FName Bone, const FVector& Point, const FVector& DroneVel)
+{
+	const int32 Limb = LimbOf(Bone);
+	if (!Skel || Limb < 0 || Skel->GetBoneIndex(Bone) == INDEX_NONE)
+	{
+		return true;
+	}
+	if (!bLimbBase)
+	{
+		LimbBaseRel = Skel->GetRelativeTransform();
+		bLimbBase = true;
+	}
+	// The cut-off piece: from the hit bone to the far end of its chain (hand / toes).
+	const FVector A = Skel->GetBoneLocation(Bone);
+	FVector End = A;
+	float Far = 0.0f;
+	for (int32 i = 0; i < Skel->GetNumBones(); ++i)
+	{
+		const FName N = Skel->GetBoneName(i);
+		if (N != Bone && Skel->BoneIsChildOf(N, Bone))
+		{
+			const FVector L = Skel->GetBoneLocation(N);
+			const float D = static_cast<float>(FVector::Dist(L, A));
+			if (D > Far)
+			{
+				Far = D;
+				End = L;
+			}
+		}
+	}
+	if (Far < 8.0f)
+	{
+		const FName Parent = Skel->GetParentBone(Bone);
+		const FVector Dir = Parent != NAME_None ? (A - Skel->GetBoneLocation(Parent)).GetSafeNormal() : FVector(0.0f, 0.0f, -1.0f);
+		End = A + Dir * 14.0f;
+	}
+	const float Len = FMath::Clamp(static_cast<float>(FVector::Dist(A, End)), 8.0f, 120.0f);
+	Skel->HideBoneByName(Bone, EPhysBodyOp::PBO_None);
+	SeveredLimbBones.AddUnique(Bone);
+	LimbMask |= static_cast<uint8>(1 << Limb);
+	++LimbsLost;
+	SpawnLimbChunk(A, A + (End - A).GetSafeNormal() * Len, Limb >= 2 ? BottomTint : TopTint, DroneVel, FMath::Clamp(Len * (Limb >= 2 ? 0.16f : 0.13f), 5.0f, 15.0f));
+	// Hit reaction: stagger, flinch away from the hit.
+	StaggerTimer = 0.7f;
+	const FVector Push = DroneVel.GetSafeNormal2D();
+	AddActorWorldOffset(Push * 20.0f);
+	const bool bBothLegs = (LimbMask & 12) == 12;
+	UE_LOG(LogTemp, Log, TEXT("FPV war: limb cut %s at bone %s (limb %d, %d/3%s)"), *GetName(), *Bone.ToString(), Limb, LimbsLost, bBothLegs ? TEXT(", both legs") : TEXT(""));
+	(void)Point;
+	return LimbsLost >= 3 || bBothLegs;
+}
+
+void AFpvWarAgent::SpawnLimbChunk(const FVector& From, const FVector& To, const FLinearColor& Color, const FVector& DroneVel, float Thick)
+{
+	if (!KitCylinder || !GetWorld())
+	{
+		return;
+	}
+	SetPhysicsCollision(true);
+	UStaticMeshComponent* C = NewObject<UStaticMeshComponent>(this);
+	C->SetStaticMesh(KitCylinder);
+	C->SetMobility(EComponentMobility::Movable);
+	C->SetCastShadow(true);
+	C->SetCanEverAffectNavigation(false);
+	C->SetGenerateOverlapEvents(false);
+	if (KitLit)
+	{
+		UMaterialInstanceDynamic* Mid = UMaterialInstanceDynamic::Create(KitLit, C);
+		Mid->SetVectorParameterValue(TEXT("Color"), Color);
+		C->SetMaterial(0, Mid);
+	}
+	C->SetCollisionObjectType(ECC_PhysicsBody);
+	C->SetCollisionResponseToAllChannels(ECR_Ignore);
+	C->SetCollisionResponseToChannel(ECC_WorldStatic, ECR_Block);
+	C->SetCollisionResponseToChannel(ECC_WorldDynamic, ECR_Block);
+	C->SetCollisionEnabled(ECollisionEnabled::PhysicsOnly);
+	const FVector Axis = (To - From).GetSafeNormal();
+	C->SetWorldLocationAndRotation((From + To) * 0.5f, FRotationMatrix::MakeFromZ(Axis.IsNearlyZero() ? FVector::UpVector : Axis).ToQuat());
+	C->SetWorldScale3D(FVector(Thick / 100.0f, Thick / 100.0f, FVector::Dist(From, To) / 100.0f));
+	C->RegisterComponent();
+	C->SetSimulatePhysics(true);
+	C->SetMassOverrideInKg(NAME_None, 4.0f, true);
+	C->AddImpulse(DroneVel * 0.3f + FVector(0.0f, 0.0f, 220.0f), NAME_None, true);
+	C->AddAngularImpulseInDegrees(FVector(FMath::FRandRange(-1.0f, 1.0f), FMath::FRandRange(-1.0f, 1.0f), FMath::FRandRange(-1.0f, 1.0f)) * 900.0f, NAME_None, true);
+	LimbChunks.Add(C);
+}
+
+void AFpvWarAgent::ApplyLimp(float Dt, float SpeedCms)
+{
+	StaggerTimer = FMath::Max(0.0f, StaggerTimer - Dt);
+	FRotator Add = FRotator::ZeroRotator;
+	FVector Off = FVector::ZeroVector;
+	if ((LimbMask & 12) != 0)
+	{
+		// One leg: a hard, uneven hop-limp that follows the (slowed) walk.
+		LimpPhase = FMath::Fmod(LimpPhase + (1.5f + SpeedCms / 25.0f) * Dt, 2.0f * PI);
+		const float S = FMath::Sin(LimpPhase);
+		Add.Roll += ((LimbMask & 4) != 0 ? -1.0f : 1.0f) * (5.0f + 6.0f * FMath::Max(0.0f, S));
+		Off.Z -= 8.0f * FMath::Max(0.0f, S);
+	}
+	if (StaggerTimer > 0.0f)
+	{
+		const float K = StaggerTimer / 0.7f;
+		Add.Pitch += 16.0f * K * FMath::Sin(K * PI);
+		Add.Roll += 7.0f * K * FMath::Sin(StaggerTimer * 30.0f);
+	}
+	const FQuat Q = Add.Quaternion() * LimbBaseRel.GetRotation();
+	Skel->SetRelativeTransform(FTransform(Q, LimbBaseRel.GetLocation() + Off, LimbBaseRel.GetScale3D()));
+}
+
+void AFpvWarAgent::SetPhysicsCollision(bool bOn)
+{
+	if (bOn)
+	{
+		TInlineComponentArray<UPrimitiveComponent*> Prims(this);
+		for (UPrimitiveComponent* Pc : Prims)
+		{
+			if (Pc && Pc != Skel && !LimbChunks.Contains(Pc) && Pc->BodyInstance.GetCollisionEnabled(false) != ECollisionEnabled::NoCollision)
+			{
+				Pc->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+			}
+		}
+	}
+	if (GetActorEnableCollision() != bOn)
+	{
+		SetActorEnableCollision(bOn);
+	}
+}
+
+void AFpvWarAgent::ClearLimbs()
+{
+	for (UStaticMeshComponent* C : LimbChunks)
+	{
+		if (C)
+		{
+			C->DestroyComponent();
+		}
+	}
+	LimbChunks.Reset();
+	if (Skel)
+	{
+		for (const FName& B : SeveredLimbBones)
+		{
+			if (Skel->GetBoneIndex(B) != INDEX_NONE)
+			{
+				Skel->UnHideBoneByName(B);
+			}
+		}
+		if (bLimbBase && !bRagdoll)
+		{
+			Skel->SetRelativeTransform(LimbBaseRel);
+		}
+	}
+	SeveredLimbBones.Reset();
+	LimbMask = 0;
+	LimbsLost = 0;
+	StaggerTimer = 0.0f;
+	LimpPhase = 0.0f;
+	bLimbBase = false;
+}
+
+bool AFpvWarAgent::IsRagdollSimulating() const
+{
+	if (!bRagdoll || !Skel || Skel->Bodies.Num() == 0)
+	{
+		return false;
+	}
+	for (const FBodyInstance* B : Skel->Bodies)
+	{
+		if (B && B->IsInstanceSimulatingPhysics())
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+bool AFpvWarDirector::LimbHit(AFpvWarAgent* A, const FVector& Point, FName Bone, bool bCivilian)
+{
+	AFpvDronePawn* P = Pawn.Get();
+	if (!A || !P || A->GetKind() != EFpvWarKind::Person || Bone == NAME_None || A->LimbOf(Bone) < 0)
+	{
+		return false;
+	}
+	const FVector V = P->GetVelocityCms();
+	const bool bLethal = A->SeverLimb(Bone, Point, V);
+	FireFx(Point, EFpvWarFxStyle::Cut);
+	RecentSounds.Add(FpvSynth::Play(this, { FpvSynth::Noise(0.0f, 0.09f, 0.35f, 28.0f, 0.15f), FpvSynth::Sweep(420.0f, 140.0f, 0.0f, 0.12f, 0.18f, 18.0f) }, 0.7f));
+	if (bLethal)
+	{
+		return false;   // third sever / both legs: the kill path ragdolls it
+	}
+	A->bFleeing = true;
+	A->PanicTimer = 3.0f;
+	if (!bCivilian)
+	{
+		Score += LimbScore;
+		AddPopup(FString::Printf(TEXT("LIMB HIT %d/3  +%d"), A->GetLimbsLost(), LimbScore), FLinearColor(1.0f, 0.55f, 0.2f, 1.0f), 1.3f, 1.4f);
+		// The quad glances off the body and keeps flying: back along its line at a quarter of the speed, a little up.
+		P->KnockBack(-V.GetSafeNormal() * V.Size() * 0.25f + FVector(0.0f, 0.0f, 250.0f));
+		InvulnTimer = FMath::Max(InvulnTimer, 0.6f);
+	}
+	return true;
+}
+
+void AFpvWarDirector::ResolveBladeHit(AFpvWarAgent* A, const FVector& Point, FName Bone, bool bTip)
+{
+	if (State == EFpvWarState::Ready)
+	{
+		State = EFpvWarState::Hunting;
+	}
+	if (LimbHit(A, Point, Bone, false))
+	{
+		return;
+	}
+	OnKill(A, Point, bTip, false, Bone);
+}
+
+FVector AFpvWarAgent::GetBonePoint(FName Bone) const
+{
+	return Skel && Bone != NAME_None ? Skel->GetBoneLocation(Bone) : GetBodyCenter();
+}
+
+bool AFpvWarDirector::GetTargetLimbPoint(int32 Limb, FVector& Out) const
+{
+	const AFpvWarAgent* T = Target.Get();
+	if (!T || T->GetKind() != EFpvWarKind::Person || !T->HasPhysicsBodies())
+	{
+		return false;
+	}
+	const FName B = T->FindBodyBone(Limb);
+	if (B == NAME_None)
+	{
+		return false;
+	}
+	Out = T->GetBonePoint(B);
+	return true;
+}
+
+bool AFpvWarDirector::IsDetonatorLive() const
+{
+	const AFpvDronePawn* P = Pawn.Get();
+	return P && !bPendingBuild && State == EFpvWarState::Hunting && HuntSeconds >= DetonateSafety && InvulnTimer <= 0.0f
+		&& !P->IsSimFrozen() && (P->IsArmed() || P->HasDemoBlade());
+}
+
+void AFpvWarDirector::PlaceDriver(AFpvWarAgent* A)
+{
+	const AFpvWarAgent* Car = A ? A->Vehicle.Get() : nullptr;
+	if (!Car)
+	{
+		return;
+	}
+	// Driver's seat (left, or right on left-hand-traffic maps), head just under the roof; the legs are inside the body.
+	const FTransform Xf = Car->GetActorTransform();
+	const float SeatY = Roads.bLeftHand ? 40.0f : -40.0f;
+	const FVector Loc = Xf.TransformPosition(FVector(8.0f, SeatY, 124.0f - A->GetHeight()));
+	A->SetActorLocationAndRotation(Loc, Car->GetActorRotation());
+	A->Heading = static_cast<float>(Car->GetActorRotation().Yaw);
+}
+
+bool AFpvWarDirector::SpawnDriverTarget(const FVector& From, float MinR, float MaxR)
+{
+	AFpvWarAgent* Car = TakeAgent(EFpvWarKind::Car);
+	if (!Car)
+	{
+		return false;
+	}
+	if (!PlaceOnRoad(Car, From, MinR, MaxR, MinR * 0.85f) && !PlaceOnRoad(Car, From, MinR * 0.5f, MaxR * 1.5f, MinR * 0.5f))
+	{
+		ReleaseAgent(Car);
+		return false;
+	}
+	AFpvWarAgent* A = TakeAgent(EFpvWarKind::Person);
+	if (!A)
+	{
+		ReleaseAgent(Car);
+		return false;
+	}
+	InitAgentCommon(A, Car->GetActorLocation(), static_cast<float>(Car->GetActorRotation().Yaw), FVector::UpVector);
+	A->Vehicle = Car;
+	A->Speed = 0.0f;
+	A->Cruise = 0.0f;
+	A->bTarget = true;
+	A->SetTargetLook(true, bAnime);
+	Car->bHost = true;
+	Car->Driver = A;
+	Car->SetHostGlass(true);
+	Car->Cruise = Rng.FRandRange(450.0f, 700.0f);
+	Car->Speed = FMath::Min(Car->Speed, Car->Cruise);
+	PlaceDriver(A);
+	Target = A;
+	ZoneCenter = A->GetActorLocation();
+	if (Beacon)
+	{
+		Beacon->SetShown(true);
+	}
+	UE_LOG(LogTemp, Log, TEXT("FPV war: target %s seated in a car at %s"), *GetTargetLabel(), *Car->GetActorLocation().ToCompactString());
+	return true;
+}
+
+void AFpvWarDirector::PlayBlastCue()
+{
+	using namespace FpvSynth;
+	RecentSounds.Add(Play(this, {
+		Noise(0.0f, 1.9f, 1.0f, 2.0f, 0.05f),
+		Noise(0.0f, 0.35f, 0.9f, 10.0f, 1.0f),
+		Sweep(70.0f, 22.0f, 0.0f, 1.5f, 1.0f, 2.2f),
+		Sweep(150.0f, 40.0f, 0.0f, 0.5f, 0.6f, 5.0f)
+	}, 1.0f));
+}
+
+void AFpvWarDirector::StartBlastCam(const FVector& At, const FVector& Dir)
+{
+	AFpvDronePawn* P = Pawn.Get();
+	UWorld* World = GetWorld();
+	APlayerController* PC = P ? Cast<APlayerController>(P->GetController()) : nullptr;
+	if (!PC || !World)
+	{
+		return;
+	}
+	// Pull back behind and above the blast (the quad is gone), clear of walls.
+	FVector Back = -Dir.GetSafeNormal2D();
+	if (Back.IsNearlyZero())
+	{
+		Back = -P->GetActorForwardVector().GetSafeNormal2D();
+	}
+	if (Back.IsNearlyZero())
+	{
+		Back = FVector(-1.0f, 0.0f, 0.0f);
+	}
+	const FVector Side = FVector::CrossProduct(Back, FVector::UpVector);
+	const FVector From = At + FVector(0.0f, 0.0f, 80.0f);
+	FVector Want = At + Back * 1500.0f + Side * 450.0f + FVector(0.0f, 0.0f, 650.0f);
+	FCollisionQueryParams Q(SCENE_QUERY_STAT(FpvBlastCam), false, P);
+	FHitResult H;
+	if (World->SweepSingleByChannel(H, From, Want, FQuat::Identity, ECC_Visibility, FCollisionShape::MakeSphere(30.0f), Q))
+	{
+		Want = From + (Want - From).GetSafeNormal() * FMath::Max(150.0f, H.Distance - 40.0f);
+	}
+	if (!BlastCam.IsValid())
+	{
+		FActorSpawnParameters Params;
+		Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		BlastCam = World->SpawnActor<ACameraActor>(ACameraActor::StaticClass(), Want, FRotator::ZeroRotator, Params);
+		if (BlastCam.IsValid())
+		{
+			BlastCam->GetCameraComponent()->SetFieldOfView(80.0f);
+			BlastCam->GetCameraComponent()->bConstrainAspectRatio = false;
+		}
+	}
+	ACameraActor* Cam = BlastCam.Get();
+	if (!Cam)
+	{
+		return;
+	}
+	BlastCamRot = (At - Want).Rotation();
+	Cam->SetActorLocationAndRotation(Want, BlastCamRot);
+	PC->SetViewTarget(Cam);
+	bBlastCam = true;
+	BlastCamAge = 0.0f;
+	if (PC->PlayerCameraManager)
+	{
+		PC->PlayerCameraManager->StartCameraFade(0.85f, 0.0f, 0.7f, FLinearColor(1.0f, 0.78f, 0.5f), false, false);
+	}
+}
+
+void AFpvWarDirector::EndBlastCam()
+{
+	if (!bBlastCam)
+	{
+		return;
+	}
+	bBlastCam = false;
+	AFpvDronePawn* P = Pawn.Get();
+	if (!P)
+	{
+		return;
+	}
+	P->SetDetonated(false);
+	if (APlayerController* PC = Cast<APlayerController>(P->GetController()))
+	{
+		if (PC->GetViewTarget() == BlastCam.Get())
+		{
+			PC->SetViewTarget(P);
+		}
+	}
+}
+
+void AFpvWarDirector::Detonate(const FVector& At)
+{
+	AFpvDronePawn* P = Pawn.Get();
+	UWorld* World = GetWorld();
+	if (!P || !World)
+	{
+		return;
+	}
+	const FVector Vel = P->GetVelocityCms();
+	if (State == EFpvWarState::Ready)
+	{
+		State = EFpvWarState::Hunting;
+	}
+	FireFx(At, EFpvWarFxStyle::Explosion);
+	PlayBlastCue();
+	KillFlash = 1.0f;
+	P->AddCameraKick(1.0f);
+	P->SetSimFrozen(true);
+	P->SetDetonated(true);
+	StartBlastCam(At, Vel);
+
+	FCollisionQueryParams Q(SCENE_QUERY_STAT(FpvWarBlast), false, P);
+	for (const TWeakObjectPtr<AActor>& A : IgnoredActors)
+	{
+		Q.AddIgnoredActor(A.Get());
+	}
+	AFpvWarAgent* KilledTarget = nullptr;
+	AFpvWarAgent* FirstCiv = nullptr;
+	int32 CivDead = 0, CivHurt = 0, VehDead = 0, PeopleDown = 0, FxLeft = 3;
+	TArray<TWeakObjectPtr<AFpvWarAgent>> Snapshot = Active;
+	for (const TWeakObjectPtr<AFpvWarAgent>& W : Snapshot)
+	{
+		AFpvWarAgent* A = W.Get();
+		if (!A || !A->bActive || A->bWreck)
+		{
+			continue;
+		}
+		const bool bPerson = A->GetKind() == EFpvWarKind::Person;
+		float D = FMath::Max(0.0f, bPerson ? static_cast<float>(FVector::Dist(A->GetBodyCenter(), At)) - 25.0f : A->DistanceTo(At));
+		if (D > BlastInjureCm)
+		{
+			continue;
+		}
+		// Walls / floors in between soak up most of it (people on other floors, behind buildings).
+		FHitResult Wall;
+		if (D > 300.0f && World->LineTraceSingleByChannel(Wall, At, A->GetBodyCenter(), ECC_WorldStatic, Q))
+		{
+			D *= 2.0f;
+		}
+		if (D > BlastInjureCm)
+		{
+			continue;
+		}
+		const bool bLethal = D <= BlastLethalCm;
+		if (bPerson)
+		{
+			if (!bLethal && A->bTarget)
+			{
+				continue;   // the target only dies inside the lethal radius
+			}
+			A->bWreck = true;
+			A->bFleeing = false;
+			A->Speed = 0.0f;
+			A->WreckAge = 0.0f;
+			A->SetWrecked(bLethal && D < BlastLethalCm * 0.4f);
+			// Thrown out from the blast (velocity change at the centre, linear falloff).
+			A->BlastRagdoll(At, BlastInjureCm + 200.0f, bLethal ? 2600.0f : 1200.0f);
+			++PeopleDown;
+			if (A->bTarget)
+			{
+				KilledTarget = A;
+			}
+			else if (bLethal)
+			{
+				++CivDead;
+				FirstCiv = FirstCiv ? FirstCiv : A;
+			}
+			else
+			{
+				++CivHurt;
+				A->bInjured = true;
+			}
+		}
+		else if (bLethal)
+		{
+			A->bWreck = true;
+			A->bFleeing = false;
+			A->Speed = 0.0f;
+			A->WreckAge = 0.0f;
+			A->SetWrecked(true);
+			if (A->bHost)
+			{
+				A->BreakGlass();
+			}
+			++VehDead;
+			if (FxLeft > 0 && FVector::Dist(A->GetBodyCenter(), At) > 250.0f)
+			{
+				--FxLeft;
+				FireFx(A->GetBodyCenter(), EFpvWarFxStyle::Explosion);
+			}
+			if (A->bTarget)
+			{
+				KilledTarget = A;
+			}
+			else if (!A->bHost)
+			{
+				++CivDead;   // occupied civilian vehicle
+				FirstCiv = FirstCiv ? FirstCiv : A;
+			}
+		}
+	}
+	if (CivHurt > 0)
+	{
+		Injured += CivHurt;
+		const int32 Pen = CivHurt * InjuryPenalty;
+		Score = FMath::Max(0, Score - Pen);
+		AddPopup(FString::Printf(TEXT("%d CIVILIAN%s INJURED   -%d"), CivHurt, CivHurt > 1 ? TEXT("S") : TEXT(""), Pen), FLinearColor(1.0f, 0.6f, 0.15f, 1.0f), 1.4f, 2.2f);
+	}
+	UE_LOG(LogTemp, Log, TEXT("FPV war: DETONATION at %s (%.0f km/h): target %s, %d civilians killed, %d injured, %d vehicles destroyed, %d people down (radii %.0f / %.0f m)"),
+		*At.ToCompactString(), Vel.Size() * 0.036f, KilledTarget ? TEXT("KILLED") : TEXT("missed"), CivDead, CivHurt, VehDead, PeopleDown,
+		BlastLethalCm / 100.0f, BlastInjureCm / 100.0f);
+	if (CivDead > 0)
+	{
+		EndContract(EFpvWarEnd::Collateral, FirstCiv, FirstCiv->GetBodyCenter());
+		return;
+	}
+	if (KilledTarget)
+	{
+		OnKill(KilledTarget, KilledTarget->GetBodyCenter(), false, true);
+		return;
+	}
+	EndContract(EFpvWarEnd::Detonated, nullptr, At);
 }
 
 bool AFpvWarDirector::FindRelaunchPoint(const FVector& TargetLoc, const FVector& FromDir, FVector& OutLoc, float& OutYaw) const
@@ -2650,15 +3876,27 @@ void AFpvWarDirector::EndContract(EFpvWarEnd Cause, AFpvWarAgent* Agent, const F
 	switch (Cause)
 	{
 	case EFpvWarEnd::Collateral:
-		if (Agent)
+		if (Agent && !Agent->bWreck && P && P->IsBladeDeployed() && LimbHit(Agent, Point, LastContactBone, true))
 		{
+			// A civilian lost a limb: alive and fleeing, still collateral.
+		}
+		else if (Agent)
+		{
+			const bool bWasDown = Agent->bWreck;
 			Agent->bWreck = true;
 			Agent->Speed = 0.0f;
 			Agent->WreckAge = 0.0f;
 			Agent->SetWrecked(false);
+			if (!bWasDown && P && Agent->GetKind() == EFpvWarKind::Person && !Agent->IsRagdoll())
+			{
+				Agent->SliceAndRagdoll(NAME_None, Point, P->GetVelocityCms() * (P->IsBladeDeployed() ? 1.0f : 0.4f));
+			}
 		}
 		FireFx(Point, EFpvWarFxStyle::Collateral);
 		FailFlash = 1.0f;
+		break;
+	case EFpvWarEnd::Detonated:
+		FailFlash = 0.3f;
 		break;
 	case EFpvWarEnd::NoBlade:
 		FireFx(Point, EFpvWarFxStyle::Thud);
@@ -2681,7 +3919,7 @@ void AFpvWarDirector::EndContract(EFpvWarEnd Cause, AFpvWarAgent* Agent, const F
 	}
 	Popups.Reset();
 	PlayFailCue(Cause);
-	static const TCHAR* Names[] = { TEXT("none"), TEXT("collateral"), TEXT("blade not deployed"), TEXT("crashed"), TEXT("time expired") };
+	static const TCHAR* Names[] = { TEXT("none"), TEXT("collateral"), TEXT("blade not deployed"), TEXT("crashed"), TEXT("time expired"), TEXT("detonated, no target in the blast") };
 	UE_LOG(LogTemp, Log, TEXT("FPV war: contract over (%s) score %d, %d kills, best chain %d%s"),
 		Names[static_cast<int32>(Cause)], Score, Kills, BestStreak, bNewBest ? TEXT(", NEW BEST") : TEXT(""));
 }
@@ -2691,14 +3929,22 @@ void AFpvWarDirector::EndContract(EFpvWarEnd Cause, AFpvWarAgent* Agent, const F
 EFpvWarContact AFpvWarDirector::ClassifyPoint(const FVector& P, bool bBlade, AFpvWarAgent** OutAgent) const
 {
 	AFpvWarAgent* HitTarget = nullptr;
+	AFpvWarAgent* HitCar = nullptr;
 	for (const TWeakObjectPtr<AFpvWarAgent>& W : Active)
 	{
 		AFpvWarAgent* A = W.Get();
-		if (!A || !A->bActive || A->bWreck || A->DistanceTo(P) > DroneRadius)
+		if (!A || !A->bActive || A->bWreck)
 		{
 			continue;
 		}
-		if (!A->bTarget)
+		const bool bPerson = A->GetKind() == EFpvWarKind::Person;
+		// People with live physics-asset bodies: the drone sphere against the bodies; else the body volume.
+		const bool bTouch = (bPerson && A->HasPhysicsBodies()) ? A->OverlapBodies(P, DroneRadius) : A->ContactDistance(P) <= DroneRadius;
+		if (!bTouch)
+		{
+			continue;
+		}
+		if (!A->bTarget && !A->bHost)
 		{
 			// Zero tolerance: touching a civilian always wins.
 			if (OutAgent)
@@ -2707,7 +3953,7 @@ EFpvWarContact AFpvWarDirector::ClassifyPoint(const FVector& P, bool bBlade, AFp
 			}
 			return EFpvWarContact::Collateral;
 		}
-		HitTarget = A;
+		(bPerson ? HitTarget : HitCar) = A;
 	}
 	if (HitTarget)
 	{
@@ -2717,13 +3963,25 @@ EFpvWarContact AFpvWarDirector::ClassifyPoint(const FVector& P, bool bBlade, AFp
 		}
 		return bBlade ? EFpvWarContact::Kill : EFpvWarContact::NoBlade;
 	}
+	if (HitCar)
+	{
+		if (OutAgent)
+		{
+			*OutAgent = HitCar;
+		}
+		return EFpvWarContact::Bounce;
+	}
 	return EFpvWarContact::None;
 }
 
-EFpvWarContact AFpvWarDirector::CheckContact(AFpvWarAgent*& OutAgent, FVector& OutPoint, bool& bOutBladeTip) const
+EFpvWarContact AFpvWarDirector::CheckContact(AFpvWarAgent*& OutAgent, FVector& OutPoint, bool& bOutBladeTip, FName* OutBone) const
 {
 	OutAgent = nullptr;
 	bOutBladeTip = false;
+	if (OutBone)
+	{
+		*OutBone = NAME_None;
+	}
 	const AFpvDronePawn* P = Pawn.Get();
 	if (!P)
 	{
@@ -2752,54 +4010,132 @@ EFpvWarContact AFpvWarDirector::CheckContact(AFpvWarAgent*& OutAgent, FVector& O
 		return EFpvWarContact::None;
 	}
 	const bool bBlade = P->IsBladeDeployed();
-	auto Test = [&](const FVector& X, float Radius, bool bTip) -> EFpvWarContact
+	FVector Base, Tip;
+	P->GetBladeSegment(Base, Tip);
+	const FVector TipPrev = Prev + (Tip - Now);
+	const float BladeLen = static_cast<float>(FVector::Dist(Base, Tip));
+	const int32 Steps = FMath::Clamp(FMath::CeilToInt(Travel / 12.0f), 1, 64);
+
+	AFpvWarAgent* Civ = nullptr;
+	AFpvWarAgent* Tgt = nullptr;
+	AFpvWarAgent* Car = nullptr;
+	FVector CivPt = Now, TgtPt = Now, CarPt = Now;
+	FName TgtBone = NAME_None;
+	FName CivBone = NAME_None;
+	bool bTgtTip = false;
+	for (AFpvWarAgent* A : Near)
 	{
-		AFpvWarAgent* HitTarget = nullptr;
-		for (AFpvWarAgent* A : Near)
+		bool bHit = false;
+		bool bTip = false;
+		FVector Pt = Now;
+		FName Bone = NAME_None;
+		if (A->GetKind() == EFpvWarKind::Person && A->HasPhysicsBodies())
 		{
-			if (A->DistanceTo(X) > Radius)
+			// Real contact: the blade (its edge now, and its tip's path this frame) and the quad's swept body sphere
+			// against the person's physics-asset bodies. No proximity radius.
+			FHitResult H;
+			if (bBlade && A->SweepBodies(Base, Tip, 1.5f, H, Bone))
 			{
-				continue;
+				bHit = true;
+				Pt = H.ImpactPoint.IsNearlyZero() ? H.Location : H.ImpactPoint;
+				bTip = FVector::Dist(Pt, Base) > 0.6f * BladeLen;
 			}
-			if (!A->bTarget)
+			else if (bBlade && A->SweepBodies(TipPrev, Tip, 1.5f, H, Bone))
 			{
-				OutAgent = A;
-				OutPoint = X;
-				return EFpvWarContact::Collateral;
+				bHit = true;
+				Pt = H.ImpactPoint.IsNearlyZero() ? H.Location : H.ImpactPoint;
+				bTip = true;
 			}
-			HitTarget = A;
+			else if (A->SweepBodies(Prev, Now, DroneRadius, H, Bone))
+			{
+				bHit = true;
+				Pt = H.ImpactPoint.IsNearlyZero() ? H.Location : H.ImpactPoint;
+			}
 		}
-		if (HitTarget)
+		else
 		{
-			OutAgent = HitTarget;
-			OutPoint = X;
-			bOutBladeTip = bTip;
-			return bBlade ? EFpvWarContact::Kill : EFpvWarContact::NoBlade;
-		}
-		return EFpvWarContact::None;
-	};
-	// Blade first (it leads the quad), then the body swept along this frame's path.
-	if (bBlade)
-	{
-		FVector Base, Tip;
-		P->GetBladeSegment(Base, Tip);
-		for (int32 k = 6; k >= 0; --k)
-		{
-			const EFpvWarContact C = Test(FMath::Lerp(Base, Tip, k / 6.0f), 3.0f, k >= 4);
-			if (C != EFpvWarContact::None)
+			// Vehicles (and people without a physics asset / far LOD): the body volume, blade samples + swept sphere.
+			if (bBlade)
 			{
-				return C;
+				for (int32 k = 6; k >= 0 && !bHit; --k)
+				{
+					const FVector X = FMath::Lerp(Base, Tip, k / 6.0f);
+					if (A->ContactDistance(X) <= 3.0f)
+					{
+						bHit = true;
+						Pt = X;
+						bTip = k >= 4;
+					}
+				}
 			}
+			for (int32 s = 1; s <= Steps && !bHit; ++s)
+			{
+				const FVector X = FMath::Lerp(Prev, Now, static_cast<float>(s) / Steps);
+				if (A->ContactDistance(X) <= DroneRadius)
+				{
+					bHit = true;
+					Pt = X;
+				}
+			}
+		}
+		if (!bHit)
+		{
+			continue;
+		}
+		if (!A->bTarget && !A->bHost)
+		{
+			if (!Civ)
+			{
+				Civ = A;
+				CivPt = Pt;
+				CivBone = bBlade ? Bone : NAME_None;
+			}
+		}
+		else if (A->GetKind() == EFpvWarKind::Person)
+		{
+			Tgt = A;
+			TgtPt = Pt;
+			TgtBone = Bone;
+			bTgtTip = bTip;
+		}
+		else
+		{
+			Car = A;
+			CarPt = Pt;
 		}
 	}
-	const int32 Steps = FMath::Clamp(FMath::CeilToInt(Travel / 12.0f), 1, 64);
-	for (int32 s = 1; s <= Steps; ++s)
+	if (Civ)
 	{
-		const EFpvWarContact C = Test(FMath::Lerp(Prev, Now, static_cast<float>(s) / Steps), DroneRadius, false);
-		if (C != EFpvWarContact::None)
+		// Zero tolerance: touching a civilian always wins.
+		OutAgent = Civ;
+		OutPoint = CivPt;
+		if (OutBone)
 		{
-			return C;
+			*OutBone = CivBone;
 		}
+		return EFpvWarContact::Collateral;
+	}
+	if (Tgt)
+	{
+		OutAgent = Tgt;
+		OutPoint = TgtPt;
+		bOutBladeTip = bTgtTip;
+		if (OutBone)
+		{
+			*OutBone = TgtBone;
+		}
+		if (!bBlade)
+		{
+			return EFpvWarContact::NoBlade;
+		}
+		return P->GetVelocityCms().Size() >= MinBladeCms ? EFpvWarContact::Kill : EFpvWarContact::TooSlow;
+	}
+	if (Car)
+	{
+		// Blades do nothing to a car: the quad just hits it.
+		OutAgent = Car;
+		OutPoint = CarPt;
+		return EFpvWarContact::Bounce;
 	}
 	return EFpvWarContact::None;
 }
@@ -2955,6 +4291,10 @@ void AFpvWarDirector::UpdateAgent(AFpvWarAgent* A, float Dt, const FVector& Dron
 			}
 		}
 	}
+	if (bPerson)
+	{
+		Want *= A->GetMoveScale();
+	}
 	const float Rate = Want < A->Speed ? (bPerson ? 600.0f : 900.0f) : (bPerson ? 300.0f : 420.0f);
 	A->Speed = FMath::FInterpConstantTo(A->Speed, Want, Dt, Rate);
 
@@ -3022,6 +4362,10 @@ void AFpvWarDirector::UpdateAgents(float Dt, bool bLod)
 		{
 			continue;
 		}
+		if (A->Vehicle.IsValid())
+		{
+			continue;   // seated: placed after the cars move (below)
+		}
 		const float Dist = static_cast<float>(FVector::Dist(A->GetActorLocation(), DroneLoc));
 		if (A->bIndoor && !A->bTarget)
 		{
@@ -3060,6 +4404,21 @@ void AFpvWarDirector::UpdateAgents(float Dt, bool bLod)
 		}
 		UpdateAgent(A, Dt, DroneLoc, Dist < 15000.0f);
 	}
+	for (const TWeakObjectPtr<AFpvWarAgent>& W : Snapshot)
+	{
+		AFpvWarAgent* A = W.Get();
+		if (A && A->bActive && A->Vehicle.IsValid())
+		{
+			if (A->bWreck)
+			{
+				A->WreckAge += Dt;
+				A->AnimateWreck(Dt);
+				continue;
+			}
+			PlaceDriver(A);
+			A->Animate(Dt, 0.0f);
+		}
+	}
 }
 
 void AFpvWarDirector::UpdateBeacon(float Time)
@@ -3078,7 +4437,8 @@ void AFpvWarDirector::UpdateBeacon(float Time)
 	const float DistM = P ? static_cast<float>(FVector::Dist(P->GetActorLocation(), T->GetActorLocation())) / 100.0f : 100.0f;
 	const float Radius = T->GetKind() == EFpvWarKind::Person ? 230.0f : (T->GetKind() == EFpvWarKind::Car ? 420.0f : 480.0f);
 	Beacon->SetShown(true);
-	Beacon->UpdateBeacon(T->GetActorLocation(), Radius, T->GetHeight(), DistM, Time, bAnime);
+	// A seated target: ring on the road under its car.
+	Beacon->UpdateBeacon(T->Vehicle.IsValid() ? T->Vehicle->GetActorLocation() : T->GetActorLocation(), Radius, T->GetHeight(), DistM, Time, bAnime);
 }
 
 void AFpvWarDirector::Tick(float DeltaSeconds)
@@ -3096,6 +4456,19 @@ void AFpvWarDirector::Tick(float DeltaSeconds)
 	}
 	FailFlash = FMath::Max(0.0f, FailFlash - Dt * 1.3f);
 	KillFlash = FMath::Max(0.0f, KillFlash - Dt * 2.2f);
+	TooSlowTimer = FMath::Max(0.0f, TooSlowTimer - Dt);
+	if (bBlastCam)
+	{
+		// Blast camera: decaying shake.
+		BlastCamAge += Dt;
+		if (ACameraActor* Cam = BlastCam.Get())
+		{
+			const float K = FMath::Square(FMath::Max(0.0f, 1.0f - BlastCamAge / 1.1f));
+			const float F = BlastCamAge * 31.0f;
+			Cam->SetActorRotation(BlastCamRot + FRotator(K * 3.0f * FMath::PerlinNoise1D(F + 3.1f), K * 3.0f * FMath::PerlinNoise1D(F + 17.7f),
+				K * 2.0f * FMath::PerlinNoise1D(F + 41.3f)));
+		}
+	}
 
 	AFpvDronePawn* P = Pawn.Get();
 	if (!P)
@@ -3217,7 +4590,7 @@ void AFpvWarDirector::Tick(float DeltaSeconds)
 		for (const TWeakObjectPtr<AFpvWarAgent>& W : Snapshot)
 		{
 			AFpvWarAgent* A = W.Get();
-			if (!A || A->bTarget || (A->bIndoor && !A->bWreck))
+			if (!A || A->bTarget || A->bHost || (A->bIndoor && !A->bWreck))
 			{
 				continue;
 			}
@@ -3236,6 +4609,37 @@ void AFpvWarDirector::Tick(float DeltaSeconds)
 			SpawnPopulation(false);
 		}
 	}
+
+	// Physics-asset bodies (precise blade / body contact) only for people near the quad; the target's car windows break
+	// when the quad goes in.
+	for (const TWeakObjectPtr<AFpvWarAgent>& W : Active)
+	{
+		AFpvWarAgent* A = W.Get();
+		if (!A || !A->bActive)
+		{
+			continue;
+		}
+		if (A->GetKind() == EFpvWarKind::Person)
+		{
+			const double D2 = FVector::DistSquared(A->GetActorLocation(), Loc);
+			if (!A->bWreck && D2 < FMath::Square(3500.0))
+			{
+				A->SetContactBodies(true);
+			}
+			else if (A->bWreck || D2 > FMath::Square(5000.0))
+			{
+				A->SetContactBodies(false);
+			}
+		}
+		else if (A->bHost && !A->bWreck && !A->IsGlassBroken() && A->DistanceToCabin(Loc) < DroneRadius + 8.0f)
+		{
+			A->BreakGlass();
+			FireFx(Loc, EFpvWarFxStyle::Glass);
+			RecentSounds.Add(FpvSynth::Play(this, { FpvSynth::Noise(0.0f, 0.25f, 0.6f, 18.0f, 0.9f), FpvSynth::Tone(3900.0f, 0.0f, 0.12f, 0.12f, 14.0f),
+				FpvSynth::Tone(5200.0f, 0.02f, 0.10f, 0.09f, 16.0f) }, 0.55f));
+		}
+	}
+	const bool bDetonateReq = P->ConsumeDetonateRequest();
 
 	// Nearest civilian (HUD caution).
 	NearestCivilianM = 1000.0f;
@@ -3310,26 +4714,49 @@ void AFpvWarDirector::Tick(float DeltaSeconds)
 	}
 
 	InvulnTimer = FMath::Max(0.0f, InvulnTimer - Dt);
+	if (bDetonateReq)
+	{
+		if (IsDetonatorLive())
+		{
+			Detonate(Loc);
+			PrevLocation = Loc;
+			return;
+		}
+		if (State == EFpvWarState::Hunting || State == EFpvWarState::Ready)
+		{
+			AddPopup(TEXT("DETONATOR SAFE"), FLinearColor(0.7f, 0.75f, 0.75f, 1.0f), 1.2f, 0.9f);
+		}
+	}
 	const bool bLive = (State == EFpvWarState::Hunting || (State == EFpvWarState::Ready && P->IsArmed())) && !P->IsSimFrozen();
 	if (bLive && InvulnTimer <= 0.0f)
 	{
 		AFpvWarAgent* Hit = nullptr;
 		FVector Point = Loc;
 		bool bTip = false;
-		switch (CheckContact(Hit, Point, bTip))
+		FName Bone = NAME_None;
+		switch (CheckContact(Hit, Point, bTip, &Bone))
 		{
 		case EFpvWarContact::Kill:
-			if (State == EFpvWarState::Ready)
+			ResolveBladeHit(Hit, Point, Bone, bTip);
+			break;
+		case EFpvWarContact::TooSlow:
+			if (TooSlowTimer <= 0.0f)
 			{
-				State = EFpvWarState::Hunting;
+				TooSlowTimer = 1.0f;
+				AddPopup(FString::Printf(TEXT("TOO SLOW TO CUT  (> %.0f km/h)"), MinBladeCms * 0.036f), FLinearColor(1.0f, 0.75f, 0.3f, 1.0f), 1.2f, 1.0f);
 			}
-			OnKill(Hit, Point, bTip);
+			break;
+		case EFpvWarContact::Bounce:
+			AddPopup(Hit && Hit->bHost ? TEXT("HIT THE CAR: GO IN THROUGH THE WINDOW") : TEXT("VEHICLE: DETONATE ONLY"), FLinearColor(1.0f, 0.6f, 0.15f, 1.0f), 1.4f, 2.0f);
+			EndContract(EFpvWarEnd::Crashed, Hit, Point);
 			break;
 		case EFpvWarContact::NoBlade:
 			EndContract(EFpvWarEnd::NoBlade, Hit, Point);
 			break;
 		case EFpvWarContact::Collateral:
+			LastContactBone = Bone;
 			EndContract(EFpvWarEnd::Collateral, Hit, Point);
+			LastContactBone = NAME_None;
 			break;
 		default:
 			break;
@@ -3553,7 +4980,7 @@ void AFpvWarDirector::TrimPopulation()
 	for (const TWeakObjectPtr<AFpvWarAgent>& W : Snapshot)
 	{
 		AFpvWarAgent* A = W.Get();
-		if (!A || A->bTarget || A->bWreck || A->bIndoor || Budget <= 0)
+		if (!A || A->bTarget || A->bHost || A->bWreck || A->bIndoor || Budget <= 0)
 		{
 			continue;
 		}
@@ -3573,7 +5000,7 @@ void AFpvWarDirector::TrimPopulation()
 bool AFpvWarDirector::SpawnAnyTarget(const FVector& From, float MinR, float MaxR)
 {
 	++TargetsSpawned;
-	if ((Buildings.Num() > 0 || RealRecs.Num() > 0) && Rng.FRand() < (bRealBuildings ? 0.5f : 0.40f))
+	if (ForcedKind < 0 && (Buildings.Num() > 0 || RealRecs.Num() > 0) && Rng.FRand() < (bRealBuildings ? 0.5f : 0.40f))
 	{
 		// Indoor person: a building in range, or move one there.
 		TArray<AFpvWarBuilding*> InRange;
@@ -6778,6 +8205,7 @@ void AFpvWarDirector::UpdateIndoorAgent(AFpvWarAgent* A, float Dt, const FVector
 	{
 		Want = 300.0f;
 	}
+	Want *= A->GetMoveScale();
 	A->Speed = FMath::FInterpConstantTo(A->Speed, Want, Dt, Want < A->Speed ? 600.0f : 350.0f);
 	FVector2D L = B->WorldToLocal(Loc);
 	float Step = A->Speed * Dt;
@@ -6828,6 +8256,235 @@ void AFpvWarDirector::UpdateIndoorAgent(AFpvWarAgent* A, float Dt, const FVector
 }
 
 // ---- self-test ------------------------------------------------------------------------------
+
+void AFpvWarDirector::SelfTestCombat(FString& Out, int32& Pass, int32& Total)
+{
+	auto Check = [&](const TCHAR* Name, bool bOk)
+	{
+		++Total;
+		Pass += bOk ? 1 : 0;
+		Out += FString::Printf(TEXT("%s%s=%s"), Out.IsEmpty() ? TEXT("") : TEXT(" "), Name, bOk ? TEXT("ok") : TEXT("FAIL"));
+	};
+	AFpvDronePawn* P = Pawn.Get();
+	if (!P)
+	{
+		Check(TEXT("combat-pawn"), false);
+		return;
+	}
+
+	auto ClearAround = [this](const FVector& C, float R, const AFpvWarAgent* Keep)
+	{
+		TArray<TWeakObjectPtr<AFpvWarAgent>> Snap = Active;
+		for (const TWeakObjectPtr<AFpvWarAgent>& W : Snap)
+		{
+			AFpvWarAgent* A = W.Get();
+			if (A && A != Keep && A != Keep->Driver.Get() && A != Keep->Vehicle.Get() && FVector::Dist2D(A->GetActorLocation(), C) < R)
+			{
+				ReleaseAgent(A);
+			}
+		}
+	};
+	auto FreshTarget = [&](EFpvWarKind Kind) -> AFpvWarAgent*
+	{
+		EndBlastCam();
+		P->SetSimFrozen(false);
+		if (AFpvWarAgent* Old = Target.Get())
+		{
+			ReleaseAgent(Old);
+		}
+		Target = nullptr;
+		TargetKind = Kind;
+		const int32 SavedForced = ForcedKind;
+		ForcedKind = Kind == EFpvWarKind::Person ? 0 : static_cast<int32>(Kind);   // plain person, never in a car
+		const FVector Centers[3] = { SpawnPoint, ZoneCenter, P->GetActorLocation() };
+		bool bOk = false;
+		for (int32 Try = 0; Try < 6 && !bOk; ++Try)
+		{
+			const FVector& Cn = Centers[Try % 3];
+			bOk = Try < 3 ? SpawnTarget(Cn, 1500.0f, 6000.0f) : SpawnTarget(Cn, 600.0f, 20000.0f);
+		}
+		ForcedKind = SavedForced;
+		State = EFpvWarState::Hunting;
+		HuntSeconds = 5.0f;
+		InvulnTimer = 0.0f;
+		return bOk ? Target.Get() : nullptr;
+	};
+	FString Info;
+
+	// 1) Blade contact against the physics-asset bodies: hit / miss / too slow, then sever + ragdoll.
+	if (AFpvWarAgent* T1 = FreshTarget(EFpvWarKind::Person))
+	{
+		ClearAround(T1->GetActorLocation(), 2500.0f, T1);
+		T1->Speed = 0.0f;
+		T1->SetContactBodies(true);
+		const bool bBodies = T1->HasPhysicsBodies();
+		const FVector Chest = T1->GetBodyCenter() + FVector(0.0f, 0.0f, 25.0f * T1->GetActorScale3D().Z);
+		const FVector Dir = T1->GetActorForwardVector().GetSafeNormal2D().IsNearlyZero() ? FVector::ForwardVector : -T1->GetActorForwardVector().GetSafeNormal2D();
+		const FVector Side = FVector::CrossProduct(FVector::UpVector, Dir);
+		const float Yaw = static_cast<float>(Dir.Rotation().Yaw);
+		auto Probe = [&](const FVector& Now, float SpeedCms, FName* Bone, FVector* Pt, AFpvWarAgent** HitOut) -> EFpvWarContact
+		{
+			P->Relaunch(Now, Yaw, Dir * SpeedCms);
+			P->SetBladeExtensionForTest(1.0f);
+			PrevLocation = Now - Dir * FMath::Max(SpeedCms / 30.0f, 8.0f);
+			bHavePrev = true;
+			AFpvWarAgent* H = nullptr;
+			FVector Pp = Now;
+			bool bTip = false;
+			const EFpvWarContact C = CheckContact(H, Pp, bTip, Bone);
+			if (Pt) { *Pt = Pp; }
+			if (HitOut) { *HitOut = H; }
+			return C;
+		};
+		FName Bone = NAME_None;
+		FVector Pt = Chest;
+		AFpvWarAgent* Hit = nullptr;
+		const EFpvWarContact Ct = Probe(Chest - Dir * 5.0f, 2500.0f, &Bone, &Pt, &Hit);
+		const EFpvWarContact Miss = Probe(Chest - Dir * 5.0f + Side * 220.0f, 2500.0f, nullptr, nullptr, nullptr);
+		const EFpvWarContact Slow = Probe(Chest - Dir * 5.0f, 200.0f, nullptr, nullptr, nullptr);
+		Check(TEXT("blade-contact"), bBodies && Ct == EFpvWarContact::Kill && Hit == T1 && Bone != NAME_None);
+		Check(TEXT("blade-miss"), Miss == EFpvWarContact::None);
+		Check(TEXT("blade-too-slow"), Slow == EFpvWarContact::TooSlow);
+		P->Relaunch(Chest - Dir * 5.0f, Yaw, Dir * 2500.0f);
+		const int32 K0 = Kills;
+		OnKill(T1, Pt, true, false, Bone != NAME_None ? Bone : FName(TEXT("spine_02")));
+		const bool bRag = T1->IsRagdollSimulating();
+		const bool bSever = T1->IsSeveredJointBroken();
+		Check(TEXT("blade-sever-ragdoll"), bRag && bSever && T1->bWreck && Kills == K0 + 1);
+		Info += FString::Printf(TEXT("blade: bodies %d, hit %s, severed %s (%s), ragdoll %s; "), bBodies ? 1 : 0, *Bone.ToString(),
+			*T1->GetSeveredJoint().ToString(), bSever ? TEXT("broken") : TEXT("intact"), bRag ? TEXT("simulating") : TEXT("NO"));
+	}
+	else
+	{
+		Check(TEXT("blade-contact"), false);
+	}
+
+	// 1b) Limb hits: the target lives (bone hidden, limping, still moving); the third sever kills. A head hit kills.
+	if (AFpvWarAgent* T4 = FreshTarget(EFpvWarKind::Person))
+	{
+		ClearAround(T4->GetActorLocation(), 2500.0f, T4);
+		T4->SetContactBodies(true);
+		FName Leg = T4->FindBodyBone(2);
+		if (Leg == NAME_None)
+		{
+			Leg = T4->FindBodyBone(3);
+		}
+		const FVector Fwd = T4->GetActorForwardVector().GetSafeNormal2D();
+		P->Relaunch(T4->GetBodyCenter() - Fwd * 250.0f, static_cast<float>(Fwd.Rotation().Yaw), Fwd * 2000.0f);
+		const int32 S0 = Score;
+		ResolveBladeHit(T4, T4->GetBodyCenter(), Leg, false);
+		const bool bAlive1 = Leg != NAME_None && !T4->bWreck && !T4->IsRagdoll() && T4->GetLimbsLost() == 1 && T4->IsBoneSevered(Leg)
+			&& Target.Get() == T4 && State == EFpvWarState::Hunting && Score == S0 + LimbScore;
+		Check(TEXT("limb-hit-alive"), bAlive1);
+		// Drone hovering 8 m above: the target limps away from it.
+		P->Relaunch(T4->GetActorLocation() + FVector(0.0f, 0.0f, 800.0f), 0.0f, FVector::ZeroVector);
+		PrevLocation = P->GetActorLocation();
+		const FVector L0 = T4->GetActorLocation();
+		for (int32 i = 0; i < 80; ++i)
+		{
+			UpdateAgents(0.05f, false);
+		}
+		const float MovedCm = static_cast<float>(FVector::Dist2D(L0, T4->GetActorLocation()));
+		Check(TEXT("limb-hit-moving"), bAlive1 && !T4->bWreck && T4->bActive && MovedCm > 20.0f && T4->GetMoveScale() < 1.0f);
+		const FName ArmA = T4->FindBodyBone(0);
+		const FName ArmB = T4->FindBodyBone(1);
+		InvulnTimer = 0.0f;
+		ResolveBladeHit(T4, T4->GetBodyCenter(), ArmA, false);
+		const bool bAlive2 = ArmA != NAME_None && !T4->bWreck && T4->GetLimbsLost() == 2;
+		const int32 K0 = Kills;
+		InvulnTimer = 0.0f;
+		ResolveBladeHit(T4, T4->GetBodyCenter(), ArmB, false);
+		Check(TEXT("limb-third-kills"), bAlive2 && ArmB != NAME_None && T4->bWreck && Kills == K0 + 1 && (T4->IsRagdoll() || T4->UsedFallFallback()));
+		Info += FString::Printf(TEXT("limbs: leg %s (hidden %d), moved %.0f cm in 4 s (x%.2f), arms %s / %s, kill after %d; "), *Leg.ToString(),
+			T4->IsBoneSevered(Leg) ? 1 : 0, MovedCm, T4->GetMoveScale(), *ArmA.ToString(), *ArmB.ToString(), T4->GetLimbsLost());
+	}
+	else
+	{
+		Check(TEXT("limb-hit-alive"), false);
+	}
+	if (AFpvWarAgent* T5 = FreshTarget(EFpvWarKind::Person))
+	{
+		ClearAround(T5->GetActorLocation(), 2500.0f, T5);
+		T5->SetContactBodies(true);
+		const FName Head = T5->FindBodyBone(-1);
+		P->Relaunch(T5->GetBodyCenter() - FVector(250.0f, 0.0f, 0.0f), 0.0f, FVector(2000.0f, 0.0f, 0.0f));
+		const int32 K0 = Kills;
+		ResolveBladeHit(T5, T5->GetBodyCenter(), Head, false);
+		Check(TEXT("head-kills"), Head != NAME_None && T5->bWreck && Kills == K0 + 1 && T5->IsRagdollSimulating());
+		Info += FString::Printf(TEXT("head %s; "), *Head.ToString());
+	}
+	else
+	{
+		Check(TEXT("head-kills"), false);
+	}
+
+	// 2) Detonation on a vehicle target: destroyed, counts as the kill, no civilians in range.
+	const bool bSafeEarly = [&]() { const float H = HuntSeconds; HuntSeconds = 0.2f; const bool b = !IsDetonatorLive(); HuntSeconds = H; return b; }();
+	Check(TEXT("detonate-safety"), bSafeEarly);
+	if (AFpvWarAgent* T2 = FreshTarget(EFpvWarKind::Car))
+	{
+		ClearAround(T2->GetActorLocation(), BlastInjureCm + 2000.0f, T2);
+		const FVector At = T2->GetBodyCenter() + FVector(0.0f, 0.0f, 250.0f);
+		P->Relaunch(At, 0.0f, FVector(0.0f, 0.0f, -1500.0f));
+		const int32 K0 = Kills;
+		Detonate(At);
+		const bool bOk = T2->bWreck && Kills == K0 + 1 && State == EFpvWarState::Strike && P->IsDetonated() && bBlastCam;
+		Check(TEXT("detonate-vehicle"), bOk);
+		Info += FString::Printf(TEXT("detonate car: wreck %d, kills +%d, state %d, blast cam %d; "), T2->bWreck ? 1 : 0, Kills - K0, static_cast<int32>(State), bBlastCam ? 1 : 0);
+	}
+	else
+	{
+		Check(TEXT("detonate-vehicle"), false);
+	}
+
+	// 3) AOE collateral: a civilian 2 m from the blast fails the contract.
+	if (AFpvWarAgent* T3 = FreshTarget(EFpvWarKind::Person))
+	{
+		AFpvWarAgent* Civ = nullptr;
+		bool bPlaced = false;
+		for (int32 Try = 0; Try < 6 && !bPlaced; ++Try)
+		{
+			Civ = TakeAgent(EFpvWarKind::Person);
+			if (!Civ)
+			{
+				break;
+			}
+			bPlaced = PlaceAgent(Civ, Try < 3 ? SpawnPoint : T3->GetActorLocation(), 300.0f, 6000.0f, 0.0f);
+			if (!bPlaced)
+			{
+				ReleaseAgent(Civ);
+				Civ = nullptr;
+			}
+		}
+		if (bPlaced && Civ && Civ->bActive)
+		{
+			const FVector At = Civ->GetBodyCenter() + FVector(150.0f, 0.0f, 60.0f);
+			P->Relaunch(At, 0.0f, FVector(1000.0f, 0.0f, 0.0f));
+			Detonate(At);
+			const bool bOk = State == EFpvWarState::Over && EndCause == EFpvWarEnd::Collateral && Civ->bWreck;
+			Check(TEXT("detonate-collateral"), bOk);
+			Info += FString::Printf(TEXT("aoe: civ wreck %d ragdoll %d fallback %d, state %d, cause %d"), Civ->bWreck ? 1 : 0, Civ->IsRagdoll() ? 1 : 0,
+				Civ->UsedFallFallback() ? 1 : 0, static_cast<int32>(State), static_cast<int32>(EndCause));
+		}
+		else
+		{
+			Check(TEXT("detonate-collateral"), false);
+		}
+		(void)T3;
+	}
+	else
+	{
+		Check(TEXT("detonate-collateral"), false);
+	}
+	EndBlastCam();
+	P->SetSimFrozen(false);
+	Score = 0;
+	Kills = 0;
+	Streak = 0;
+	BestStreak = 0;
+	Injured = 0;
+	UE_LOG(LogTemp, Log, TEXT("FPV war selftest: %s combat: %s"), *MapName, *Info);
+}
 
 void AFpvWarDirector::SelfTestWorld(FString& Out, int32& Pass, int32& Total)
 {
@@ -7865,7 +9522,9 @@ void AFpvWarDirector::SelfTest()
 	if (T)
 	{
 		// Make sure no civilian overlaps the probe points.
-		Check(TEXT("blade-kill"), ClassifyPoint(T->GetBodyCenter(), true) == EFpvWarContact::Kill
+		// Person targets die to blade contact; vehicle targets only bounce the blade (detonate only).
+		const EFpvWarContact Want = T->GetKind() == EFpvWarKind::Person ? EFpvWarContact::Kill : EFpvWarContact::Bounce;
+		Check(TEXT("blade-kill"), ClassifyPoint(T->GetBodyCenter(), true) == Want
 			|| ClassifyPoint(T->GetBodyCenter(), true) == EFpvWarContact::Collateral);
 		Check(TEXT("no-blade"), ClassifyPoint(T->GetBodyCenter(), false) != EFpvWarContact::Kill);
 		Check(TEXT("miss"), ClassifyPoint(T->GetBodyCenter() + FVector(0.0f, 0.0f, T->GetHeight() + 400.0f), true) == EFpvWarContact::None);
@@ -7946,6 +9605,11 @@ void AFpvWarDirector::SelfTest()
 		FString World;
 		SelfTestWorld(World, Pass, Total);
 		Logic += TEXT(" ") + World;
+	}
+	{
+		FString Combat;
+		SelfTestCombat(Combat, Pass, Total);
+		Logic += TEXT(" ") + Combat;
 	}
 	UE_LOG(LogTemp, Log, TEXT("FPV war selftest: %s checks %d/%d [%s]"), *MapName, Pass, Total, *Logic);
 	UE_LOG(LogTemp, Log, TEXT("FPV war selftest done: %s %s"), *MapName, (T && Pass == Total) ? TEXT("PASS") : TEXT("CHECK"));

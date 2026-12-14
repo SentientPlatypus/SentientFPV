@@ -635,6 +635,21 @@ void AFpvDronePawn::Relaunch(const FVector& Location, float Yaw, const FVector& 
 	bPipSnap = true;
 }
 
+void AFpvDronePawn::KnockBack(const FVector& Velocity)
+{
+	if (!QuadHandle)
+	{
+		return;
+	}
+	FpvVector3 NoSpin;
+	NoSpin.x = 0.0f;
+	NoSpin.y = 0.0f;
+	NoSpin.z = 0.0f;
+	fpv_quad_set_kinematics(QuadHandle, UnrealToRustVector(GetActorLocation()), UnrealToRustVector(Velocity), NoSpin);
+	CurrentVelocity = Velocity;
+	AddCameraKick(0.35f);
+}
+
 void AFpvDronePawn::SetBenchPose(const FVector& Location, const FRotator& Rotation, const FVector& Velocity, float DeltaTime)
 {
 	bBenchDrive = true;
@@ -679,6 +694,15 @@ void AFpvDronePawn::SetDemoSpectator(bool bOn)
 	for (UPointLightComponent* L : PipLights)
 	{
 		L->SetVisibility(!bOn && IsWarMode());
+	}
+}
+
+void AFpvDronePawn::SetDetonated(bool bGone)
+{
+	bDetonated = bGone;
+	for (UStaticMeshComponent* P : ViewBladeParts)
+	{
+		P->SetVisibility(!bGone && !bDemoSpectator && BladeExtension > 0.03f && IsWarMode());
 	}
 }
 
@@ -811,6 +835,16 @@ void AFpvDronePawn::TickWarVisuals(float DeltaTime)
 		}
 	}
 
+	// Detonator: rising edge only, armed only.
+	{
+		const bool bDet = bWar && InputManager && InputManager->IsDetonateHeld();
+		if (bDet && !bDetonateHeldPrev && DroneState == EFpvDroneState::Armed && !bSimFrozen)
+		{
+			bDetonateRequest = true;
+		}
+		bDetonateHeldPrev = bDet;
+	}
+
 	// Attack blade.
 	const bool bWant = bWar && DroneState != EFpvDroneState::Crashed && (bDemoBlade || (InputManager && InputManager->IsAttackHeld()));
 	if (bWant != bBladeWanted)
@@ -844,7 +878,7 @@ void AFpvDronePawn::TickWarVisuals(float DeltaTime)
 		}
 		for (UStaticMeshComponent* P : ViewBladeParts)
 		{
-			P->SetVisibility(bShow && bWar && !bDemoSpectator);
+			P->SetVisibility(bShow && bWar && !bDemoSpectator && !bDetonated);
 		}
 		UpdateViewBlade();
 	}
@@ -1502,6 +1536,12 @@ void AFpvDronePawn::ResetDrone()
 	CrashTimer = 0.0f;
 	SetSimFrozen(false);
 	bPipSnap = true;
+	bDetonateRequest = false;
+	bDetonateHeldPrev = true;
+	if (bDetonated)
+	{
+		SetDetonated(false);
+	}
 
 	SetActorLocationAndRotation(SpawnLocation, SpawnRotation);
 	SnapSimPose(SpawnLocation, SpawnRotation.Quaternion());
