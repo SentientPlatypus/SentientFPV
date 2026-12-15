@@ -42,6 +42,8 @@ namespace
 	const FLinearColor QuadProp(0.007f, 0.007f, 0.008f);
 	const FLinearColor QuadGlass(0.004f, 0.005f, 0.008f);
 	const FLinearColor QuadStrap(0.10f, 0.008f, 0.008f);
+	// Red lining: the dark-red strap colour on the front-facing chamfer strips (prow, keel leading edge) and the spine side edges.
+	const FLinearColor QuadLining = QuadStrap;
 	const FLinearColor QuadXt60(0.55f, 0.40f, 0.02f);
 	const FLinearColor QuadTrim(0.050f, 0.054f, 0.062f);    // dark gunmetal chamfer / trim
 	const FLinearColor QuadCable(0.006f, 0.006f, 0.007f);
@@ -166,7 +168,7 @@ AFpvDronePawn::AFpvDronePawn()
 		Seg(M, A, B, W, 2.0f, QuadCarbon, 0.0f, 0, 0.8f);
 		for (float S : { -1.0f, 1.0f })
 		{
-			Seg(M, A + FVector(0.0f, S * (W * 0.5f - 0.2f), 0.9f), B + FVector(0.0f, S * (W * 0.5f - 0.2f), 0.9f), 0.4f, 0.5f, QuadTrim, 0.0f, 0, 0.8f);
+			Seg(M, A + FVector(0.0f, S * (W * 0.5f - 0.2f), 0.9f), B + FVector(0.0f, S * (W * 0.5f - 0.2f), 0.9f), 0.4f, 0.5f, QuadLining, 0.0f, 0, 0.8f);
 		}
 		Seg(M, A + FVector(0.0f, 0.0f, 1.02f), B + FVector(0.0f, 0.0f, 1.02f), 0.9f, 0.22f, QuadTrim, 0.0f, 0, 0.8f);
 		if (i >= 5)
@@ -174,7 +176,7 @@ AFpvDronePawn::AFpvDronePawn()
 			// Steep prow: angular front chamfer plate.
 			const FVector D = (B - A).GetSafeNormal();
 			const FVector Front(-D.Z, 0.0f, D.X);
-			Seg(M, A + Front * 1.05f, B + Front * 1.05f, 1.8f, 0.35f, QuadTrim, 0.0f, 0, 0.6f);
+			Seg(M, A + Front * 1.05f, B + Front * 1.05f, 1.8f, 0.35f, QuadLining, 0.0f, 0, 0.6f);
 		}
 	}
 	MakePart(Cube, M, FVector(-16.3f, 0, 2.6f), R0, FVector(0.8f, 5.0f, 2.0f), QuadCarbon, 0, 0);
@@ -187,7 +189,7 @@ AFpvDronePawn::AFpvDronePawn()
 		const FVector D = (B - A).GetSafeNormal();
 		const FVector Front(-D.Z, 0.0f, D.X);
 		Seg(M, A, B, 0.8f, 3.4f, QuadCarbon, 0.0f, 0, 0.6f);
-		Seg(M, A + Front * 1.75f, B + Front * 1.75f, 0.95f, 0.35f, QuadTrim, 0.0f, 0, 0.6f);
+		Seg(M, A + Front * 1.75f, B + Front * 1.75f, 0.95f, 0.35f, QuadLining, 0.0f, 0, 0.6f);
 		Seg(M, A - Front * 1.7f, B - Front * 1.7f, 0.95f, 0.3f, QuadTrim, 0.0f, 0, 0.6f);
 		MakePart(Cube, M, B + FVector(0.2f, 0, -0.6f), FRotator(0, 0, 0), FVector(1.4f, 1.0f, 1.2f), QuadTrim, 0, 0);
 	}

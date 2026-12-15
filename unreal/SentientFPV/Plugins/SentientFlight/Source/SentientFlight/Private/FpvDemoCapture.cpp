@@ -8,6 +8,7 @@
 #include "UnrealClient.h"
 #include "Camera/CameraActor.h"
 #include "Camera/CameraComponent.h"
+#include "Components/PointLightComponent.h"
 #include "GameFramework/PlayerController.h"
 #include "GameFramework/WorldSettings.h"
 #include "CollisionQueryParams.h"
@@ -56,8 +57,19 @@ void AFpvDemoCapture::Bind(AFpvDronePawn* InPawn, const FString& InMode)
 	FParse::Value(FCommandLine::Get(), TEXT("FpvDemoWarm="), WarmFrames);
 	FParse::Value(FCommandLine::Get(), TEXT("FpvDemoFrames="), CaptureFrames);
 	bIndoorOnly = FParse::Param(FCommandLine::Get(), TEXT("FpvDemoIndoor"));
+	FParse::Value(FCommandLine::Get(), TEXT("FpvDemoMinFloor="), DemoMinFloor);
 	bRoomCam = FParse::Param(FCommandLine::Get(), TEXT("FpvDemoRoomCam"));
 	bSideCam = FParse::Param(FCommandLine::Get(), TEXT("FpvDemoSideCam"));
+	bHeadOnCam = FParse::Param(FCommandLine::Get(), TEXT("FpvDemoHeadOnCam"));
+	FParse::Value(FCommandLine::Get(), TEXT("FpvDemoHeadOnDist="), HeadOnDist);
+	FParse::Value(FCommandLine::Get(), TEXT("FpvDemoHeadOnFov="), HeadOnFov);
+	FParse::Value(FCommandLine::Get(), TEXT("FpvDemoHeadOnFill="), HeadOnFill);
+	FParse::Value(FCommandLine::Get(), TEXT("FpvDemoHeadOnZ="), HeadOnZ);
+	FParse::Value(FCommandLine::Get(), TEXT("FpvDemoHeadOnSide="), HeadOnSide);
+	FParse::Value(FCommandLine::Get(), TEXT("FpvDemoHeadOnKeySide="), HeadOnKeySide);
+	FParse::Value(FCommandLine::Get(), TEXT("FpvDemoHeadOnKeyUp="), HeadOnKeyUp);
+	FParse::Value(FCommandLine::Get(), TEXT("FpvDemoHeadOnKeyFwd="), HeadOnKeyFwd);
+	bHeadOnEV = FParse::Value(FCommandLine::Get(), TEXT("FpvDemoHeadOnEV="), HeadOnEV);
 	{
 		FString AimStr;
 		if (FParse::Value(FCommandLine::Get(), TEXT("FpvDemoAim="), AimStr))
@@ -357,7 +369,7 @@ void AFpvDemoCapture::TickWar(float Dt)
 	}
 	int32 Floor = 0;
 	const bool bIndoor = W->IsTargetIndoor(Floor);
-	if (bIndoorOnly && IndoorStage == 0 && (!bIndoor || (Speed < 1.0f && FVector::Dist2D(P->GetActorLocation(), Center) > 40000.0f)))
+	if (bIndoorOnly && IndoorStage == 0 && (!bIndoor || Floor < DemoMinFloor || (Speed < 1.0f && FVector::Dist2D(P->GetActorLocation(), Center) > 40000.0f)))
 	{
 		// -FpvDemoIndoor: re-roll until the target is inside a building and within ~400 m of the quad
 		Restart();
@@ -396,7 +408,11 @@ void AFpvDemoCapture::TickWar(float Dt)
 			{
 				IndoorStage = 1;
 				LogEvent(TEXT("window approach"));
-				if (bRoomCam)
+				if (bHeadOnCam)
+				{
+					SetHeadOnCam(true);
+				}
+				else if (bRoomCam)
 				{
 					SetRoomCam(true, Center);
 				}
@@ -411,7 +427,7 @@ void AFpvDemoCapture::TickWar(float Dt)
 			{
 				IndoorStage = 2;
 				LogEvent(TEXT("window pass"));
-				if (bRoomCamOn)
+				if (bRoomCamOn && !bHeadOnMode)
 				{
 					CutRoomCamToTarget(Center);
 				}
@@ -513,6 +529,14 @@ void AFpvDemoCapture::SetRoomCam(bool bOn, const FVector& Target)
 	}
 	bRoomCamOn = bOn;
 	bSideMode = false;
+	if (!bOn)
+	{
+		bHeadOnMode = false;
+		if (UPointLightComponent* L = HeadOnLight.Get())
+		{
+			L->SetVisibility(false);
+		}
+	}
 	P->SetDemoSpectator(bOn);
 	// Slow motion while the room camera is on, for the window break and the hit.
 	GetWorld()->GetWorldSettings()->SetTimeDilation(bOn ? 0.4f : 1.0f);
@@ -573,6 +597,82 @@ void AFpvDemoCapture::SetRoomCam(bool bOn, const FVector& Target)
 
 // Second cut of the room camera: now the quad is inside, put the lens a couple of metres from the target on the window
 // side, so the last second is the quad flying at the target.
+// -FpvDemoHeadOnCam: splash framing. Put the lens inside the room on the entry window's axis, HeadOnDist cm in from
+// the glass, looking straight back out through the window, so the quad breaks in and flies head-on at the lens.
+void AFpvDemoCapture::SetHeadOnCam(bool bOn)
+{
+	AFpvDronePawn* P = Pawn.Get();
+	APlayerController* PC = P ? Cast<APlayerController>(P->GetController()) : nullptr;
+	if (!PC || bOn == bRoomCamOn)
+	{
+		return;
+	}
+	bRoomCamOn = bOn;
+	bHeadOnMode = bOn;
+	bSideMode = false;
+	P->SetDemoSpectator(bOn);
+	GetWorld()->GetWorldSettings()->SetTimeDilation(bOn ? 0.25f : 1.0f);
+	if (!bOn)
+	{
+		PC->SetViewTarget(P);
+		if (UPointLightComponent* L = HeadOnLight.Get())
+		{
+			L->SetVisibility(false);
+		}
+		LogEvent(TEXT("headon off"));
+		return;
+	}
+	const FVector Out = EntryNormal.GetSafeNormal();      // window normal, pointing out of the building
+	const FVector Plane = EntryPoint - Out * 80.0f;       // the glass plane
+	// No obstruction pull-back here: the window glass itself blocks visibility sweeps, which pushed the lens outside.
+	const FVector SideDir = FVector::CrossProduct(FVector::UpVector, Out).GetSafeNormal2D();   // camera right when looking out
+	const FVector Want = Plane - Out * HeadOnDist + FVector(0.0f, 0.0f, HeadOnZ) + SideDir * HeadOnSide;
+	HeadOnWindow = Plane;
+	RoomTarget = Plane;
+	const FRotator CamRot = (Plane - Want).Rotation();
+	if (!RoomCam.IsValid())
+	{
+		FActorSpawnParameters Params;
+		Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		RoomCam = GetWorld()->SpawnActor<ACameraActor>(ACameraActor::StaticClass(), Want, CamRot, Params);
+	}
+	if (ACameraActor* Cam = RoomCam.Get())
+	{
+		Cam->GetCameraComponent()->bConstrainAspectRatio = false;
+		Cam->GetCameraComponent()->SetFieldOfView(HeadOnFov);
+		Cam->SetActorLocationAndRotation(Want, CamRot);
+		PC->SetViewTarget(Cam);
+		if (bHeadOnEV)
+		{
+			UCameraComponent* CC = Cam->GetCameraComponent();
+			CC->PostProcessBlendWeight = 1.0f;
+			CC->PostProcessSettings.bOverride_AutoExposureBias = true;
+			CC->PostProcessSettings.AutoExposureBias = HeadOnEV;
+		}
+		if (HeadOnFill > 0.0f)
+		{
+			UPointLightComponent* L = HeadOnLight.Get();
+			if (!L)
+			{
+				L = NewObject<UPointLightComponent>(Cam);
+				L->SetMobility(EComponentMobility::Movable);
+				L->SetIntensityUnits(ELightUnits::Candelas);
+				L->SetAttenuationRadius(900.0f);
+				L->SetSourceRadius(20.0f);
+				L->SetCastShadows(false);
+				L->SetLightColor(FLinearColor(1.0f, 0.95f, 0.88f));
+				L->RegisterComponent();
+				L->AttachToComponent(Cam->GetRootComponent(), FAttachmentTransformRules::SnapToTargetNotIncludingScale);
+				HeadOnLight = L;
+			}
+			L->SetIntensity(HeadOnFill);
+			L->SetRelativeLocation(FVector(HeadOnKeyFwd, HeadOnKeySide, HeadOnKeyUp));
+			L->SetVisibility(true);
+		}
+	}
+	LogEvent(FString::Printf(TEXT("headon on (%.0f cm into the room, fov %.0f, fill %.0f)"), static_cast<float>(FVector::DotProduct(Plane - Want, Out)), HeadOnFov, HeadOnFill));
+}
+
 void AFpvDemoCapture::CutRoomCamToTarget(const FVector& Target)
 {
 	ACameraActor* Cam = RoomCam.Get();
@@ -650,6 +750,25 @@ void AFpvDemoCapture::TickRoomCam(float Dt)
 	const AFpvDronePawn* P = Pawn.Get();
 	if (!bRoomCamOn || !Cam || !P)
 	{
+		return;
+	}
+	if (bHeadOnMode)
+	{
+		// Keep the quad centred while it is still in front of the lens; once it passes, hold the last framing.
+		const FVector Out = EntryNormal.GetSafeNormal();
+		const FVector D = P->GetActorLocation() - Cam->GetActorLocation();
+		if (FVector::DotProduct(D, Out) > 40.0f)
+		{
+			Cam->SetActorRotation(D.Rotation());
+		}
+		if (Shot % 3 == 0)
+		{
+			const FVector SideDir = FVector::CrossProduct(FVector::UpVector, Out).GetSafeNormal2D();
+			const FRotator R = P->GetActorRotation();
+			LogEvent(FString::Printf(TEXT("headon shot %d drone rel out=%.0f side=%.0f dz=%.0f dist=%.0f pitch=%.0f yaw=%.0f roll=%.0f fwd.out=%.2f"),
+				Shot, FVector::DotProduct(D, Out), FVector::DotProduct(D, SideDir), D.Z, D.Size(), R.Pitch, R.Yaw, R.Roll,
+				FVector::DotProduct(P->GetActorForwardVector(), Out)));
+		}
 		return;
 	}
 	if (bSideMode)

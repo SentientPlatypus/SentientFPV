@@ -59,6 +59,9 @@ private:
 	void CutRoomCamToTarget(const FVector& Target);
 	/** -FpvDemoSideCam: third-person camera a few metres beside an outdoor person target, slow motion, tracking it. */
 	void StartSideCam(const FVector& Target, const FVector& DroneLoc);
+	/** -FpvDemoHeadOnCam (splash shots): camera inside the room on the window axis, looking straight back out at the
+	 *  window, so the quad comes through the glass head-on toward the lens. Tracks the quad; slow motion. */
+	void SetHeadOnCam(bool bOn);
 
 	bool LineClear(const FVector& A, const FVector& B) const;
 	bool GroundZ(const FVector& P, float& OutZ) const;
@@ -92,8 +95,31 @@ private:
 	FVector EntryPoint = FVector::ZeroVector;
 	FVector EntryNormal = FVector::ForwardVector;
 	bool bIndoorOnly = false;
+	/** -FpvDemoMinFloor=N: with -FpvDemoIndoor, also re-roll indoor targets below floor N (splash shots want a high window with the city behind). */
+	int32 DemoMinFloor = 0;
 	/** -FpvDemoRoomCam: cut to a camera inside the target's room for the window break and the strike. */
 	bool bRoomCam = false;
+	bool bHeadOnCam = false;
+	bool bHeadOnMode = false;
+	/** -FpvDemoHeadOnDist= cm from the window plane into the room (default 230). */
+	float HeadOnDist = 230.0f;
+	/** -FpvDemoHeadOnFov= horizontal FOV in degrees (default 55). */
+	float HeadOnFov = 55.0f;
+	/** -FpvDemoHeadOnFill= candela of the capture-only fill light at the lens (default 0 = off). */
+	float HeadOnFill = 0.0f;
+	/** -FpvDemoHeadOnZ= cm added to the lens height (negative = lower, looking up at the quad). */
+	float HeadOnZ = 0.0f;
+	/** -FpvDemoHeadOnSide= cm sideways offset of the lens along the window (camera right). */
+	float HeadOnSide = 0.0f;
+	/** -FpvDemoHeadOnKeySide= / -FpvDemoHeadOnKeyUp= / -FpvDemoHeadOnKeyFwd=: fill light offset from the lens, cm
+	 *  (camera right, up, toward the window). Defaults 0 = light at the lens. */
+	float HeadOnKeySide = 0.0f;
+	float HeadOnKeyUp = 0.0f;
+	float HeadOnKeyFwd = 0.0f;
+	/** -FpvDemoHeadOnEV=: if set, capture-only exposure bias on the head-on camera (negative = darker, keeps black black). */
+	float HeadOnEV = 0.0f;
+	bool bHeadOnEV = false;
+	FVector HeadOnWindow = FVector::ZeroVector;
 	bool bRoomCamOn = false;
 	bool bWasStrike = false;
 	/** War: detonator already pressed on this vehicle run (until the next re-launch / contract). */
@@ -107,6 +133,7 @@ private:
 	FVector SideOffset = FVector::ZeroVector;
 	FVector RoomTarget = FVector::ZeroVector;
 	TWeakObjectPtr<class ACameraActor> RoomCam;
+	TWeakObjectPtr<class UPointLightComponent> HeadOnLight;
 	int32 LastState = -1;
 
 	// free
