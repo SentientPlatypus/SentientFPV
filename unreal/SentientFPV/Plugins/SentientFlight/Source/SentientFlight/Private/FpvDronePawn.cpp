@@ -482,6 +482,14 @@ void AFpvDronePawn::BeginPlay()
 	{
 		bOpenMainMenuPending = true;
 	}
+	// -FpvSeed=N: seed the global RNG so test captures (contracts, targets) repeat run to run.
+	{
+		int32 Seed = 0;
+		if (FParse::Value(FCommandLine::Get(), TEXT("FpvSeed="), Seed))
+		{
+			FMath::RandInit(Seed);
+		}
+	}
 	if (FParse::Param(FCommandLine::Get(), TEXT("FpvRun")) && Session)
 	{
 		Session->bRunMode = true;

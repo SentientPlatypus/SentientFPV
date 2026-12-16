@@ -668,9 +668,9 @@ void AFpvHUD::DrawWar(const AFpvWarDirector* War)
 	};
 	const float Mult = War->GetMultiplier();
 	RightText(FString::Printf(TEXT("%s   x%.2f"), *FText::AsNumber(War->GetScore()).ToString(), Mult),
-		92.0f * S, 1.05f * S, Mult > 1.0f ? FLinearColor(1.0f, 0.85f, 0.4f, 0.8f) : Osd);
-	RightText(FString::Printf(TEXT("KILLS %d   CHAIN %d"), War->GetKills(), War->GetStreak()), 122.0f * S, 0.85f * S, OsdDim);
-	RightText(FString::Printf(TEXT("BEST %s"), *FText::AsNumber(War->GetPersonalBest()).ToString()), 146.0f * S, 0.8f * S, OsdDim);
+		128.0f * S, 1.05f * S, Mult > 1.0f ? FLinearColor(1.0f, 0.85f, 0.4f, 0.8f) : Osd);
+	RightText(FString::Printf(TEXT("KILLS %d   CHAIN %d"), War->GetKills(), War->GetStreak()), 158.0f * S, 0.85f * S, OsdDim);
+	RightText(FString::Printf(TEXT("BEST %s"), *FText::AsNumber(War->GetPersonalBest()).ToString()), 182.0f * S, 0.8f * S, OsdDim);
 
 	// Left edge, under ARMED: current target + distance, indoor info.
 	{
@@ -686,12 +686,12 @@ void AFpvHUD::DrawWar(const AFpvWarDirector* War)
 			const float DistM = static_cast<float>(FVector::Dist(Center, CamLoc)) / 100.0f;
 			int32 IndoorFloor = 0;
 			const bool bIndoor = War->IsTargetIndoor(IndoorFloor);
-			DrawRunText(FString::Printf(TEXT("TGT  %s   %.0f m"), *War->GetTargetLabel(), DistM), 90.0f * S, 92.0f * S, 0.95f * S,
+			DrawRunText(FString::Printf(TEXT("TGT  %s   %.0f m"), *War->GetTargetLabel(), DistM), 90.0f * S, 128.0f * S, 0.95f * S,
 				FLinearColor(1.0f, 0.42f, 0.34f, 0.8f), false);
 			if (bIndoor)
 			{
 				DrawRunText(War->GetTargetBuildingLabel().IsEmpty() ? FString::Printf(TEXT("INDOOR  %dF"), IndoorFloor + 1)
-					: FString::Printf(TEXT("INDOOR  %s"), *War->GetTargetBuildingLabel()), 90.0f * S, 118.0f * S, 0.8f * S,
+					: FString::Printf(TEXT("INDOOR  %s"), *War->GetTargetBuildingLabel()), 90.0f * S, 154.0f * S, 0.8f * S,
 					FLinearColor(0.45f, 0.95f, 1.0f, 0.7f), false);
 			}
 		}
