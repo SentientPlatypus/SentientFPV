@@ -105,10 +105,13 @@ Kamikaze FPV strike contracts on any built map. No map rebuild: targets, crowd a
 - Third-person PiP (mid-right): `USceneCaptureComponent2D` on a damped chase boom (1.5 m behind the direction of travel, wall
   pull-in) into a 320² `SCS_FinalColorLDR` target at 30 Hz, War Mode only (motion blur, DOF, volumetric fog, SSR,
   Lumen reflections, contact shadows, DFAO off in the capture). Bezel, corner ticks, `3P CAM`, `BLADE ARMED` badge, red pulse.
-- Airframe: War Mode flies a 3.5" strike quad (fpv-core preset 4: 380 g, T/W 4.7, ~100 km/h level top speed, hover
-  throttle ~0.42 vs ~0.25 on the 5"), on the pilot's own rates (never changed). The model below is drawn at 0.6 scale,
-  world collision sphere 8 cm (12 cm on the 5"), body contact sphere 10 cm (15 cm). `-FpvWarFullQuad` flies the
-  profile airframe instead.
+- Airframe: every mode (Free Fly, Run, War) flies the pilot's own profile airframe and rates (never changed).
+- Drone selection (every mode): main-menu tile `DRONE: <name>` toggles Standard 5" (default) and Micro; saved in
+  GameUserSettings.ini `[SentientFPV.Drone] Drone=0|1`. `-FpvDrone=micro|standard` overrides for one session;
+  `-FpvMicroScale=<0.2..1>` (or `MicroScale=` in the ini) sets the Micro factor, default 0.5. Micro keeps the same
+  airframe, tune and rates, but the model, collision sphere (12 cm -> 6 cm), body contact sphere (15 -> 7.5 cm), FPV
+  camera offset, blade reach and first-person blades scale by the factor, and linear displacement / velocity scale by
+  it too (half speed and acceleration in m/s), so gaps between people read wider.
 - Matte black 5" quad (X frame, plates, stack, camera cage + 30° camera, LiPo + strap + XT60, antenna, motors, 3-blade props
   that spin with throttle, rear LED green / cyan armed / red blade out, blade housing). Visible only to the PiP capture.
 - Twin-edge steel blade with carbon spine, red emissive edges and a diamond tip: on the model (PiP) and as a view-model at the
@@ -126,8 +129,8 @@ Kamikaze FPV strike contracts on any built map. No map rebuild: targets, crowd a
 simulated crowd / traffic (400 × 0.05 s), movement per kind, blade-kill / no-blade / miss / collateral (with and without blade) /
 graze / clear classification, the relaunch vantage point, and the full kill → next target → re-launch flow.
 Combat checks: `blade-contact` (physics-body hit with a bone), `blade-miss`, `blade-too-slow`, `blade-sever-ragdoll`,
-`war-airframe` (strike quad mass / T/W / scale / radii), `war-rates-unchanged` (sim rate curves == profile),
-`other-modes-airframe` (profile airframe, radius and rates come back exactly),
+`war-airframe` (War flies the profile airframe at full size), `war-rates-unchanged` (sim rate curves == profile),
+`other-modes-airframe` (Micro keeps the profile airframe mass / T/W and rates, only size and speed scale),
 `limb-hit-alive` (bone hidden, still the target, +150), `limb-pass-through` (same direction, >= 90 % speed, no crash),
 `limb-no-rehit` (the cut limb is ignored), `limb-hit-moving` (limps away), `limb-third-kills`, `head-kills`,
 `detonate-safety`, `detonate-vehicle`, `detonate-collateral`.

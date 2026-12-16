@@ -412,6 +412,28 @@ TSharedRef<SWidget> SFpvMenuRoot::BuildMain()
 			SNew(SHorizontalBox)
 			+ SHorizontalBox::Slot().AutoWidth().Padding(FMargin(0.0f, 0.0f, 12.0f, 0.0f))
 			[
+				SNew(SFpvTile)
+				.TitleText_Lambda([WP = Pawn]()
+				{
+					const AFpvDronePawn* P = WP.Get();
+					return FText::FromString(FString::Printf(TEXT("DRONE: %s"), P ? *P->GetDroneName() : TEXT("-")));
+				})
+				.Subtitle(TEXT("Standard 5\" or Micro. Micro is the same tune and rates at half size and speed, so gaps feel wider. Used in every mode."))
+				.Size(FVector2D(1242.0f, 78.0f)).TitleSize(20)
+				.OnClicked([this]()
+				{
+					if (AFpvDronePawn* P = Pawn.Get())
+					{
+						P->SetDroneChoice(P->GetDroneChoice() == 1 ? 0 : 1, true);
+					}
+				})
+			]
+		]
+		+ SVerticalBox::Slot().AutoHeight().Padding(FMargin(0.0f, 12.0f, 0.0f, 0.0f))
+		[
+			SNew(SHorizontalBox)
+			+ SHorizontalBox::Slot().AutoWidth().Padding(FMargin(0.0f, 0.0f, 12.0f, 0.0f))
+			[
 				SNew(SFpvTile).Title(TEXT("SETTINGS")).Subtitle(TEXT("Rates, quad, controls, radio, display, CLI import"))
 					.Size(FVector2D(406.0f, 78.0f)).TitleSize(20)
 					.OnClicked([this]() { GoTo(EFpvMenuScreen::Settings, true); })

@@ -621,6 +621,8 @@ public:
 	SLATE_BEGIN_ARGS(SFpvTile)
 		: _Size(FVector2D(300.0f, 90.0f)), _bEnabled(true), _TitleSize(20), _Accent(FpvMenuStyle::Accent) {}
 		SLATE_ARGUMENT(FString, Title)
+		/** Optional live title; when bound it replaces Title. */
+		SLATE_ATTRIBUTE(FText, TitleText)
 		SLATE_ARGUMENT(FString, Subtitle)
 		SLATE_ARGUMENT(FString, Badge)
 		SLATE_ARGUMENT(FVector2D, Size)
@@ -666,7 +668,7 @@ public:
 							+ SHorizontalBox::Slot().FillWidth(1.0f).VAlign(VAlign_Center)
 							[
 								SNew(STextBlock)
-								.Text(FText::FromString(InArgs._Title))
+								.Text(InArgs._TitleText.IsBound() || !InArgs._TitleText.Get().IsEmpty() ? InArgs._TitleText : TAttribute<FText>(FText::FromString(InArgs._Title)))
 								.Font(FpvMenuStyle::Font(InArgs._TitleSize, true))
 								.ColorAndOpacity(bTileEnabled ? FpvMenuStyle::Text : FpvMenuStyle::Dim)
 							]

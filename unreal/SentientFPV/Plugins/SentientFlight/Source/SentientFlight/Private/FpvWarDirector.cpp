@@ -4515,7 +4515,7 @@ void AFpvWarDirector::Tick(float DeltaSeconds)
 	{
 		return;
 	}
-	DroneRadius = P->IsWarAirframe() ? 10.0f : 15.0f;
+	DroneRadius = 15.0f * P->GetModelScale();
 	PassTimer = FMath::Max(0.0f, PassTimer - Dt);
 	if (bPendingBuild)
 	{
@@ -8353,26 +8353,29 @@ void AFpvWarDirector::SelfTestCombat(FString& Out, int32& Pass, int32& Total)
 	};
 	FString Info;
 
-	// 0) War airframe: the 3.5" strike quad (smaller model and contact spheres, real lower mass / thrust), the
-	// pilot's rate curves untouched; the profile airframe comes back exactly for Free Fly / Run.
+	// 0) Airframe: every mode, War included, flies the pilot's profile airframe with the profile's rate curves.
+	// The drone selection is shared: Standard 5" is full size; Micro is the same airframe at MicroScale size and speed.
 	{
+		const int32 SavedChoice = P->GetDroneChoice();
+		P->ApplyDroneScale(false);
 		float M = 0.0f, Twr = 0.0f;
 		const bool bStats = P->GetAirframeStats(M, Twr);
-		Check(TEXT("war-airframe"), bStats && P->IsWarAirframe() && P->GetModelScale() < 0.75f && P->GetCollisionRadius() < 10.0f
-			&& DroneRadius < 12.0f && FMath::Abs(M - 0.38f) < 0.01f && Twr > 4.0f && Twr < 5.5f);
-		Check(TEXT("war-rates-unchanged"), P->RatesMatchProfile());
 		FpvQuadStats Ps;
 		const bool bPs = fpv_quad_setup_stats(&P->GetProfile().quad, &Ps);
-		P->ApplyAirframe(false);
+		Check(TEXT("war-airframe"), bStats && bPs && !P->IsMicroDrone() && P->GetModelScale() == 1.0f && P->GetCollisionRadius() > 11.0f
+			&& DroneRadius > 14.0f && FMath::Abs(M - Ps.mass_kg) < 1.0e-3f && FMath::Abs(Twr - Ps.thrust_to_weight) < 1.0e-2f);
+		Check(TEXT("war-rates-unchanged"), P->RatesMatchProfile());
+		P->ApplyDroneScale(true);
 		float M2 = 0.0f, Twr2 = 0.0f;
 		P->GetAirframeStats(M2, Twr2);
-		const bool bBack = bPs && !P->IsWarAirframe() && FMath::Abs(M2 - Ps.mass_kg) < 1.0e-3f && FMath::Abs(Twr2 - Ps.thrust_to_weight) < 1.0e-2f
-			&& P->GetCollisionRadius() > 11.0f && P->GetModelScale() == 1.0f && P->RatesMatchProfile();
-		const float R2 = P->GetCollisionRadius();
-		P->ApplyAirframe(true);
-		Check(TEXT("other-modes-airframe"), bBack);
-		Info += FString::Printf(TEXT("airframe: war %.0f g T/W %.2f r %.0f cm x%.2f, profile %.0f g T/W %.2f r %.0f cm; "),
-			M * 1000.0f, Twr, P->GetCollisionRadius(), P->GetModelScale(), M2 * 1000.0f, Twr2, R2);
+		const bool bMicro = P->IsMicroDrone() && P->GetModelScale() < 1.0f && FMath::Abs(P->GetMotionScale() - P->GetModelScale()) < 1.0e-4f
+			&& FMath::Abs(M2 - M) < 1.0e-3f && FMath::Abs(Twr2 - Twr) < 1.0e-2f && P->RatesMatchProfile();
+		const float MicroScaleNow = P->GetModelScale();
+		P->ApplyDroneScale(SavedChoice == 1);
+		DroneRadius = 15.0f * P->GetModelScale();
+		Check(TEXT("other-modes-airframe"), bMicro);
+		Info += FString::Printf(TEXT("airframe: %.0f g T/W %.2f (profile), standard r %.0f cm, micro scale %.2f; "),
+			M * 1000.0f, Twr, P->GetCollisionRadius(), MicroScaleNow);
 	}
 
 	// 1) Blade contact against the physics-asset bodies: hit / miss / too slow, then sever + ragdoll.

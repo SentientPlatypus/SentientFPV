@@ -97,13 +97,18 @@ public:
 	 *  SpeedKeep (0..1) of its velocity. */
 	void BladePassThrough(float SpeedKeep);
 
-	/** Airframe for the current mode: War Mode flies the 3.5" strike quad (smaller model and collision sphere, its
-	 *  own mass / thrust / aero; -FpvWarFullQuad keeps the profile airframe), Free Fly / Run fly the profile airframe.
-	 *  Rates are always the profile's and are never touched here. */
+	/** Applies the selected drone in every mode. The airframe is always the pilot's profile airframe; Micro only
+	 *  changes size (model, collision, camera offset) and scales linear motion. Rates are never touched here. */
 	void RefreshAirframe();
-	/** Selftest: force the War strike airframe (true) or the profile airframe (false). */
-	void ApplyAirframe(bool bWar);
-	bool IsWarAirframe() const { return bWarAirframe; }
+	void LoadDroneChoice() const;
+	/** Selftest: force Micro (true) or the standard 5" (false) without saving. */
+	void ApplyDroneScale(bool bMicro);
+	/** 0 = Standard 5", 1 = Micro. */
+	void SetDroneChoice(int32 Choice, bool bSave);
+	int32 GetDroneChoice() const;
+	FString GetDroneName() const;
+	bool IsMicroDrone() const { return bMicroDrone; }
+	float GetMotionScale() const { return MotionScale; }
 	float GetCollisionRadius() const { return CollisionRadius; }
 	/** Third-person model scale (1 = the 5" model). */
 	float GetModelScale() const { return ModelScale; }
@@ -420,10 +425,17 @@ private:
 	TArray<TPair<FLinearColor, float>> ViewBladeColors;
 
 	bool bSimFrozen = false;
-	bool bWarAirframe = false;
+	bool bMicroDrone = false;
 	bool bAirframeSet = false;
+	mutable bool bDroneChoiceLoaded = false;
+	mutable int32 DroneChoice = 0;
+	mutable float MicroScale = 0.5f;
 	float ModelScale = 1.0f;
-	/** CollisionRadius as authored (the profile airframe's); War swaps in the strike quad's. */
+	/** Linear motion scale applied to the sim's displacement and velocity (1 for the standard 5"). */
+	float MotionScale = 1.0f;
+	/** Position the sim was left at after the previous step (equals SimLocation; differs only in sim units conceptually). */
+	FVector SimAnchor = FVector::ZeroVector;
+	/** CollisionRadius as authored (the standard 5"). */
 	float BaseCollisionRadius = -1.0f;
 	bool bBenchDrive = false;
 	bool bPipActive = false;

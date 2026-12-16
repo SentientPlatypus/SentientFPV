@@ -988,8 +988,8 @@ private:
 
 	static constexpr float StartTime = 75.0f;
 	static constexpr float MaxTime = 120.0f;
-	/** The quad body's contact sphere (cm): 10 for the War strike quad, 15 for the 5" profile airframe (-FpvWarFullQuad). */
-	float DroneRadius = 10.0f;
+	/** The quad body's contact sphere (cm): 15 for the standard 5", scaled down for the Micro drone. */
+	float DroneRadius = 15.0f;
 	/** Blade pass-through: after a limb cut the quad flies on through, and that agent's cut limb is ignored for PassTimer s. */
 	TWeakObjectPtr<AFpvWarAgent> PassAgent;
 	int32 PassLimb = -1;

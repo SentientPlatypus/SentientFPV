@@ -18,6 +18,7 @@
 #include "Engine/GameInstance.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
+#include "Misc/ConfigCacheIni.h"
 #include "FpvRunDirector.h"
 #include "FpvWarDirector.h"
 #include "FpvDemoCapture.h"
@@ -34,8 +35,8 @@
 
 namespace
 {
-	// War quad model: built as an X-frame 5" (motor-to-motor ~250 mm), all matte black carbon; War Mode draws it at
-	// WarModelScale (the 3.5" strike quad, ~150 mm).
+	// War quad model: built as an X-frame 5" (motor-to-motor ~250 mm), all matte black carbon; the Micro drone draws it
+	// at MicroScale.
 	const FLinearColor QuadCarbon(0.010f, 0.010f, 0.011f);
 	const FLinearColor QuadMatte(0.018f, 0.018f, 0.020f);
 	const FLinearColor QuadBell(0.032f, 0.032f, 0.036f);
@@ -54,13 +55,10 @@ namespace
 	constexpr float BladeLength = 34.0f;
 	constexpr float ViewBladeModel = 42.0f;
 
-	// War Mode strike airframe (fpv-core QuadPreset::Strike3p5inch): 3.5" props on a ~150 mm frame, 4S, 380 g AUW,
-	// 450 g per motor (T/W 4.7), 28 m/s prop pitch speed: ~100 km/h level top speed vs ~155 km/h for the 5".
-	constexpr uint32 WarAirframePreset = 4;
-	constexpr float WarAuwG = 380.0f;
-	constexpr float WarMotorThrustG = 450.0f;
-	constexpr float WarModelScale = 0.6f;
-	constexpr float WarCollisionRadius = 8.0f;
+	// Drone selection (every mode). Micro: same 5" airframe, rates and tune, but drawn and collided at MicroScale of
+	// the size, with linear motion scaled by the same factor, so the world reads bigger and gaps feel wider.
+	constexpr float MicroScaleDefault = 0.5f;
+	const TCHAR* DroneIniSection = TEXT("SentientFPV.Drone");
 }
 
 AFpvDronePawn::AFpvDronePawn()
@@ -668,42 +666,111 @@ void AFpvDronePawn::BladePassThrough(float SpeedKeep)
 	AddCameraKick(0.15f);
 }
 
-void AFpvDronePawn::RefreshAirframe()
+void AFpvDronePawn::LoadDroneChoice() const
 {
-	static const bool bFullQuad = FParse::Param(FCommandLine::Get(), TEXT("FpvWarFullQuad"));
-	const bool bWar = IsWarMode() && IsFlightSessionStarted() && !bFullQuad;
-	if (!bAirframeSet || bWar != bWarAirframe)
+	if (bDroneChoiceLoaded)
 	{
-		ApplyAirframe(bWar);
+		return;
+	}
+	bDroneChoiceLoaded = true;
+	if (GConfig)
+	{
+		int32 Saved = 0;
+		GConfig->GetInt(DroneIniSection, TEXT("Drone"), Saved, GGameUserSettingsIni);
+		DroneChoice = Saved == 1 ? 1 : 0;
+		float SavedScale = MicroScaleDefault;
+		if (GConfig->GetFloat(DroneIniSection, TEXT("MicroScale"), SavedScale, GGameUserSettingsIni))
+		{
+			MicroScale = FMath::Clamp(SavedScale, 0.2f, 1.0f);
+		}
+	}
+	// -FpvDrone=standard|micro (or 5inch) overrides the saved choice for this session only.
+	FString Flag;
+	if (FParse::Value(FCommandLine::Get(), TEXT("FpvDrone="), Flag))
+	{
+		Flag = Flag.ToLower();
+		if (Flag == TEXT("micro"))
+		{
+			DroneChoice = 1;
+		}
+		else if (Flag == TEXT("standard") || Flag == TEXT("5inch") || Flag == TEXT("5"))
+		{
+			DroneChoice = 0;
+		}
+	}
+	float FlagScale = 0.0f;
+	if (FParse::Value(FCommandLine::Get(), TEXT("FpvMicroScale="), FlagScale) && FlagScale > 0.0f)
+	{
+		MicroScale = FMath::Clamp(FlagScale, 0.2f, 1.0f);
 	}
 }
 
-void AFpvDronePawn::ApplyAirframe(bool bWar)
+void AFpvDronePawn::SetDroneChoice(int32 Choice, bool bSave)
+{
+	bDroneChoiceLoaded = true;
+	DroneChoice = Choice == 1 ? 1 : 0;
+	if (bSave && GConfig)
+	{
+		GConfig->SetInt(DroneIniSection, TEXT("Drone"), DroneChoice, GGameUserSettingsIni);
+		GConfig->Flush(false, GGameUserSettingsIni);
+	}
+	bAirframeSet = false;
+	RefreshAirframe();
+	UE_LOG(LogTemp, Log, TEXT("FPV drone: %s (scale %.2f)"), *GetDroneName(), ModelScale);
+}
+
+int32 AFpvDronePawn::GetDroneChoice() const
+{
+	LoadDroneChoice();
+	return DroneChoice;
+}
+
+FString AFpvDronePawn::GetDroneName() const
+{
+	LoadDroneChoice();
+	return DroneChoice == 1 ? TEXT("Micro") : TEXT("Standard 5\"");
+}
+
+void AFpvDronePawn::RefreshAirframe()
+{
+	LoadDroneChoice();
+	const bool bMicro = DroneChoice == 1;
+	if (!bAirframeSet || bMicro != bMicroDrone)
+	{
+		ApplyDroneScale(bMicro);
+	}
+}
+
+void AFpvDronePawn::ApplyDroneScale(bool bMicro)
 {
 	if (BaseCollisionRadius < 0.0f)
 	{
 		BaseCollisionRadius = CollisionRadius;
 	}
 	bAirframeSet = true;
-	bWarAirframe = bWar;
-	ModelScale = bWar ? WarModelScale : 1.0f;
-	CollisionRadius = bWar ? WarCollisionRadius : BaseCollisionRadius;
+	bMicroDrone = bMicro;
+	ModelScale = bMicro ? MicroScale : 1.0f;
+	SimAnchor = SimLocation;
+	MotionScale = ModelScale;
+	CollisionRadius = BaseCollisionRadius * ModelScale;
 	if (ModelRoot)
 	{
 		ModelRoot->SetRelativeScale3D(FVector(ModelScale));
 	}
+	// FPV camera sits closer to the quad's centre on the smaller drone, so eye height matches the size.
+	if (FpvCamera)
+	{
+		FpvCamera->SetRelativeLocation(FVector(10.0f, 0.0f, 5.0f) * ModelScale);
+	}
+	// The first-person blade tips scale with the drone too.
+	if (ViewBladeRoot)
+	{
+		ViewBladeRoot->SetRelativeScale3D(FVector(ModelScale));
+	}
 	if (QuadHandle)
 	{
-		// Only the airframe changes (mass, thrust, geometry, aero; the PID is rescaled to the reference response).
-		// Camera tilt / FOV and the rates stay the pilot's.
-		FpvQuadSetup Quad = Profile.quad;
-		if (bWar)
-		{
-			Quad.preset = WarAirframePreset;
-			Quad.auw_g = WarAuwG;
-			Quad.motor_thrust_g = WarMotorThrustG;
-		}
-		fpv_quad_set_config(QuadHandle, &Quad);
+		// Always the pilot's profile airframe in every mode. Rates are never touched here.
+		fpv_quad_set_config(QuadHandle, &Profile.quad);
 	}
 }
 
@@ -800,7 +867,7 @@ void AFpvDronePawn::GetBladeSegment(FVector& OutBase, FVector& OutTip) const
 	const FTransform& T = GetActorTransform();
 	// The mount sits on the (scaled) model's nose; the blade reach is the same for every airframe.
 	OutBase = T.TransformPosition(BladeMount * ModelScale);
-	OutTip = T.TransformPosition(BladeMount * ModelScale + FVector(BladeLength * BladeExtension + 1.2f, 0.0f, 0.0f));
+	OutTip = T.TransformPosition((BladeMount + FVector(BladeLength * BladeExtension + 1.2f, 0.0f, 0.0f)) * ModelScale);
 }
 
 UMaterialInstanceDynamic* AFpvDronePawn::MakeModelMid(UStaticMeshComponent* Part, const FLinearColor& Color, bool bGlow, float Intensity)
@@ -1385,6 +1452,7 @@ void AFpvDronePawn::StepPhysicsSimulation(float DeltaTime)
 void AFpvDronePawn::SnapSimPose(const FVector& Location, const FQuat& Rotation)
 {
 	SimPrevLocation = SimLocation = Location;
+	SimAnchor = Location;
 	SimPrevRotation = SimRotation = Rotation;
 	PhysicsAccumulator = 0.0f;
 }
@@ -1392,8 +1460,13 @@ void AFpvDronePawn::SnapSimPose(const FVector& Location, const FQuat& Rotation)
 void AFpvDronePawn::ApplySimulationToActor(const FpvState& State)
 {
 	const FVector From = SimLocation;
-	FVector To = RustToUnrealPosition(State.position);
+	const FVector RawTo = RustToUnrealPosition(State.position);
+	// Micro: the sim runs the full-size 5" dynamics; the world sees its linear motion scaled by MotionScale.
+	// SimAnchor is where the sim was left last step (it is moved back onto the actor after every step).
+	const float S = MotionScale;
+	FVector To = (S == 1.0f) ? RawTo : From + (RawTo - SimAnchor) * S;
 	FVector Velocity(State.velocity.x * 100.0f, -State.velocity.y * 100.0f, State.velocity.z * 100.0f);
+	Velocity *= S;
 	const FQuat NewRotation = RustToUnrealRotation(State.orientation);
 
 	FHitResult Hit;
@@ -1452,9 +1525,20 @@ void AFpvDronePawn::ApplySimulationToActor(const FpvState& State)
 		AngVel.x = State.angular_velocity.x * AngularDamping;
 		AngVel.y = State.angular_velocity.y * AngularDamping;
 		AngVel.z = State.angular_velocity.z * AngularDamping;
-		fpv_quad_set_kinematics(QuadHandle, UnrealToRustVector(Resolved), UnrealToRustVector(Velocity), AngVel);
+		fpv_quad_set_kinematics(QuadHandle, UnrealToRustVector(Resolved), UnrealToRustVector(Velocity / S), AngVel);
+		SimAnchor = Resolved;
 
 		To = Resolved;
+	}
+	else if (S != 1.0f)
+	{
+		// Keep the sim's own (unscaled) velocity, but put it where the actor is so the next step's delta is unscaled.
+		fpv_quad_set_kinematics(QuadHandle, UnrealToRustVector(To), State.velocity, State.angular_velocity);
+		SimAnchor = To;
+	}
+	else
+	{
+		SimAnchor = To;
 	}
 
 	SimLocation = To;
