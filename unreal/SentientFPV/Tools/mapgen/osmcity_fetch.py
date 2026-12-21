@@ -19,6 +19,7 @@ CITIES = {  # name: (lat, lon, half_m, building tile m)
     "singapore": (1.2850, 103.8550, 4000, 2000),
     "tokyo": (35.6840, 139.7490, 6000, 1500),
     "seattle": (47.6120, -122.3420, 5500, 2500),   # Kerry Park / Queen Anne to the port and West Seattle bridge
+    "cornell": (42.4496, -76.4842, 2400, 1600),    # Cornell University, Ithaca NY: West / Central / North campus, gorges, Collegetown
 }
 MARGIN = 250.0
 
@@ -81,7 +82,7 @@ out tags geom qt;"""
 
 # extra street classes per city (the default list stops at tertiary, which drops most of a street grid: in Manhattan
 # and Brooklyn most cross streets are highway=residential / unclassified, and alleys are service)
-FEAT_HW = {c: "|residential|unclassified|living_street|service" for c in ("newyork", "jakarta", "singapore", "tokyo")}
+FEAT_HW = {c: "|residential|unclassified|living_street|service" for c in ("newyork", "jakarta", "singapore", "tokyo", "cornell")}
 
 
 def fetch_osm(names):
@@ -275,8 +276,9 @@ DEM_CITIES = {
     "singapore": (1.2850, 103.8550, 4000, cop_url),
     "tokyo": (35.6840, 139.7490, 6000, cop_url),
     "seattle": (47.6120, -122.3420, 5500, "3dep_1m"),
+    "cornell": (42.4496, -76.4842, 2400, "3dep_1m"),
 }
-DEM_N = {"seattle": 4097, "newyork": 4097}   # 2.8 m samples of the 1 m lidar DEM (default 1025)
+DEM_N = {"seattle": 4097, "newyork": 4097, "cornell": 2049}   # 2.8 m samples of the 1 m lidar DEM (default 1025)
 BACKDROPS = {  # name: lat, lon, half_m, n
     "rainier": (46.8529, -121.7604, 14000, 513, usgs_url),
     "fuji": (35.3606, 138.7274, 16000, 513, cop_url),

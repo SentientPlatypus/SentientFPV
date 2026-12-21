@@ -25,7 +25,7 @@ sys.path.insert(0, os.path.join(HERE, "mapgen"))
 DATA = os.path.join(HERE, "data")
 OUT = os.path.join(HERE, "..", "Content", "WarData")
 RAW = "/workspace/fpv-cities-data"
-OSM_CITIES = {"NewYork": "newyork", "Seattle": "seattle", "Jakarta": "jakarta", "Singapore": "singapore", "Tokyo": "tokyo"}
+OSM_CITIES = {"NewYork": "newyork", "Seattle": "seattle", "Jakarta": "jakarta", "Singapore": "singapore", "Tokyo": "tokyo", "Cornell": "cornell"}
 LEFT = {"jakarta", "singapore", "tokyo"}
 DRIVE = {"motorway", "trunk", "primary", "secondary", "tertiary", "residential", "unclassified", "living_street",
          "motorway_link", "trunk_link", "primary_link", "secondary_link", "tertiary_link"}

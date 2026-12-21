@@ -234,6 +234,7 @@ MAT_TEX = {
     "steel_green": "rusty_painted_metal", "rust": "rusty_metal_02",
 }
 DEM_CREDIT = {
+    "Cornell": "Elevation: USGS 3D Elevation Program (3DEP) 1 m lidar DEM (seamless), public domain",
     "NewYork": "Elevation: USGS 3D Elevation Program (3DEP) 1/3 arc-second, public domain",
     "Seattle": "Elevation, building and bridge heights: USGS 3D Elevation Program (3DEP) 1 m lidar DEM and lidar point "
                "cloud WA_KingCo_1_2021, public domain",

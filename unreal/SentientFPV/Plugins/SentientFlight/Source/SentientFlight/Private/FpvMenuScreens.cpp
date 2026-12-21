@@ -89,6 +89,7 @@ namespace
 			{ TEXT("Jakarta"), TEXT("Real central Jakarta. Obelisk, tower corridor, flyovers.") },
 			{ TEXT("Singapore"), TEXT("Real Marina Bay at blue hour. Supertrees, wheel, domes.") },
 			{ TEXT("Tokyo"), TEXT("Real Tokyo at night. Lattice tower, expressways, neon.") },
+			{ TEXT("Cornell"), TEXT("Real Cornell University, Ithaca. McGraw Tower, Arts Quad, Libe Slope, gorges.") },
 			{ TEXT("Seattle"), TEXT("Real Seattle, overcast. Needle tower, waterfront, I-5.") },
 		};
 		const FString* Found = Blurbs.Find(Short);

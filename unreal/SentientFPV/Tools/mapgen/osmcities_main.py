@@ -30,8 +30,9 @@ GLOW = {"lamp": (255, 200, 120), "aviation": (255, 30, 20), "torch": (255, 200, 
         "ferry_light": (255, 235, 200), "clock": (255, 245, 220)}
 
 BUILDERS = {"NewYork": "build_newyork", "Jakarta": "build_jakarta", "Singapore": "build_singapore",
-            "Tokyo": "build_tokyo", "Seattle": "build_seattle"}
-SKY = {"NewYork": "dusk", "Jakarta": "haze", "Singapore": "dusk", "Tokyo": "night", "Seattle": "overcast"}
+            "Tokyo": "build_tokyo", "Seattle": "build_seattle",
+            "Cornell": "build_cornell"}
+SKY = {"NewYork": "dusk", "Jakarta": "haze", "Singapore": "dusk", "Tokyo": "night", "Seattle": "overcast", "Cornell": "day"}
 
 
 def previews(c, layout, out_dir):

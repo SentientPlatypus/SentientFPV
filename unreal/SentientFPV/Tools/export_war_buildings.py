@@ -40,8 +40,8 @@ DATA = os.path.join(HERE, "data")
 OUT = os.path.join(HERE, "..", "Content", "WarData")
 RAW = "/workspace/fpv-cities-data"
 MAPS = {"City": "city", "NewYork": "newyork", "Tokyo": "tokyo", "LosAngeles": "losangeles", "Seattle": "seattle",
-        "Jakarta": "jakarta", "Singapore": "singapore"}
-OSM = {"newyork", "tokyo", "seattle", "jakarta", "singapore"}
+        "Jakarta": "jakarta", "Singapore": "singapore", "Cornell": "cornell"}
+OSM = {"newyork", "tokyo", "seattle", "jakarta", "singapore", "cornell"}
 ARCH = ["Mall", "Florist", "Hardware", "Market", "Boutique", "Shop", "Cafe", "Office", "Apartment", "Warehouse"]
 QUOTA = {"Mall": 2, "Florist": 1, "Hardware": 1, "Market": 1, "Boutique": 1, "Shop": 1, "Cafe": 2, "Office": 3,
          "Apartment": 2, "Warehouse": 1}

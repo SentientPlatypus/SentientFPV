@@ -3398,7 +3398,7 @@ void AFpvWarBuilding::Frontage()
 		AddSign(Txt, FVector(E, Fy - 308.0f, Cz + 14.0f), -90.0f, FMath::Clamp(Cw / FMath::Max(Txt.Len(), 6) * 1.1f, 22.0f, 40.0f), SignCol);
 		for (int32 s = -1; s <= 1; s += 2)
 		{
-			Box(Metal, FVector(E + s * (Cw * 0.5f - 10.0f), Fy - 150.0f, Cz + 120.0f), FVector(3.0f, 3.0f, 280.0f), FRotator(-45.0f, 90.0f, 0.0f));
+			Box(Trim, FVector(E + s * (Cw * 0.5f - 10.0f), Fy - 150.0f, Cz + 120.0f), FVector(3.0f, 3.0f, 280.0f), FRotator(-45.0f, 90.0f, 0.0f));
 		}
 		AddLight(FVector(E, Fy - 160.0f, Cz - 50.0f), 1200.0f, 800.0f, T == EFpvWarBuildingType::Office ? Cool : Warm);
 		// house-number plaque beside the door

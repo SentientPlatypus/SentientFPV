@@ -1408,3 +1408,9 @@ def build_seattle_v1():
     t, layout = c.save(DATA, (sp[0], sp[1], float(c.ground(*sp)), yaw_s), extra={"backdrops": [rainier]})
     print(f"  Seattle done in {time.time() - t0:.0f}s")
     return c, t, layout
+
+
+def build_cornell():
+    """Cornell lives in cornell.py."""
+    import cornell
+    return cornell.build()
