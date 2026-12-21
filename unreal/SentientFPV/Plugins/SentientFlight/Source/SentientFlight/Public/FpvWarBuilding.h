@@ -126,6 +126,14 @@ struct FFpvWarBuildingSpec
  * walking room-to-room through door waypoints, always inside furniture-free Walk rects.
  */
 /** One staged step of a streamed twin: register a component, or give a registered one its collision back. */
+/** One storey of a tall streamed tower whose structure waits to be added to the components. */
+struct FFpvDeferredFloor
+{
+	int32 Floor = 0;
+	FBox Box = FBox(ForceInit);
+	TMap<UInstancedStaticMeshComponent*, TArray<FTransform>> Parts;
+};
+
 struct FFpvStageItem
 {
 	TWeakObjectPtr<UInstancedStaticMeshComponent> C;
@@ -214,8 +222,10 @@ public:
 	void FinishDeferred();
 	/** Run every staged step whose bounds are within Radius of P now (the quad is about to reach it). */
 	int32 FinishNear(const FVector& P, float Radius);
-	bool HasDeferred() const { return Staged.Num() > 0; }
-	void CancelStaging() { Staged.Reset(); }
+	bool HasDeferred() const { return Staged.Num() > 0 || DeferredFloors.Num() > 0; }
+	void CancelStaging() { Staged.Reset(); DeferredFloors.Reset(); }
+	/** Tall streamed towers: storeys whose structure is generated but not yet added (see DeferredFloors). */
+	int32 GetDeferredFloorCount() const { return DeferredFloors.Num(); }
 	/** Where staged steps are prioritised from (the quad), set by the director each tick. */
 	static FVector StageFocus;
 	/** No budgeted staging this frame (a twin was just swapped in / out). */
@@ -343,6 +353,18 @@ private:
 	/** While BuildSpec runs: instances queued per component, added in one batch at the end. */
 	TMap<UInstancedStaticMeshComponent*, TArray<FTransform>> Pending;
 	TArray<FFpvStageItem> Staged;
+	/** Tall towers (streamed): non-detail storeys far from the quad, added later nearest first (budgeted in
+	 *  RegisterDeferred, immediately by FinishNear / FinishDeferred). Instances are generated in the same order as a
+	 *  full build, so the result is identical once every storey is in. */
+	TArray<FFpvDeferredFloor> DeferredFloors;
+	/** While generating a deferred storey: its Parts instead of Pending. */
+	TMap<UInstancedStaticMeshComponent*, TArray<FTransform>>* FloorSink = nullptr;
+	/** Shell components whose collision moved into hidden chunks (streamed twins). */
+	TSet<UInstancedStaticMeshComponent*> FloorColSource;
+	void QueueInstance(UInstancedStaticMeshComponent* Ism, const FTransform& T);
+	void AddDeferredFloor(int32 Index);
+	int32 PickDeferredFloor(const FVector& P, double* OutDistSq = nullptr) const;
+	int32 SinkFloorIdx = INDEX_NONE;
 	TSet<UInstancedStaticMeshComponent*> ShellChunks;
 	void RunStage(const FFpvStageItem& It);
 	static double FrameRegisterMs;

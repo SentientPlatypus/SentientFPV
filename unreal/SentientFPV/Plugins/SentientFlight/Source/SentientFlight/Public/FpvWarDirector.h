@@ -860,6 +860,20 @@ private:
 	AFpvWarBuilding* PlaceBuilding(const FVector& Center, float MinR, float MaxR, bool bCompact = false, float MaxSlope = 300.0f);
 	void SpawnIndoorPopulation(AFpvWarBuilding* B, int32 Count);
 	void RebalanceIndoor();
+	/** Wanted indoor counts for every building (the first half of RebalanceIndoor). */
+	void BeginIndoorFill();
+	/** Bring one building's indoor crowd to its wanted count (the second half of RebalanceIndoor). */
+	void FillIndoorBuilding(AFpvWarBuilding* B);
+	/** Contract crowd fill spread over frames (normal play). True once done. */
+	bool StepCrowdFill();
+	bool bSliceCrowdFill = false;
+	int32 CrowdFillPhase = 0;      // 0 done, 1 street population, 2 indoor population
+	int32 CrowdFillIndoorIdx = 0;
+	int32 CrowdFillFrames = 0;
+	double CrowdFillT0 = 0.0;
+	double CrowdFillMs = 0.0;
+	double CrowdSliceEnd = 0.0;    // > 0 while a sliced SpawnPopulation runs: stop at this time
+	bool bCrowdSliceCut = false;
 	bool SpawnIndoorTarget(AFpvWarBuilding* B, int32 ForceFloor);
 	void InitIndoorAgent(AFpvWarAgent* A, AFpvWarBuilding* B, int32 Room, const FVector2D& Local);
 	void PlanIndoor(AFpvWarAgent* A, AFpvWarBuilding* B, const FVector& DroneLoc);

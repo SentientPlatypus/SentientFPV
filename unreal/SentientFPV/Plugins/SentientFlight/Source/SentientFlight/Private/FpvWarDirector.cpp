@@ -2122,6 +2122,8 @@ void AFpvWarDirector::Bind(AFpvDronePawn* InPawn)
 	bScaleShotMode = FParse::Param(FCommandLine::Get(), TEXT("FpvWarScaleShot"));
 	bShotMode = FParse::Param(FCommandLine::Get(), TEXT("FpvWarShot")) || bNpcShotMode || bGlassShot || bScaleShotMode;
 	bBench = FParse::Param(FCommandLine::Get(), TEXT("FpvBench"));
+	bSliceCrowdFill = !(bShotMode || bBench || FParse::Param(FCommandLine::Get(), TEXT("FpvWarSelfTest")) || FParse::Param(FCommandLine::Get(), TEXT("FpvWarNpcRoster"))
+		|| AFpvDemoCapture::IsRequested() || FParse::Param(FCommandLine::Get(), TEXT("FpvSyncBuild")));
 	AFpvWarBuilding::bSyncRegister = bShotMode || FParse::Param(FCommandLine::Get(), TEXT("FpvWarSelfTest")) || FParse::Param(FCommandLine::Get(), TEXT("FpvSyncBuild"));
 	{
 		FString RosterStatus;
@@ -2733,6 +2735,11 @@ void AFpvWarDirector::SpawnPopulation(bool bInitial)
 	int32 Budget = bInitial ? 400 : (bBig ? 10 : 4);
 	while (People < WantPeople && Budget-- > 0)
 	{
+		if (CrowdSliceEnd > 0.0 && FPlatformTime::Seconds() > CrowdSliceEnd)
+		{
+			bCrowdSliceCut = true;
+			break;
+		}
 		AFpvWarAgent* A = TakeAgent(EFpvWarKind::Person);
 		const float Roll = Rng.FRand();
 		const bool bOk = Roll < HotShare ? PlaceAgent(A, Hotspots[Rng.RandRange(0, Hotspots.Num() - 1)], 0.0f, 1800.0f, MinDrone * 0.6f)
@@ -2752,6 +2759,11 @@ void AFpvWarDirector::SpawnPopulation(bool bInitial)
 	Budget = bInitial ? 160 : (bBig ? 6 : 3);
 	while (Vehicles < WantVehicles && Budget-- > 0)
 	{
+		if (CrowdSliceEnd > 0.0 && FPlatformTime::Seconds() > CrowdSliceEnd)
+		{
+			bCrowdSliceCut = true;
+			break;
+		}
 		AFpvWarAgent* A = TakeAgent(Rng.FRand() < 0.62f ? EFpvWarKind::Car : EFpvWarKind::Van);
 		const bool bNear = Rng.FRand() < NearShare + 0.1f;
 		const bool bOk = Roads.IsValid()
@@ -2772,6 +2784,62 @@ void AFpvWarDirector::SpawnPopulation(bool bInitial)
 }
 
 // ---- contract lifecycle ---------------------------------------------------------------------
+
+bool AFpvWarDirector::StepCrowdFill()
+{
+	if (CrowdFillPhase == 0)
+	{
+		return true;
+	}
+	const double Ts = FPlatformTime::Seconds();
+	constexpr double SliceMs = 4.0;
+	CrowdSliceEnd = Ts + SliceMs / 1000.0;
+	bCrowdSliceCut = false;
+	++CrowdFillFrames;
+	if (CrowdFillPhase == 1)
+	{
+		SpawnPopulation(true);
+		if (!bCrowdSliceCut)
+		{
+			CrowdFillPhase = bRealBuildings ? 2 : 0;
+		}
+	}
+	// indoor crowd: same result as one RebalanceIndoor (buildings are visited in order, the budget scale only
+		// depends on the wanted counts), spread over frames
+	while (CrowdFillPhase == 2 && !bCrowdSliceCut)
+	{
+		if (CrowdFillIndoorIdx == 0)
+		{
+			BeginIndoorFill();
+		}
+		if (CrowdFillIndoorIdx >= Buildings.Num())
+		{
+			CrowdFillPhase = 0;
+			break;
+		}
+		FillIndoorBuilding(Buildings[CrowdFillIndoorIdx++]);
+		bCrowdSliceCut = FPlatformTime::Seconds() > CrowdSliceEnd;
+	}
+	CrowdSliceEnd = 0.0;
+	CrowdFillMs += (FPlatformTime::Seconds() - Ts) * 1000.0;
+	if (CrowdFillPhase == 0)
+	{
+		int32 People = 0, Vehicles = 0, Indoor = 0;
+		for (const TWeakObjectPtr<AFpvWarAgent>& W : Active)
+		{
+			if (const AFpvWarAgent* A = W.Get())
+			{
+				if (!A->bTarget)
+				{
+					(A->bIndoor ? Indoor : (A->GetKind() == EFpvWarKind::Person ? People : Vehicles)) += 1;
+				}
+			}
+		}
+		UE_LOG(LogTemp, Log, TEXT("FPV war: contract crowd filled over %d frames, %.1f ms total (%.0f ms since contract start): %d civilians + %d vehicles + %d indoors"),
+			CrowdFillFrames, CrowdFillMs, (FPlatformTime::Seconds() - CrowdFillT0) * 1000.0, People, Vehicles, Indoor);
+	}
+	return CrowdFillPhase == 0;
+}
 
 void AFpvWarDirector::BuildContract()
 {
@@ -2937,7 +3005,21 @@ void AFpvWarDirector::BuildContract()
 		bInternalReset = false;
 	}
 	ChooseHotspots();
-	SpawnPopulation(true);
+	CrowdFillPhase = 0;
+	if (bSliceCrowdFill)
+	{
+		// Normal play: the crowd (up to a few hundred placements, each with ground traces) is filled over the next
+		// frames within a small per-frame budget instead of one long hitch. Selftests / shots / bench stay synchronous.
+		CrowdFillPhase = 1;
+		CrowdFillT0 = T0;
+		CrowdFillMs = 0.0;
+		CrowdFillFrames = 0;
+		StepCrowdFill();
+	}
+	else
+	{
+		SpawnPopulation(true);
+	}
 
 	int32 People = 0, Vehicles = 0, Indoor = 0;
 	for (const TWeakObjectPtr<AFpvWarAgent>& W : Active)
@@ -4523,6 +4605,10 @@ void AFpvWarDirector::Tick(float DeltaSeconds)
 		BuildContract();
 		return;
 	}
+	if (CrowdFillPhase != 0)
+	{
+		StepCrowdFill();
+	}
 	const float Now = GetWorld() ? static_cast<float>(GetWorld()->GetTimeSeconds()) : 0.0f;
 	if (bBench)
 	{
@@ -4531,7 +4617,7 @@ void AFpvWarDirector::Tick(float DeltaSeconds)
 	if (bRealBuildings)
 	{
 		IndoorLodTimer -= Dt;
-		if (IndoorLodTimer <= 0.0f)
+		if (IndoorLodTimer <= 0.0f && CrowdFillPhase == 0)
 		{
 			IndoorLodTimer = 2.0f;
 			RebalanceIndoor();
@@ -8103,6 +8189,33 @@ void AFpvWarDirector::SpawnIndoorPopulation(AFpvWarBuilding* B, int32 Count)
 
 void AFpvWarDirector::RebalanceIndoor()
 {
+	if (CrowdFillPhase != 0)
+	{
+		// finish a sliced contract fill first so this pass sees the full crowd
+		const double Saved = CrowdSliceEnd;
+		CrowdSliceEnd = 0.0;
+		if (CrowdFillPhase == 1)
+		{
+			SpawnPopulation(true);
+			CrowdFillPhase = bRealBuildings ? 2 : 0;
+		}
+		if (CrowdFillPhase == 2)
+		{
+			if (CrowdFillIndoorIdx == 0) { BeginIndoorFill(); }
+			while (CrowdFillIndoorIdx < Buildings.Num()) { FillIndoorBuilding(Buildings[CrowdFillIndoorIdx++]); }
+			CrowdFillPhase = 0;
+		}
+		CrowdSliceEnd = Saved;
+	}
+	BeginIndoorFill();
+	for (AFpvWarBuilding* B : Buildings)
+	{
+		FillIndoorBuilding(B);
+	}
+}
+
+void AFpvWarDirector::BeginIndoorFill()
+{
 	for (AFpvWarBuilding* B : Buildings)
 	{
 		if (!IsValid(B))
@@ -8112,7 +8225,6 @@ void AFpvWarDirector::RebalanceIndoor()
 		B->WantIndoor = FMath::RoundToInt(WantIndoorBase * (B->bHotspot ? 1.3f : 1.0f) * FMath::Clamp(B->GetDetailFloorCount() / 3.0f, 1.0f, 1.8f));
 		if (bRealBuildings)
 		{
-			// Real cities hold a dozen+ buildings: only those near the drone, the hunt zone or the target are populated.
 			const AFpvDronePawn* Pw = Pawn.Get();
 			const AFpvWarAgent* Tg = Target.Get();
 			float D = static_cast<float>(FVector::Dist2D(B->GetActorLocation(), ZoneCenter));
@@ -8124,7 +8236,6 @@ void AFpvWarDirector::RebalanceIndoor()
 			}
 		}
 	}
-	// One indoor budget for the whole city (10+ live twins must not cost more than the old 6): scale down evenly.
 	{
 		int32 Sum = 0;
 		for (AFpvWarBuilding* B : Buildings) { Sum += IsValid(B) ? B->WantIndoor : 0; }
@@ -8138,11 +8249,15 @@ void AFpvWarDirector::RebalanceIndoor()
 			}
 		}
 	}
-	for (AFpvWarBuilding* B : Buildings)
+	CrowdFillIndoorIdx = 0;
+}
+
+void AFpvWarDirector::FillIndoorBuilding(AFpvWarBuilding* B)
+{
 	{
 		if (!IsValid(B))
 		{
-			continue;
+			return;
 		}
 		int32 Have = 0;
 		TArray<AFpvWarAgent*> Mine;

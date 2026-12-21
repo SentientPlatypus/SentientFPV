@@ -6,6 +6,8 @@
 #include "Engine/StaticMesh.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInterface.h"
+#include "FpvDisplaySubsystem.h"
+#include "Engine/World.h"
 
 namespace
 {
@@ -297,6 +299,9 @@ void AFpvWarBuilding::Clear()
 	}
 	Isms.Reset();
 	Staged.Reset();
+	DeferredFloors.Reset();
+	FloorSink = nullptr;
+	FloorColSource.Reset();
 	Lights.Reset();
 	Signs.Reset();
 	Mids.Reset();
@@ -387,7 +392,7 @@ void AFpvWarBuilding::Box(UInstancedStaticMeshComponent* Ism, const FVector& Cen
 	T.SetScale3D(Size / 100.0f);
 	if (bBatching)
 	{
-		Pending.FindOrAdd(Ism).Add(T);
+		QueueInstance(Ism, T);
 		return;
 	}
 	Ism->AddInstance(T);
@@ -405,10 +410,20 @@ void AFpvWarBuilding::Cyl(UInstancedStaticMeshComponent* Ism, const FVector& Cen
 	T.SetScale3D(FVector(Radius * 2.0f / 100.0f, Radius * 2.0f / 100.0f, Height / 100.0f));
 	if (bBatching)
 	{
-		Pending.FindOrAdd(Ism).Add(T);
+		QueueInstance(Ism, T);
 		return;
 	}
 	Ism->AddInstance(T);
+}
+
+void AFpvWarBuilding::QueueInstance(UInstancedStaticMeshComponent* Ism, const FTransform& T)
+{
+	if (FloorSink)
+	{
+		FloorSink->FindOrAdd(Ism).Add(T);
+		return;
+	}
+	Pending.FindOrAdd(Ism).Add(T);
 }
 
 void AFpvWarBuilding::WallX(UInstancedStaticMeshComponent* Ism, float Y, float X0, float X1, float Z0, float Z1, float Thick, TArray<FGap> Gaps)
@@ -477,7 +492,17 @@ void AFpvWarBuilding::WallY(UInstancedStaticMeshComponent* Ism, float X, float Y
 
 void AFpvWarBuilding::AddLight(const FVector& Local, float Lumens, float Radius, const FLinearColor& Color)
 {
-	if (Lights.Num() >= LightBudget)
+	// LOW / MEDIUM: fewer movable interior lights per twin, and they fade out closer.
+	int32 Gfx = 2;
+	if (const UWorld* W = GetWorld())
+	{
+		if (const UFpvDisplaySubsystem* Display = W->GetSubsystem<UFpvDisplaySubsystem>())
+		{
+			Gfx = Display->GetQualityLevel();
+		}
+	}
+	const int32 Budget = Gfx <= 0 ? LightBudget / 2 : (Gfx == 1 ? (LightBudget * 2) / 3 : LightBudget);
+	if (Lights.Num() >= Budget)
 	{
 		return;
 	}
@@ -492,7 +517,7 @@ void AFpvWarBuilding::AddLight(const FVector& Local, float Lumens, float Radius,
 	L->SetIntensityUnits(ELightUnits::Lumens);
 	L->SetIntensity(Lumens);
 	L->SetSourceRadius(25.0f);
-	L->MaxDrawDistance = 9000.0f;
+	L->MaxDrawDistance = Gfx <= 0 ? 5000.0f : (Gfx == 1 ? 6500.0f : 9000.0f);
 	L->MaxDistanceFadeRange = 2000.0f;
 	L->RegisterComponent();
 	Lights.Add(L);
@@ -795,6 +820,88 @@ void AFpvWarBuilding::RepairGlass()
 	BrokenPanes = 0;
 }
 
+void AFpvWarBuilding::AddDeferredFloor(int32 Index)
+{
+	if (!DeferredFloors.IsValidIndex(Index))
+	{
+		return;
+	}
+	FFpvDeferredFloor Df = MoveTemp(DeferredFloors[Index]);
+	DeferredFloors.RemoveAt(Index);
+	for (TPair<UInstancedStaticMeshComponent*, TArray<FTransform>>& KV : Df.Parts)
+	{
+		UInstancedStaticMeshComponent* C = KV.Key;
+		if (!IsValid(C) || KV.Value.Num() == 0)
+		{
+			continue;
+		}
+		if (C->GetStaticMesh() == KitCopy.Cube)
+		{
+			MergeBoxes(KV.Value);
+		}
+		if (!C->IsRegistered())
+		{
+			// furniture-style component still waiting for its staged registration: fold the storey into it
+			C->AddInstances(KV.Value, false, false, false);
+			continue;
+		}
+		C->AddInstances(KV.Value, false, false, false);
+		const bool bChunked = FloorColSource.Contains(C);
+		if (bChunked || C->GetCollisionEnabled() != ECollisionEnabled::NoCollision)
+		{
+			// collision in a hidden chunk like the streamed shell (or straight on the component if it kept its bodies)
+			UInstancedStaticMeshComponent* Cc = C;
+			if (bChunked)
+			{
+				Cc = MakeIsmRaw(C->GetStaticMesh(), C->GetMaterial(0), true);
+				Cc->BodyInstance.CopyBodyInstancePropertiesFrom(&C->BodyInstance);
+				Cc->SetCastShadow(false);
+				Cc->SetVisibility(false);
+				Cc->SetHiddenInGame(true);
+				Cc->ComponentTags = C->ComponentTags;
+				Cc->ComponentTags.Add(ColChunkTag);
+				Cc->AddInstances(KV.Value, false, false, false);
+			}
+			if (bChunked)
+			{
+				// one storey's worth: register straight away with its bodies
+				Cc->RegisterComponent();
+			}
+			else if (C->GetCollisionEnabled() == ECollisionEnabled::NoCollision)
+			{
+				// bodies still staged off: include them when the staged step turns collision back on
+				for (FFpvStageItem& Si : Staged)
+				{
+					if (Si.C.Get() == C && !Si.bRegister)
+					{
+						Si.Box += Df.Box;
+					}
+				}
+			}
+		}
+	}
+}
+
+int32 AFpvWarBuilding::PickDeferredFloor(const FVector& P, double* OutDistSq) const
+{
+	int32 Best = INDEX_NONE;
+	double BestD = TNumericLimits<double>::Max();
+	for (int32 i = 0; i < DeferredFloors.Num(); ++i)
+	{
+		const double Dd = DeferredFloors[i].Box.ComputeSquaredDistanceToPoint(P);
+		if (Dd < BestD)
+		{
+			BestD = Dd;
+			Best = i;
+		}
+	}
+	if (OutDistSq)
+	{
+		*OutDistSq = BestD;
+	}
+	return Best;
+}
+
 void AFpvWarBuilding::RunStage(const FFpvStageItem& It)
 {
 	UInstancedStaticMeshComponent* C = It.C.Get();
@@ -821,6 +928,24 @@ bool AFpvWarBuilding::RegisterDeferred(double BudgetMs)
 	{
 		FrameRegisterFrame = GFrameCounter;
 		FrameRegisterMs = 0.0;
+	}
+	// deferred storeys first only once the staged collision / furniture is in, or when one is closer than all of it
+	while (DeferredFloors.Num() > 0 && (FrameRegisterMs < BudgetMs || BudgetMs <= 0.0))
+	{
+		double Fd = 0.0;
+		const int32 Fi = PickDeferredFloor(StageFocus, &Fd);
+		if (Staged.Num() > 0)
+		{
+			double Sd = TNumericLimits<double>::Max();
+			for (const FFpvStageItem& Si : Staged) { Sd = FMath::Min(Sd, Si.Box.ComputeSquaredDistanceToPoint(StageFocus)); }
+			if (Fd >= Sd)
+			{
+				break;
+			}
+		}
+		const double T0 = FPlatformTime::Seconds();
+		AddDeferredFloor(Fi);
+		FrameRegisterMs += (FPlatformTime::Seconds() - T0) * 1000.0;
 	}
 	while (Staged.Num() > 0 && (FrameRegisterMs < BudgetMs || BudgetMs <= 0.0))
 	{
@@ -849,6 +974,14 @@ int32 AFpvWarBuilding::FinishNear(const FVector& P, float Radius)
 {
 	int32 N = 0;
 	const double R2 = static_cast<double>(Radius) * Radius;
+	for (int32 i = DeferredFloors.Num() - 1; i >= 0; --i)
+	{
+		if (DeferredFloors[i].Box.ComputeSquaredDistanceToPoint(P) < R2)
+		{
+			AddDeferredFloor(i);
+			++N;
+		}
+	}
 	for (int32 i = Staged.Num() - 1; i >= 0; --i)
 	{
 		if (Staged[i].Box.ComputeSquaredDistanceToPoint(P) < R2)
@@ -870,6 +1003,10 @@ void AFpvWarBuilding::MarkFrameBusy()
 
 void AFpvWarBuilding::FinishDeferred()
 {
+	for (int32 Guard = 0; DeferredFloors.Num() > 0 && Guard < 1000; ++Guard)
+	{
+		AddDeferredFloor(DeferredFloors.Num() - 1);
+	}
 	RegisterDeferred(0.0);
 }
 
@@ -1473,9 +1610,23 @@ void AFpvWarBuilding::BuildSpec(const FFpvWarKit& Kit, const FFpvWarBuildingSpec
 	}
 
 	// ---- slabs, shaft, stairs / escalators, railings, columns
+	// Tall towers on stream-in: the storey structure (slabs, stairs, shaft railings, core columns) of storeys far above /
+	// below the quad is generated now but added to the components later, nearest the quad first, over the next frames
+	// (AddDeferredFloor) - see DeferredFloors. Detail (furnished) storeys and the ones around the quad go in right away.
+	const bool bFloorStaging = !bSyncRegister && NumFloors > 8;
+	const FVector FocusLocal = GetActorTransform().InverseTransformPosition(StageFocus);
 	for (int32 F = 0; F < NumFloors; ++F)
 	{
 		const float Z0 = F * FloorH;
+		const bool bDeferFloor = bFloorStaging && !IsDetailFloor(F) && F > 1
+			&& (FocusLocal.Z < Z0 - 3.0f * FloorH || FocusLocal.Z > Z0 + 4.0f * FloorH);
+		if (bDeferFloor)
+		{
+			// index, not pointer: the array may reallocate on later storeys
+			SinkFloorIdx = DeferredFloors.AddDefaulted();
+			DeferredFloors[SinkFloorIdx].Floor = F;
+			FloorSink = &DeferredFloors[SinkFloorIdx].Parts;
+		}
 		auto SlabRect = [&](UInstancedStaticMeshComponent* Ism, float Ax, float Ay, float Bx, float By)
 		{
 			if (Bx - Ax < 20.0f || By - Ay < 20.0f)
@@ -1597,6 +1748,7 @@ void AFpvWarBuilding::BuildSpec(const FFpvWarKit& Kit, const FFpvWarBuildingSpec
 			Box(GlowWarm, FVector(0.0f, Y0 + 300.0f, Zc), FVector(FMath::Min(Half.X * 1.4f, 1600.0f), 16.0f, 6.0f));
 			Box(GlowWarm, FVector(0.0f, Y1 - 300.0f, Zc), FVector(FMath::Min(Half.X * 1.4f, 1600.0f), 16.0f, 6.0f));
 		}
+		FloorSink = nullptr;
 	}
 
 	// ---- roof with the skylight over the shaft / atrium
@@ -1769,6 +1921,7 @@ void AFpvWarBuilding::BuildSpec(const FFpvWarKit& Kit, const FFpvWarBuildingSpec
 				Fill.Emplace(Cc, MoveTemp(Part));
 			}
 			Src->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+			FloorColSource.Add(Src);
 		}
 		Fill.Emplace(KV.Key, MoveTemp(KV.Value));
 	}
@@ -1832,7 +1985,25 @@ void AFpvWarBuilding::BuildSpec(const FFpvWarKit& Kit, const FFpvWarBuildingSpec
 		}
 	}
 	ShellChunks.Reset();
-	if (Staged.Num() > 0)
+	if (DeferredFloors.Num() > 0)
+	{
+		const FTransform Xf = GetActorTransform();
+		const float Rr = static_cast<float>(Half.Size()) + WallT + 100.0f;
+		for (FFpvDeferredFloor& Df : DeferredFloors)
+		{
+			FBox Wb(ForceInit);
+			for (float Sx : { -Rr, Rr })
+			{
+				for (float Sy : { -Rr, Rr })
+				{
+					Wb += Xf.TransformPosition(FVector(Sx, Sy, Df.Floor * FloorH - 30.0f));
+					Wb += Xf.TransformPosition(FVector(Sx, Sy, (Df.Floor + 1) * FloorH));
+				}
+			}
+			Df.Box = Wb;
+		}
+	}
+	if (Staged.Num() > 0 || DeferredFloors.Num() > 0)
 	{
 		SetActorTickEnabled(true);
 	}

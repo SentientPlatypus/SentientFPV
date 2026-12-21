@@ -385,7 +385,9 @@ AFpvDronePawn::AFpvDronePawn()
 		TArray<FEngineShowFlagsSetting> Flags;
 		for (const TCHAR* Name : { TEXT("MotionBlur"), TEXT("DepthOfField"), TEXT("VolumetricFog"), TEXT("ScreenSpaceReflections"),
 			TEXT("LumenReflections"), TEXT("ContactShadows"), TEXT("DistanceFieldAO"), TEXT("AmbientOcclusion"), TEXT("LensFlares"),
-			TEXT("Particles"), TEXT("Decals") })
+			TEXT("Particles"), TEXT("Decals"),
+			// The 320x320 / 30 Hz inset does not need Lumen GI or dynamic shadows: skip that whole second view cost.
+			TEXT("GlobalIllumination"), TEXT("LumenGlobalIllumination"), TEXT("DynamicShadows") })
 		{
 			FEngineShowFlagsSetting S;
 			S.ShowFlagName = Name;

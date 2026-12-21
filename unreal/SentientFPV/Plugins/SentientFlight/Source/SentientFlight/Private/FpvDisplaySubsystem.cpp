@@ -11,6 +11,7 @@
 #include "Misc/PackageName.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
+#include "HAL/IConsoleManager.h"
 
 namespace
 {
@@ -290,6 +291,20 @@ void UFpvDisplaySubsystem::ApplyQuality(int32 Level)
 	{
 		Scalability::SetQualityLevels(Wanted);
 	}
+	// DefaultEngine.ini forces r.Lumen.*.Allow on at project-setting priority, which makes the scalability presets'
+	// Lumen switches no-ops. SetByCode outranks it: LOW / MEDIUM drop Lumen GI + reflections, HIGH / EPIC keep them.
+	auto SetCVar = [](const TCHAR* Name, int32 Value)
+	{
+		if (IConsoleVariable* CVar = IConsoleManager::Get().FindConsoleVariable(Name))
+		{
+			CVar->Set(Value, ECVF_SetByCode);
+		}
+	};
+	const int32 Lumen = QualityLevel >= 2 ? 1 : 0;
+	SetCVar(TEXT("r.Lumen.DiffuseIndirect.Allow"), Lumen);
+	SetCVar(TEXT("r.Lumen.Reflections.Allow"), Lumen);
+	// Motion blur smears the FPV view at speed; off on every preset.
+	SetCVar(TEXT("r.MotionBlurQuality"), 0);
 	UE_LOG(LogTemp, Log, TEXT("FPV display: graphics %s (screen %.0f%%)"),
 		FpvQualityNames[QualityLevel], FpvScreenPercentages[QualityLevel]);
 }
