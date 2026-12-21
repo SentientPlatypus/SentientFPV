@@ -160,7 +160,15 @@ def mcgraw_tower(c):
     k.box_z(cx, cy, g + 45.0, g + 46.0, s + 0.8, s + 0.8, trim, yaw)
     pyramid(k, cx, cy, g + 46.0, 7.2, s + 0.6, "roof_clay", yaw, steps=12)
     x, y = cx, cy
-    k.cyl_z(x, y, g + 53.0, g + 54.6, 0.18, "steel_dark")
+    k.cyl_z(x, y, g + 53.0, g + 55.2, 0.18, "verdigris")
+    # clock hands & bronze bezel on each face
+    for (u, v) in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+        fx, fy = W(u * (s + 0.6) / 2 + u * 0.28, v * (s + 0.6) / 2 + v * 0.28)
+        dy = 0.0 if u else 90.0
+        k.box(fx, fy, g + 37.1, 0.10, 0.18, 1.35, "steel_dark", yaw + dy)
+        k.box(fx, fy, g + 36.5, 0.10, 1.10, 0.18, "steel_dark", yaw + dy)
+        k.box_z(fx, fy, g + 34.4, g + 34.65, 0.18 if u else 3.9, 3.9 if u else 0.18, "gold", yaw)
+        k.box_z(fx, fy, g + 38.35, g + 38.6, 0.18 if u else 3.9, 3.9 if u else 0.18, "gold", yaw)
     c.focus["mcgraw"] = (cx, cy, g)
     print(f"  McGraw Tower at ({cx:.0f},{cy:.0f}) g {g:.1f}")
     return cx, cy, g
@@ -213,7 +221,11 @@ def bowers_cis(c):
     # roof slab + parapet, penthouse
     for (u, v, su, sv, ryaw) in DECOMP(r["poly"].buffer(2.6, join_style=2), max_rects=6, min_res=1.5):
         k.box_z(u, v, g + 21.5, g + 22.2, su, sv, "steel_dark", ryaw)
-    lbox(k, W, yaw, L * 0.2, 0.0, g + 22.2, g + 25.0, 14.0, 9.0, "fac_panel")
+    for zf in (4.3, 8.5, 12.8, 17.1):
+        for (u, v, su, sv, ryaw) in DECOMP(r["poly"].buffer(2.35 if zf > 8.4 else 0.2, join_style=2), max_rects=6, min_res=1.5):
+            k.box_z(u, v, g + zf - 0.18, g + zf + 0.18, su, sv, "white_steel", ryaw)
+    lbox(k, W, yaw, L * 0.2, 0.0, g + 22.2, g + 24.5, 14.0, 9.0, "fac_panel")
+    lbox(k, W, yaw, -L * 0.22, 0.0, g + 22.2, g + 23.8, 10.0, 6.5, "steel_dark")
     c.focus["bowers"] = (cx, cy, g)
     print(f"  Bowers CIS at ({cx:.0f},{cy:.0f}) g {g:.1f} L {L:.0f} W {Wd:.0f} ang {ang:.0f}")
     return cx, cy, g
@@ -384,6 +396,21 @@ def schoellkopf(c):
             lbox(k, W, ang, sgn * (fl / 2 - 4.6), 0, g + 0.12, g + 0.14, 9.1, fw - 1.0, "red_paint")
             lbox(k, W, ang, sgn * (fl / 2 - 9.15), 0, g + 0.125, g + 0.145, 0.3, fw - 1.0, "white_paint")
         info["field"] = (cx, cy, g, ang)
+        # football goalposts at both end zones + 4 stadium light towers
+        for side in (-1, 1):
+            gx, gy = W(side * (fl / 2 - 1.5), 0.0)
+            k.cyl_z(gx, gy, g + 0.3, g + 3.4, 0.14, "gold")
+            k.box(gx, gy, g + 3.4, 0.22, 5.8, 0.22, "gold", ang)
+            for pv in (-2.85, 2.85):
+                px, py = W(side * (fl / 2 - 1.5), pv)
+                k.cyl_z(px, py, g + 3.4, g + 10.5, 0.11, "gold")
+        for su in (-0.42, 0.42):
+            for sv in (-0.65, 0.65):
+                lx, ly = W(su * fl, sv * fw)
+                lg = float(c.ground(lx, ly))
+                k.cyl_z(lx, ly, lg - 0.5, lg + 34.0, 0.45, "pole")
+                k.box(lx, ly, lg + 34.5, 1.4, 6.0, 2.2, "steel_dark", ang)
+                k.box(lx, ly, lg + 34.5, 1.6, 5.4, 1.5, "lamp", ang)
         print(f"  Schoellkopf Field at ({cx:.0f},{cy:.0f}) g {g:.1f} L {L:.0f} W {Wd:.0f} ang {ang:.0f}")
     c.focus["schoellkopf"] = info
     return info
@@ -612,14 +639,48 @@ def cliff_texture(c):
     """Steep gorge walls read as rock: mark terrain vertices with slope > ~38 deg as slope (channel C)."""
     return
 
+def campus_grass(c):
+    """Ensure all Cornell campus open ground (Arts Quad, Libe Slope, Engineering Quad, Ag Quad, West Campus,
+    North Campus, Beebe Lake & gorge rims) is lush grass (G_GRASS=1) rather than grey concrete pavement, while
+    keeping explicit forests, water, vehicle roads, and parking lots untouched."""
+    from scipy import ndimage
+    n, half = c.n, c.half
+    # Campus polygon covering West, Central, Eng, Ag, North Campus, Beebe Lake & gorges
+    camp_ll = [
+        (42.4595, -76.4910), (42.4605, -76.4680), (42.4415, -76.4670),
+        (42.4395, -76.4925), (42.4495, -76.4935),
+    ]
+    camp_poly = Polygon([c.ll(la, lo) for la, lo in camp_ll])
+    camp_m = oc.rasterize(camp_poly, n, half)
+    # Exclude vehicle roads (buffered by width/2 + 2.2 m) and parking/commercial/retail landuse
+    road_geoms = []
+    for cc, t in c.f["roads"]:
+        if len(cc) >= 2:
+            w = oc.ROAD_W.get(t.get("highway"), 7.0)
+            road_geoms.append(LineString(cc).buffer(w * 0.5 + 2.2, cap_style=1))
+    road_m = oc.rasterize(unary_union(road_geoms), n, half) if road_geoms else np.zeros((n, n), bool)
+    paved_lu = [p for p, lu in c.f["landuse"] if lu in ("commercial", "retail", "industrial", "railway", "construction")]
+    paved_m = oc.rasterize(unary_union(paved_lu), n, half) if paved_lu else np.zeros((n, n), bool)
+    # Paint campus bare-pavement cells (mask == 0) as lush grass (1.0)
+    fill = camp_m & (c.mask < 0.5) & ~c.Wm & ~road_m & ~paved_m
+    c.mask[fill] = 1.0
+    c.stats["campus_grass_cells"] = int(fill.sum())
+    print(f"  campus grass: +{int(fill.sum())} terrain cells painted green")
+
+
 def campus_paths(c):
-    """Campus walkways (OSM footway / path / pedestrian / steps), draped on the terrain as pale slabs."""
+    """Campus walkways (OSM footway / path / pedestrian / cycleway / steps):
+    - draped walkways with crisp granite curb borders on main campus paths
+    - real stepped stone stairs with dark-iron handrails on highway=steps
+    - collects walkway samples for pedestrian lamp posts and benches."""
     k = c.kit
     paths = json.load(gzip.open(os.path.join(c.raw, "paths.json.gz")))["elements"]
-    n = 0
+    n = n_curbs = n_steps = n_rails = 0
     bpolys = [b["poly"] for b in getattr(c, "buildings", []) if "poly" in b]
     btree = shapely.STRtree(bpolys) if bpolys else None
     clipped = 0
+    walk_samples = []
+    central = c.ll(42.4480, -76.4845)
     for e in paths:
         t = e.get("tags", {})
         hw = t.get("highway")
@@ -632,11 +693,53 @@ def campus_paths(c):
         pts = np.array([c.proj.xy(p["lat"], p["lon"]) for p in e["geometry"] if p is not None], float)
         if len(pts) < 2:
             continue
-        w = oc.parse_len(t.get("width")) or {"footway": 2.6, "path": 2.0, "pedestrian": 6.0, "steps": 2.6,
+        w = oc.parse_len(t.get("width")) or {"footway": 2.6, "path": 2.0, "pedestrian": 5.5, "steps": 2.8,
                                           "cycleway": 3.0}[hw]
         w = float(min(max(w, 1.4), 8.0))
-        mat = "deck" if hw == "steps" else "deck"
-        cc, ss = oc.resample_line(pts, 12.0)
+        d_camp = float(np.hypot(pts[0, 0] - central[0], pts[0, 1] - central[1]))
+        on_campus = d_camp < 1350.0
+        if hw == "steps":
+            # Real stepped stone treads + dark-iron handrails
+            cc, ss = oc.resample_line(pts, 4.5)
+            for p0, p1 in zip(cc[:-1], cc[1:]):
+                d = p1 - p0
+                Lh = float(np.hypot(*d))
+                if Lh < 0.6:
+                    continue
+                mid = (p0 + p1) / 2
+                if not c.inside(mid[0], mid[1], 1.0) or c.Wm_at(np.array([mid]))[0]:
+                    continue
+                if btree is not None:
+                    seg = LineString([p0, p1]).buffer(w * 0.3)
+                    if any(bpolys[i].intersection(seg).area > 0.35 * seg.area for i in btree.query(seg, predicate="intersects")):
+                        clipped += 1
+                        continue
+                za, zb = float(c.ground(p0[0], p0[1])), float(c.ground(p1[0], p1[1]))
+                yaw = math.degrees(math.atan2(d[1], d[0]))
+                pitch = math.degrees(math.atan2(zb - za, Lh))
+                ux, uy = d[0] / Lh, d[1] / Lh
+                vx, vy = -uy, ux
+                # Individual horizontal stone steps every ~0.85 m
+                ns = max(2, int(round(Lh / 0.85)))
+                for si in range(ns):
+                    tf = (si + 0.5) / ns
+                    sx_ = p0[0] + d[0] * tf
+                    sy_ = p0[1] + d[1] * tf
+                    sz_ = za + (zb - za) * tf
+                    k.box(sx_, sy_, sz_ + 0.04, Lh / ns + 0.14, w, 0.28, "stone_white", yaw)
+                    n_steps += 1
+                # Dark-iron side handrails & newel posts
+                if on_campus:
+                    L3 = math.hypot(Lh, zb - za)
+                    for side in (-1, 1):
+                        off = side * (w * 0.5 + 0.08)
+                        k.box(mid[0] + vx * off, mid[1] + vy * off, (za + zb) / 2 + 0.92, L3 + 0.1, 0.07, 0.07, "steel_dark", yaw, pitch)
+                        k.box(p0[0] + vx * off, p0[1] + vy * off, za + 0.48, 0.09, 0.09, 0.96, "steel_dark", yaw)
+                        n_rails += 2
+            continue
+
+        cc, ss = oc.resample_line(pts, 11.0)
+        acc_len = 0.0
         for p0, p1 in zip(cc[:-1], cc[1:]):
             d = p1 - p0
             Lh = float(np.hypot(*d))
@@ -664,11 +767,328 @@ def campus_paths(c):
             th = 0.25 + lift
             yaw = math.degrees(math.atan2(d[1], d[0]))
             pitch = math.degrees(math.atan2(zb - za, Lh))
+            mat = "fac_brick" if (hw == "pedestrian" and on_campus) else "deck"
             k.box(mid[0], mid[1], (za + zb) / 2 + lift + 0.06 - th / 2, Lh + 0.3, w, th, mat, yaw, pitch)
             n += 1
+            # Granite curb borders on main campus walkways (keeps walkways crisp against green lawns)
+            if on_campus and hw in ("footway", "pedestrian", "cycleway") and Lh >= 2.2 and w >= 2.2:
+                vx, vy = -d[1] / Lh, d[0] / Lh
+                for side in (-1, 1):
+                    off = side * (w * 0.5 + 0.11)
+                    k.box(mid[0] + vx * off, mid[1] + vy * off, (za + zb) / 2 + lift + 0.09 - th / 2,
+                          Lh + 0.2, 0.20, th + 0.06, "granite", yaw, pitch)
+                    n_curbs += 1
+            acc_len += Lh
+            if on_campus and acc_len >= 10.0:
+                walk_samples.append((float(mid[0]), float(mid[1]), float(zm), float(yaw), float(w), hw))
+                acc_len = 0.0
+    c.walk_samples = walk_samples
     c.stats["campus_paths"] = n
+    c.stats["campus_path_curbs"] = n_curbs
+    c.stats["campus_step_treads"] = n_steps
+    c.stats["campus_step_rails"] = n_rails
     c.stats["campus_path_slabs_in_buildings_dropped"] = clipped
-    print(f"  campus paths: {n} slabs ({clipped} inside buildings dropped)")
+    print(f"  campus paths: {n} slabs, {n_curbs} curbs, {n_steps} step treads, {n_rails} handrails ({clipped} inside buildings dropped)")
+
+
+def campus_plazas(c):
+    """Iconic Cornell plazas, stone terraces, statues, sundial & planters:
+    - Arts Quad: Ezra Cornell & A.D. White statue pedestals + stone plaza pads
+    - Ho Plaza: brick terrace, stone seating planters
+    - Engineering Quad: Sundial plaza & planters
+    - Gates / Bowers CIS courtyard terrace & planters."""
+    k = c.kit
+
+    def planter(x, y, sx, sy, yaw=0.0):
+        g = float(c.ground(x, y))
+        k.box_z(x, y, g - 0.3, g + 0.55, sx, sy, "granite", yaw)
+        k.box_z(x, y, g + 0.55, g + 1.05, max(sx - 0.45, 0.6), max(sy - 0.45, 0.6), "frond", yaw)
+
+    def statue(lat, lon, yaw=0.0):
+        x, y = c.ll(lat, lon)
+        g = float(c.ground(x, y))
+        k.box_z(x, y, g - 0.2, g + 0.16, 7.0, 7.0, "deck", yaw)
+        k.box_z(x, y, g + 0.16, g + 0.55, 3.6, 3.6, "granite", yaw)
+        k.box_z(x, y, g + 0.55, g + 2.45, 1.8, 1.8, "granite", yaw)
+        k.box_z(x, y, g + 2.45, g + 2.68, 2.05, 2.05, "stone_white", yaw)
+        # Bronze figure silhouette
+        k.box_z(x, y, g + 2.68, g + 4.35, 0.65, 0.65, "steel_dark", yaw)
+        k.cyl_z(x, y, g + 4.35, g + 4.78, 0.22, "steel_dark")
+
+    # 1. Arts Quad: Ezra Cornell (west, facing east) & A.D. White (east, facing west)
+    statue(42.44888, -76.48515, 0.0)
+    statue(42.44888, -76.48385, 180.0)
+
+    # 2. Ho Plaza: brick terrace + stone seating planters
+    hx, hy = c.ll(42.44685, -76.48515)
+    hg = float(c.ground(hx, hy))
+    k.box_z(hx, hy, hg - 0.3, hg + 0.14, 24.0, 18.0, "fac_brick", 2.0)
+    k.box_z(hx, hy, hg - 0.3, hg + 0.12, 25.4, 19.4, "granite", 2.0)
+    for dx, dy in ((-8.5, -5.5), (8.5, -5.5), (-8.5, 5.5), (8.5, 5.5)):
+        planter(hx + dx, hy + dy, 4.4, 2.0, 2.0)
+
+    # 3. Engineering Quad Sundial Plaza
+    ex, ey = c.ll(42.44455, -76.48345)
+    eg = float(c.ground(ex, ey))
+    k.cyl_z(ex, ey, eg - 0.2, eg + 0.15, 7.5, "deck")
+    k.cyl_z(ex, ey, eg - 0.2, eg + 0.18, 7.9, "granite")
+    k.cyl_z(ex, ey, eg + 0.15, eg + 1.35, 1.4, "granite")
+    k.cyl_z(ex, ey, eg + 1.35, eg + 1.50, 1.55, "stone_white")
+    k.box(ex, ey, eg + 2.25, 0.16, 1.8, 1.6, "gold", 15.0, 35.0)
+    for a_deg in (0, 90, 180, 270):
+        a = math.radians(a_deg)
+        planter(ex + math.cos(a) * 10.5, ey + math.sin(a) * 10.5, 4.0, 1.8, a_deg + 90.0)
+
+    # 4. Gates Hall / Bowers CIS modern plaza planters
+    gx, gy = c.ll(42.44485, -76.48065)
+    gg = float(c.ground(gx, gy))
+    k.box_z(gx, gy, gg - 0.2, gg + 0.12, 22.0, 14.0, "deck", -12.0)
+    for dx, dy in ((-7.0, -4.5), (7.0, 4.5), (-7.0, 4.5)):
+        planter(gx + dx, gy + dy, 4.5, 1.9, -12.0)
+    print("  campus plazas: Arts Quad statues, Ho Plaza terrace, Eng Quad sundial, Gates/Bowers courtyard")
+
+
+def campus_furniture(c):
+    """Cornell-style pedestrian campus lamps, benches, bike racks, blue-light emergency phones,
+    TCAT bus shelters, and ornamental quad hedges."""
+    k = c.kit
+    rng = c.rng
+    central = c.ll(42.4480, -76.4845)
+    # Spatial clearance against buildings, vehicle roads, water, and gates
+    bpolys = [b["poly"].buffer(2.2) for b in getattr(c, "buildings", []) if "poly" in b]
+    btree = shapely.STRtree(bpolys) if bpolys else None
+    rgeoms = [LineString(cc).buffer(oc.ROAD_W.get(t.get("highway"), 7.0) * 0.5 + 1.8)
+              for cc, t in c.f["roads"] if len(cc) >= 2]
+    rtree = shapely.STRtree(rgeoms) if rgeoms else None
+
+    def clear_pt(x, y):
+        if not c.inside(x, y, 5.0) or c.Wm_at(np.array([[x, y]]))[0]:
+            return False
+        pt = Point(x, y)
+        if btree is not None and len(btree.query(pt, predicate="intersects")):
+            return False
+        if rtree is not None and len(rtree.query(pt, predicate="intersects")):
+            return False
+        return True
+
+    def add_lamp(x, y):
+        g = float(c.ground(x, y))
+        k.box_z(x, y, g - 0.2, g + 0.50, 0.34, 0.34, "steel_dark")
+        k.cyl_z(x, y, g + 0.50, g + 3.65, 0.08, "pole")
+        k.box_z(x, y, g + 3.65, g + 4.10, 0.36, 0.36, "lamp")
+        k.box_z(x, y, g + 4.10, g + 4.26, 0.48, 0.48, "steel_dark")
+
+    def add_bench(x, y, yaw):
+        g = float(c.ground(x, y))
+        W = frame(x, y, yaw)
+        k.box_z(x, y, g + 0.42, g + 0.50, 1.95, 0.52, "fac_wood", yaw)
+        bx, by = W(0.0, -0.22)
+        k.box_z(bx, by, g + 0.50, g + 0.90, 1.95, 0.09, "fac_wood", yaw)
+        for u in (-0.78, 0.78):
+            lx, ly = W(u, 0.0)
+            k.box_z(lx, ly, g - 0.1, g + 0.44, 0.10, 0.52, "steel_dark", yaw)
+
+    def add_blue_light(x, y):
+        g = float(c.ground(x, y))
+        k.box_z(x, y, g - 0.2, g + 2.55, 0.30, 0.30, "steel_blue")
+        k.box_z(x, y, g + 2.55, g + 2.95, 0.26, 0.26, "neon_cyan")
+        k.box_z(x, y, g + 2.95, g + 3.08, 0.34, 0.34, "steel_dark")
+
+    def add_shelter(x, y, yaw):
+        g = float(c.ground(x, y))
+        W = frame(x, y, yaw)
+        k.box_z(x, y, g + 2.35, g + 2.52, 3.8, 1.8, "steel_dark", yaw)
+        bx, by = W(0.0, -0.82)
+        k.box_z(bx, by, g + 0.15, g + 2.35, 3.6, 0.08, "fac_glass", yaw)
+        for su in (-1.75, 1.75):
+            for sv in (-0.78, 0.78):
+                px, py = W(su, sv)
+                k.box_z(px, py, g - 0.1, g + 2.35, 0.12, 0.12, "steel_dark", yaw)
+        sx_, sy_ = W(0.0, -0.45)
+        k.box_z(sx_, sy_, g + 0.45, g + 0.54, 2.8, 0.45, "fac_wood", yaw)
+        px_, py_ = W(1.75, 0.0)
+        k.box_z(px_, py_, g + 0.6, g + 2.1, 0.14, 1.2, "win_warm", yaw)
+
+    # 1. Pedestrian lamp posts + benches + blue-light phones along campus walkways
+    placed_lamps, placed_benches, placed_bl = [], [], []
+    n_lamps = n_benches = n_bl = n_bikes = n_shelters = n_hedges = 0
+    for (mx, my, zm, yaw, w, hw) in getattr(c, "walk_samples", []):
+        a = math.radians(yaw)
+        vx, vy = -math.sin(a), math.cos(a)
+        off = w * 0.5 + 1.15
+        lx, ly = mx + vx * off, my + vy * off
+        if all((lx - px) ** 2 + (ly - py) ** 2 > 22.0 ** 2 for px, py in placed_lamps) and clear_pt(lx, ly):
+            add_lamp(lx, ly)
+            placed_lamps.append((lx, ly))
+            n_lamps += 1
+            # Every ~14th lamp site (spaced >= 120 m), place a blue-light emergency phone on the opposite side
+            if n_bl < 42 and all((mx - bx) ** 2 + (my - by) ** 2 > 115.0 ** 2 for bx, by in placed_bl):
+                blx, bly = mx - vx * off, my - vy * off
+                if clear_pt(blx, bly):
+                    add_blue_light(blx, bly)
+                    placed_bl.append((blx, bly))
+                    n_bl += 1
+        # Procedural quad & Libe Slope benches every ~46 m
+        if hw in ("footway", "pedestrian") and all((mx - bx) ** 2 + (my - by) ** 2 > 44.0 ** 2 for bx, by in placed_benches):
+            bx, by = mx - vx * (w * 0.5 + 1.05), my - vy * (w * 0.5 + 1.05)
+            if clear_pt(bx, by):
+                add_bench(bx, by, yaw)
+                placed_benches.append((bx, by))
+                n_benches += 1
+                # Occasional ornamental hedge box behind quad benches
+                if n_hedges < 180 and rng.random() < 0.45:
+                    hx, hy = mx - vx * (w * 0.5 + 2.3), my - vy * (w * 0.5 + 2.3)
+                    if clear_pt(hx, hy):
+                        hg = float(c.ground(hx, hy))
+                        k.box_z(hx, hy, hg - 0.1, hg + 0.85, 3.2, 1.0, "frond", yaw)
+                        n_hedges += 1
+
+    # 2. OSM street amenities on campus: benches, bicycle parking, TCAT bus stops
+    import glob as _glob
+    seen_ids = set()
+    placed_sh = []
+    for f in sorted(_glob.glob(os.path.join(c.raw, "street_*.json.gz"))):
+        for e in json.load(gzip.open(f)).get("elements", []):
+            eid = (e.get("type"), e.get("id"))
+            if eid in seen_ids:
+                continue
+            seen_ids.add(eid)
+            t = e.get("tags", {})
+            lat, lon = e.get("lat"), e.get("lon")
+            if lat is None or lon is None:
+                continue
+            x, y = c.ll(lat, lon)
+            if math.hypot(x - central[0], y - central[1]) > 1400.0:
+                continue
+            am = t.get("amenity")
+            if am == "bench" and clear_pt(x, y):
+                if all((x - bx) ** 2 + (y - by) ** 2 > 6.0 ** 2 for bx, by in placed_benches):
+                    add_bench(x, y, float(rng.random() * 180.0))
+                    placed_benches.append((x, y))
+                    n_benches += 1
+            elif am == "bicycle_parking" and clear_pt(x, y):
+                g = float(c.ground(x, y))
+                yaw = float(rng.random() * 180.0)
+                W = frame(x, y, yaw)
+                for ri in range(-2, 3):
+                    rx, ry = W(ri * 0.75, 0.0)
+                    k.box_z(rx, ry, g - 0.1, g + 0.82, 0.08, 0.72, "steel_dark", yaw)
+                n_bikes += 1
+            elif t.get("highway") == "bus_stop" and n_shelters < 18 and clear_pt(x, y):
+                if all((x - sx_) ** 2 + (y - sy_) ** 2 > 110.0 ** 2 for sx_, sy_ in placed_sh):
+                    add_shelter(x, y, float(rng.random() * 180.0))
+                    placed_sh.append((x, y))
+                    n_shelters += 1
+
+    c.stats.update({"campus_lamps": n_lamps, "campus_benches": n_benches, "blue_light_phones": n_bl,
+                    "bike_racks": n_bikes, "tcat_shelters": n_shelters, "campus_hedges": n_hedges})
+    print(f"  campus furniture: {n_lamps} lamps, {n_benches} benches, {n_bl} blue-light phones, {n_bikes} bike racks, {n_shelters} TCAT shelters, {n_hedges} hedges")
+
+
+def cornell_details(c):
+    """Architectural facade & rooftop detail for Cornell campus & Collegetown buildings:
+    - Floor-by-floor window bands (reflective glass, dark collegiate mullions, occasional warm-lit windows)
+    - Stone roof cornices, belt courses, and granite plinths
+    - Roof parapets, dark roof membranes, rooftop mechanical penthouses / HVAC units
+    - Pitched slate roofs on Collegiate Gothic / dorm halls (W <= 20 m)
+    - Entrance canopies & stone steps on major campus halls
+    NOTE: All detail boxes have SZ <= 2.4 m and stay within hx+1.0 m so War Mode swaps buildings cleanly."""
+    k = c.kit
+    rng = c.rng
+    central = c.ll(42.4480, -76.4845)
+    cnt = {"win": 0, "cornice": 0, "hvac": 0, "roof": 0, "canopy": 0}
+
+    def det(r):
+        if r.get("part") and r.get("min_h", 0) > 0:
+            return
+        h, top, zg = r["h"], r["top"], r["zg"]
+        if h < 6.5:
+            return
+        cx0, cy0 = r["cx"], r["cy"]
+        d_camp = math.hypot(cx0 - central[0], cy0 - central[1])
+        t = r["t"]
+        b = t.get("building") or ""
+        nm = t.get("name") or ""
+        is_campus = b in ("university", "dormitory", "church", "chapel") or nm in CAMPUS_H
+        if not is_campus and d_camp > 1350.0:
+            return
+        rects = r.get("rects") or []
+        if not rects:
+            return
+        mat = r.get("mat", "")
+        is_glass = mat in ("fac_glass", "fac_glass2")
+        has_gable = top > zg + h + 0.5  # osmcity already added a gable prism
+
+        for (cx, cy, sx, sy, yaw) in rects:
+            if sx < 5.0 or sy < 5.0:
+                continue
+            # 1. Granite base plinth on brick/stone campus halls
+            if is_campus and not is_glass and h >= 10.0:
+                k.box_z(cx, cy, zg - 0.5, zg + 1.3, sx + 0.28, sy + 0.28, "granite", yaw)
+            # 2. Floor-by-floor window bands (1.55 m tall, SZ <= 2.4 m)
+            fh = 3.5 if is_campus else 3.3
+            z_start = zg + 2.4
+            z_end = (zg + h) - 1.5
+            fl = 0
+            z = z_start
+            while z <= z_end:
+                fl += 1
+                if is_glass:
+                    # Horizontal floor spandrel bands in white/dark steel
+                    k.box(cx, cy, z - 0.85, sx + 0.18, sy + 0.18, 0.38, "white_steel", yaw)
+                else:
+                    # Window ribbon band: mostly reflective glass or dark collegiate mullions, ~16% warm-lit
+                    if rng.random() < (0.18 if is_campus else 0.12):
+                        wmat = "win_warm"
+                    elif mat in ("fac_brick", "granite"):
+                        wmat = "fac_black" if rng.random() < 0.55 else "fac_glass"
+                    else:
+                        wmat = "fac_glass"
+                    k.box(cx, cy, z, sx + 0.16, sy + 0.16, 1.50, wmat, yaw)
+                    cnt["win"] += 1
+                # Stone belt course above ground floor on taller halls
+                if fl == 1 and is_campus and h >= 12.0:
+                    k.box(cx, cy, z + 1.35, sx + 0.36, sy + 0.36, 0.36, "stone_white", yaw)
+                z += fh
+            # 3. Roofline cornice + flat roof / parapet / HVAC or pitched slate hip roof
+            if not has_gable:
+                roof_z = zg + h
+                k.box(cx, cy, roof_z - 0.15, sx + 0.52, sy + 0.52, 0.52, "stone_white" if is_campus else "fac_concrete", yaw)
+                cnt["cornice"] += 1
+                if is_campus and len(rects) == 1 and min(sx, sy) <= 21.0 and h < 23.0 and not is_glass and rng.random() < 0.55:
+                    # Stepped slate/clay hip roof (each tier <= 0.85 m so SZ <= 2.4 m)
+                    rmat = "roof_grey" if rng.random() < 0.7 else "roof_dark"
+                    for ti in range(3):
+                        frac = ti / 3.0
+                        k.box_z(cx, cy, roof_z + ti * 0.82, roof_z + (ti + 1) * 0.82 + 0.02,
+                                max(sx * (1.0 - frac * 0.42), 2.5), max(sy * (1.0 - frac * 0.42), 2.5), rmat, yaw)
+                    cnt["roof"] += 1
+                elif sx * sy >= 110.0:
+                    # Flat roof membrane + parapet lip + rooftop mechanical/HVAC boxes (SZ <= 2.2 m)
+                    k.box_z(cx, cy, roof_z, roof_z + 0.25, max(sx - 0.6, 2.0), max(sy - 0.6, 2.0), "roof_dark", yaw)
+                    if sx * sy >= 200.0 and rng.random() < (0.85 if is_campus else 0.55):
+                        W = frame(cx, cy, yaw)
+                        ph_l = min(sx * 0.32, 9.0)
+                        ph_w = min(sy * 0.28, 6.5)
+                        px, py = W((rng.random() - 0.5) * sx * 0.25, (rng.random() - 0.5) * sy * 0.25)
+                        k.box_z(px, py, roof_z + 0.2, roof_z + 2.2, ph_l, ph_w, "fac_concrete", yaw)
+                        cnt["hvac"] += 1
+                        if sx * sy >= 450.0:
+                            px2, py2 = W((rng.random() - 0.5) * sx * 0.35, (rng.random() - 0.5) * sy * 0.35)
+                            k.box_z(px2, py2, roof_z + 0.2, roof_z + 1.5, 3.2, 2.4, "steel_dark", yaw)
+                            cnt["hvac"] += 1
+        # 4. Entrance canopy on major campus halls (center within hy + 0.75 m so War Mode rem removes it)
+        if is_campus and len(rects) >= 1 and h >= 10.0:
+            cx, cy, sx, sy, yaw = max(rects, key=lambda q: q[2] * q[3])
+            if sx >= 12.0 and sy >= 8.0:
+                W = frame(cx, cy, yaw)
+                ex, ey = W(0.0, sy * 0.5 + 0.65)
+                k.box_z(ex, ey, zg + 3.4, zg + 3.82, min(sx * 0.32, 6.0), 1.7, "stone_white" if not is_glass else "steel_dark", yaw)
+                k.box_z(ex, ey, zg - 0.1, zg + 0.32, min(sx * 0.32, 6.0), 1.8, "stone_white", yaw)
+                cnt["canopy"] += 1
+
+    c.detail_counts = cnt
+    return det
 
 
 def arts_quad_walks(c):
@@ -824,6 +1244,7 @@ def build():
     drop_minor_service(c)
     c.build_terrain(os.path.join(raw, "dem.npy"), dsm=False, land_min=0.8)
     c.ground_mask(residential_grass=0.5)
+    campus_grass(c)
     c.flatten_roads()
     c.load_buildings(level_h=3.6)
     mcgraw_tower(c)
@@ -833,17 +1254,19 @@ def build():
     bradfield_hall(c)
     barton_hall(c)
     schoellkopf(c)
-    c.build_buildings(estimate(c), style(c), budget=60000, details=None, merge_area=200.0, merge_h=10.0)
+    c.build_buildings(estimate(c), style(c), budget=60000, details=cornell_details(c), merge_area=200.0, merge_h=10.0)
     uris_library(c)
     foot_bridges(c)
     campus_paths(c)
+    campus_plazas(c)
+    campus_furniture(c)
     stream_ribbons(c)
     c.build_transport(elev_h=7.5, lamp="lamp", lamp_classes=("primary", "secondary", "tertiary"), lamp_step=55.0)
     c.build_piers()
     c.make_blocked()
     c.place_trees({"maple": ("island_tree_02", 1.8, 2.8, 1, 0.55, [600, 1300]),
                    "oak": ("island_tree_01", 1.7, 2.6, 1, 0.25, [600, 1300]),
-                   "pine": ("pine_sapling_small", 5.0, 8.0, 1, 0.20, [600, 1300])}, budget=22000,
+                   "pine": ("pine_sapling_small", 5.0, 8.0, 1, 0.20, [600, 1300])}, budget=28000,
                   street={"primary": 18.0, "secondary": 20.0, "tertiary": 24.0, "residential": 18.0})
     # spawn: on Libe Slope west of McGraw Tower, looking east over the slope to the tower and the Arts Quad
     mg = c.focus.get("mcgraw")

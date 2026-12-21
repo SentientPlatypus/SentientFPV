@@ -892,6 +892,7 @@ class City:
             r.update({"zg": zg, "top": top, "mat": mat, "L": L, "W": W, "ang": ang})
             if len(rects) > 1:
                 rects = [q for q in rects if q[2] * q[3] >= 12.0] or rects[:1]
+            r["rects"] = rects
             for (cx, cy, sx, sy, yaw) in rects:
                 if r["min_h"] > 0.5:
                     z0 = zg + r["min_h"]

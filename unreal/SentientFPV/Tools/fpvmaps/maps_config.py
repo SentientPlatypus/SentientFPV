@@ -442,7 +442,7 @@ MAPS.update({
                "roof_grey": 0.6, "roof_dark": 0.6}),
     # Cornell: clear late-summer afternoon, warm sun from the south-west over Libe Slope, light haze in the gorges
     "Cornell": _osm_city(
-        "cornell.json", _osm_terrain(a_tint=(0.80, 0.79, 0.76), b_tint=(0.62, 0.86, 0.46)), {"color": (0.03, 0.07, 0.07)},
+        "cornell.json", _osm_terrain(a_tint=(0.76, 0.75, 0.73), b_tint=(0.36, 0.60, 0.28)), {"color": (0.03, 0.07, 0.07)},
         {"pitch": -34.0, "yaw": 40.0, "lux": 9.0, "temperature": 5200.0, "source_angle": 0.6, "volumetric": 1.2},
         {"skylight": 1.1, "mie_scale": 0.02, "mie_anisotropy": 0.75},
         {"density": 0.014, "falloff": 0.12, "start_m": 150, "volumetric": True, "scattering": 0.7,
@@ -450,7 +450,7 @@ MAPS.update({
         {"bottom_km": 1.6, "height_km": 2.4},
         {"exposure_bias": 0.3, "bloom": 0.6, "saturation": 1.06, "contrast": 1.04, "white_temp": 6400,
          "vignette": 0.32, "tint": (1.0, 1.0, 1.0), "motion_blur": 0.15},
-        dict(_GLOW_BASE, clock=((1.0, 0.95, 0.85), 12.0)),
+        dict(_GLOW_BASE, clock=((1.0, 0.95, 0.85), 12.0), neon_cyan=((0.15, 0.65, 1.0), 16.0)),
         rough={"fac_glass": 0.5, "fac_glass2": 0.5}),
 })
 
