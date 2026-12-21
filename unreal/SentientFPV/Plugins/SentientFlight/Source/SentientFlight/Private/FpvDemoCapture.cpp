@@ -83,6 +83,10 @@ void AFpvDemoCapture::Bind(AFpvDronePawn* InPawn, const FString& InMode)
 	{
 		MaxSpeed = SpeedMs * 100.0f;
 	}
+	else if (InPawn && InPawn->GetDroneChoice() == 1)
+	{
+		MaxSpeed *= FMath::Sqrt(InPawn->GetMicroScale());   // the Micro's top speed goes as sqrt(size)
+	}
 	IFileManager::Get().MakeDirectory(*OutDir, true);
 	UE_LOG(LogTemp, Log, TEXT("FPV demo: %s, warm %d + %d frames at %.0f m/s -> %s"), *InMode, WarmFrames, CaptureFrames, MaxSpeed / 100.0f, *OutDir);
 }

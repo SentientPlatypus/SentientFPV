@@ -418,7 +418,7 @@ TSharedRef<SWidget> SFpvMenuRoot::BuildMain()
 					const AFpvDronePawn* P = WP.Get();
 					return FText::FromString(FString::Printf(TEXT("DRONE: %s"), P ? *P->GetDroneName() : TEXT("-")));
 				})
-				.Subtitle(TEXT("Standard 5\" or Micro. Micro is the same tune and rates at half size and speed, so gaps feel wider. Used in every mode."))
+				.Subtitle(TEXT("Standard 5\" or Micro. Micro is about a third of the size with the same thrust, tune and rates, and a small quad's lower top speed, so gaps feel wider. Used in every mode."))
 				.Size(FVector2D(1242.0f, 78.0f)).TitleSize(20)
 				.OnClicked([this]()
 				{

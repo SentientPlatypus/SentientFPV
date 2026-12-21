@@ -108,10 +108,19 @@ Kamikaze FPV strike contracts on any built map. No map rebuild: targets, crowd a
 - Airframe: every mode (Free Fly, Run, War) flies the pilot's own profile airframe and rates (never changed).
 - Drone selection (every mode): main-menu tile `DRONE: <name>` toggles Standard 5" (default) and Micro; saved in
   GameUserSettings.ini `[SentientFPV.Drone] Drone=0|1`. `-FpvDrone=micro|standard` overrides for one session;
-  `-FpvMicroScale=<0.2..1>` (or `MicroScale=` in the ini) sets the Micro factor, default 0.5. Micro keeps the same
-  airframe, tune and rates, but the model, collision sphere (12 cm -> 6 cm), body contact sphere (15 -> 7.5 cm), FPV
-  camera offset, blade reach and first-person blades scale by the factor, and linear displacement / velocity scale by
-  it too (half speed and acceleration in m/s), so gaps between people read wider.
+  `-FpvMicroScale=<0.2..1>` (or `MicroScale=` in the ini) sets the Micro factor, default 0.35 (~90 mm motor-to-motor).
+  Standard is the profile airframe untouched (same numbers as before the drone picker). Micro keeps the same airframe,
+  thrust, tune and rates and flies under the same gravity; the model, collision sphere (12 -> 4.2 cm), body contact
+  sphere (15 -> 5.3 cm), FPV camera offset and blade reach scale by the factor, the near clip plane drops to 2 cm so it
+  can hug walls and people, and it gets a small airframe's extra quadratic drag (0.0377 x (1/scale - 1) per m;
+  `-FpvMicroDrag=<k>` overrides) so its top speed goes as sqrt(size). The PiP boom stays the 5"'s, so the Micro
+  reads small in the 3P CAM.
+- `-FpvFlightBench`: measures punch, 45° acceleration, level top speed and full-stick roll rate through the Unreal step
+  path for Standard and Micro, logs `FPV flight bench [...]` and exits. On the 580 g / 1650 g profile: Standard 55.4 m/s²
+  net punch (0-0.5 s), 43.3 m/s (156 km/h) level top speed; Micro 0.35: 44.2 m/s², 25.5 m/s (92 km/h); roll rate
+  identical (685 °/s after 0.4 s full stick).
+- `-FpvWarScaleShot`: drone hovering 75 cm in front of a person (street, then indoors), a side camera shot and the FPV
+  shot of each, saved as `Saved/Screenshots/WindowsEditor/FpvScale_<map>_<drone>_<where>_<side|fpv>.png`, then exits.
 - Matte black 5" quad (X frame, plates, stack, camera cage + 30° camera, LiPo + strap + XT60, antenna, motors, 3-blade props
   that spin with throttle, rear LED green / cyan armed / red blade out, blade housing). Visible only to the PiP capture.
 - Twin-edge steel blade with carbon spine, red emissive edges and a diamond tip: on the model (PiP) and as a view-model at the
@@ -129,8 +138,8 @@ Kamikaze FPV strike contracts on any built map. No map rebuild: targets, crowd a
 simulated crowd / traffic (400 × 0.05 s), movement per kind, blade-kill / no-blade / miss / collateral (with and without blade) /
 graze / clear classification, the relaunch vantage point, and the full kill → next target → re-launch flow.
 Combat checks: `blade-contact` (physics-body hit with a bone), `blade-miss`, `blade-too-slow`, `blade-sever-ragdoll`,
-`war-airframe` (War flies the profile airframe at full size), `war-rates-unchanged` (sim rate curves == profile),
-`other-modes-airframe` (Micro keeps the profile airframe mass / T/W and rates, only size and speed scale),
+`war-airframe` (War flies the profile airframe at full size, no extra drag), `war-rates-unchanged` (sim rate curves == profile),
+`other-modes-airframe` (Micro keeps the profile airframe mass / T/W and rates; only size and drag change),
 `limb-hit-alive` (bone hidden, still the target, +150), `limb-pass-through` (same direction, >= 90 % speed, no crash),
 `limb-no-rehit` (the cut limb is ignored), `limb-hit-moving` (limps away), `limb-third-kills`, `head-kills`,
 `detonate-safety`, `detonate-vehicle`, `detonate-collateral`.

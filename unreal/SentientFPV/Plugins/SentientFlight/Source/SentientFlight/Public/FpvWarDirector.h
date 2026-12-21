@@ -826,6 +826,11 @@ private:
 	FVector ShotOffset = FVector::ZeroVector;
 	FVector ShotLookOffset = FVector::ZeroVector;
 	void TickNpcShots(float Dt);
+	/** -FpvWarScaleShot: drone next to a person (side camera + FPV), street and indoor, for the Standard / Micro size comparison. */
+	void TickScaleShots(float Dt);
+	bool bScaleShotMode = false;
+	FVector ScalePinLoc = FVector::ZeroVector;
+	FRotator ScalePinRot = FRotator::ZeroRotator;
 	// -FpvBench (FpvWarBench.cpp): scripted fast flight along the road graph, frame-time stats to Saved/FpvBench_<Map>_<Tag>.txt/.csv, then exit.
 	bool bBench = false;
 	int32 BenchPhase = 0;

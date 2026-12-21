@@ -98,7 +98,7 @@ public:
 	void BladePassThrough(float SpeedKeep);
 
 	/** Applies the selected drone in every mode. The airframe is always the pilot's profile airframe; Micro only
-	 *  changes size (model, collision, camera offset) and scales linear motion. Rates are never touched here. */
+	 *  changes size (model, collision, camera offset) and adds the small airframe's drag. Rates are never touched here. */
 	void RefreshAirframe();
 	void LoadDroneChoice() const;
 	/** Selftest: force Micro (true) or the standard 5" (false) without saving. */
@@ -108,7 +108,10 @@ public:
 	int32 GetDroneChoice() const;
 	FString GetDroneName() const;
 	bool IsMicroDrone() const { return bMicroDrone; }
-	float GetMotionScale() const { return MotionScale; }
+	/** Micro's extra quadratic drag (1/m); 0 for the standard 5". */
+	float GetExtraDrag() const { return ExtraDragK; }
+	/** Size of the Micro relative to the 5" (saved / -FpvMicroScale=). */
+	float GetMicroScale() const { LoadDroneChoice(); return MicroScale; }
 	float GetCollisionRadius() const { return CollisionRadius; }
 	/** Third-person model scale (1 = the 5" model). */
 	float GetModelScale() const { return ModelScale; }
@@ -141,6 +144,8 @@ public:
 	bool SweepWithGlass(const FVector& From, const FVector& To, FVector& InOutVelocity, FHitResult& OutHit, bool bShatter, int32* OutShattered = nullptr);
 	/** Selftest: relaunch at Start with Velocity (armed, hover-ish throttle, blade out or stowed) and step the real
 	 *  flight sim + collision for Seconds. Restores arm / blade state afterwards. Returns true when it crashed. */
+	/** -FpvFlightBench: logs punch, acceleration, level top speed and roll rate for the drone(s), then exits. */
+	void RunFlightBench();
 	bool RunFlightTest(const FVector& Start, float Yaw, const FVector& Velocity, bool bBlade, float Seconds, FVector& OutEnd);
 	/** -FpvBench rail: put the quad at Location / Rotation moving at Velocity (armed, no flight sim this frame), with the
 	 *  same per-frame collision-query load as the 500 Hz sim (one sphere sweep per fixed step along the motion). */
@@ -429,12 +434,12 @@ private:
 	bool bAirframeSet = false;
 	mutable bool bDroneChoiceLoaded = false;
 	mutable int32 DroneChoice = 0;
-	mutable float MicroScale = 0.5f;
+	mutable float MicroScale = 0.35f;
 	float ModelScale = 1.0f;
-	/** Linear motion scale applied to the sim's displacement and velocity (1 for the standard 5"). */
-	float MotionScale = 1.0f;
-	/** Position the sim was left at after the previous step (equals SimLocation; differs only in sim units conceptually). */
-	FVector SimAnchor = FVector::ZeroVector;
+	/** Micro: extra quadratic drag (1/m) applied to the sim's velocity every step (0 for the standard 5"). */
+	float ExtraDragK = 0.0f;
+	/** Engine near clip plane as configured (restored when the Standard 5" is selected). */
+	float StandardNearClip = -1.0f;
 	/** CollisionRadius as authored (the standard 5"). */
 	float BaseCollisionRadius = -1.0f;
 	bool bBenchDrive = false;

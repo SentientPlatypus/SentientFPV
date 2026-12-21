@@ -55,9 +55,15 @@ namespace
 	constexpr float BladeLength = 34.0f;
 	constexpr float ViewBladeModel = 42.0f;
 
-	// Drone selection (every mode). Micro: same 5" airframe, rates and tune, but drawn and collided at MicroScale of
-	// the size, with linear motion scaled by the same factor, so the world reads bigger and gaps feel wider.
-	constexpr float MicroScaleDefault = 0.5f;
+	// Drone selection (every mode). Micro: same airframe, thrust, rates and tune, drawn and collided at MicroScale of the
+	// size. It flies in the same world under the same gravity, so its full-throttle punch is the 5"'s; what shrinks with
+	// size is top speed: drag per kilogram grows as 1/size (square-cube), so top speed goes as sqrt(size), like a real
+	// micro. MicroDragRef sets the extra quadratic drag (1/m) per unit of (1/size - 1); tuned with -FpvFlightBench so a
+	// 0.35 Micro tops out near sqrt(0.35) of the 5"'s level top speed.
+	constexpr float MicroScaleDefault = 0.35f;
+	constexpr float MicroDragRef = 0.0377f;
+	// Micro hugs walls and people closer than the engine's 10 cm near plane: pull the near plane in while it flies.
+	constexpr float MicroNearClip = 2.0f;
 	const TCHAR* DroneIniSection = TEXT("SentientFPV.Drone");
 }
 
@@ -758,9 +764,21 @@ void AFpvDronePawn::ApplyDroneScale(bool bMicro)
 	bAirframeSet = true;
 	bMicroDrone = bMicro;
 	ModelScale = bMicro ? MicroScale : 1.0f;
-	SimAnchor = SimLocation;
-	MotionScale = ModelScale;
+	// Standard: no extra drag, exactly the profile airframe. Micro: extra drag only (no change to thrust, mass, rates).
+	ExtraDragK = bMicro ? MicroDragRef * (1.0f / ModelScale - 1.0f) : 0.0f;
+	{
+		float FlagK = -1.0f;
+		if (bMicro && FParse::Value(FCommandLine::Get(), TEXT("FpvMicroDrag="), FlagK) && FlagK >= 0.0f)
+		{
+			ExtraDragK = FlagK;
+		}
+	}
 	CollisionRadius = BaseCollisionRadius * ModelScale;
+	if (StandardNearClip < 0.0f)
+	{
+		StandardNearClip = GNearClippingPlane;
+	}
+	GNearClippingPlane = bMicro ? FMath::Min(StandardNearClip, MicroNearClip) : StandardNearClip;
 	if (ModelRoot)
 	{
 		ModelRoot->SetRelativeScale3D(FVector(ModelScale));
@@ -1002,7 +1020,8 @@ void AFpvDronePawn::TickWarVisuals(float DeltaTime)
 
 	// Detonator: rising edge only, armed only.
 	{
-		const bool bDet = bWar && InputManager && InputManager->IsDetonateHeld();
+		static const bool bNoRadioDet = FParse::Param(FCommandLine::Get(), TEXT("FpvWarScaleShot"));
+		const bool bDet = bWar && !bNoRadioDet && InputManager && InputManager->IsDetonateHeld();
 		if (bDet && !bDetonateHeldPrev && DroneState == EFpvDroneState::Armed && !bSimFrozen)
 		{
 			bDetonateRequest = true;
@@ -1011,7 +1030,8 @@ void AFpvDronePawn::TickWarVisuals(float DeltaTime)
 	}
 
 	// Attack blade.
-	const bool bWant = bWar && DroneState != EFpvDroneState::Crashed && (bDemoBlade || (InputManager && InputManager->IsAttackHeld()));
+	static const bool bNoRadioBlade = FParse::Param(FCommandLine::Get(), TEXT("FpvWarScaleShot"));   // scale shots: blades stowed
+	const bool bWant = bWar && DroneState != EFpvDroneState::Crashed && (bDemoBlade || (!bNoRadioBlade && InputManager && InputManager->IsAttackHeld()));
 	if (bWant != bBladeWanted)
 	{
 		using namespace FpvSynth;
@@ -1103,9 +1123,9 @@ void AFpvDronePawn::TickWarVisuals(float DeltaTime)
 	}
 	// Side 3/4 chase (behind-right of the travel heading), close enough that the arched spine, cable loop,
 	// keel and all six blades fill the 320x320 frame; pulled slightly wider while the blades are flared.
-	// The boom scales with the model, so the smaller War quad still fills the frame (and the world reads bigger).
-	const float PipDist = (64.0f + 14.0f * BladeExtension) * ModelScale;
-	FVector Desired = Loc + FRotator(0.0f, PipYaw + 140.0f, 0.0f).Vector() * PipDist + FVector(0.0f, 0.0f, (24.0f + 6.0f * BladeExtension) * ModelScale);
+	// The boom is the 5"'s for every drone, so the Micro shows up small in the frame against the people and street around it.
+	const float PipDist = 64.0f + 14.0f * BladeExtension;
+	FVector Desired = Loc + FRotator(0.0f, PipYaw + 140.0f, 0.0f).Vector() * PipDist + FVector(0.0f, 0.0f, 24.0f + 6.0f * BladeExtension);
 	bool bBlocked = false;
 	if (UWorld* World = GetWorld())
 	{
@@ -1163,6 +1183,17 @@ void AFpvDronePawn::EndPlay(const EEndPlayReason::Type EndPlayReason)
 void AFpvDronePawn::Tick(float DeltaTime)
 {
 	Super::Tick(DeltaTime);
+
+	// -FpvFlightBench: one measurement pass a few frames in, then exit.
+	{
+		static const bool bFlightBench = FParse::Param(FCommandLine::Get(), TEXT("FpvFlightBench"));
+		static int32 BenchFrames = 0;
+		if (bFlightBench && QuadHandle && ++BenchFrames == 30)
+		{
+			RunFlightBench();
+			return;
+		}
+	}
 
 	if (bOpenMainMenuPending)
 	{
@@ -1437,6 +1468,18 @@ void AFpvDronePawn::StepPhysicsSimulation(float DeltaTime)
 		FpvStepResult Result;
 		if (fpv_quad_step(QuadHandle, FixedPhysicsTimestep, Sticks, bArmed, &Result))
 		{
+			if (ExtraDragK > 0.0f)
+			{
+				// Micro: the extra drag of a small airframe (implicit, so it is stable at any speed). Position, attitude,
+				// spin, motors and PID state are left as the sim has them.
+				FpvVector3& V = Result.state.velocity;
+				const float Speed = FMath::Sqrt(V.x * V.x + V.y * V.y + V.z * V.z);
+				const float Keep = 1.0f / (1.0f + ExtraDragK * Speed * FixedPhysicsTimestep);
+				V.x *= Keep;
+				V.y *= Keep;
+				V.z *= Keep;
+				fpv_quad_set_kinematics(QuadHandle, Result.state.position, V, Result.state.angular_velocity);
+			}
 			ApplySimulationToActor(Result.state);
 			
 			for (int i = 0; i < 4; ++i)
@@ -1460,7 +1503,6 @@ void AFpvDronePawn::StepPhysicsSimulation(float DeltaTime)
 void AFpvDronePawn::SnapSimPose(const FVector& Location, const FQuat& Rotation)
 {
 	SimPrevLocation = SimLocation = Location;
-	SimAnchor = Location;
 	SimPrevRotation = SimRotation = Rotation;
 	PhysicsAccumulator = 0.0f;
 }
@@ -1468,13 +1510,8 @@ void AFpvDronePawn::SnapSimPose(const FVector& Location, const FQuat& Rotation)
 void AFpvDronePawn::ApplySimulationToActor(const FpvState& State)
 {
 	const FVector From = SimLocation;
-	const FVector RawTo = RustToUnrealPosition(State.position);
-	// Micro: the sim runs the full-size 5" dynamics; the world sees its linear motion scaled by MotionScale.
-	// SimAnchor is where the sim was left last step (it is moved back onto the actor after every step).
-	const float S = MotionScale;
-	FVector To = (S == 1.0f) ? RawTo : From + (RawTo - SimAnchor) * S;
+	FVector To = RustToUnrealPosition(State.position);
 	FVector Velocity(State.velocity.x * 100.0f, -State.velocity.y * 100.0f, State.velocity.z * 100.0f);
-	Velocity *= S;
 	const FQuat NewRotation = RustToUnrealRotation(State.orientation);
 
 	FHitResult Hit;
@@ -1533,20 +1570,9 @@ void AFpvDronePawn::ApplySimulationToActor(const FpvState& State)
 		AngVel.x = State.angular_velocity.x * AngularDamping;
 		AngVel.y = State.angular_velocity.y * AngularDamping;
 		AngVel.z = State.angular_velocity.z * AngularDamping;
-		fpv_quad_set_kinematics(QuadHandle, UnrealToRustVector(Resolved), UnrealToRustVector(Velocity / S), AngVel);
-		SimAnchor = Resolved;
+		fpv_quad_set_kinematics(QuadHandle, UnrealToRustVector(Resolved), UnrealToRustVector(Velocity), AngVel);
 
 		To = Resolved;
-	}
-	else if (S != 1.0f)
-	{
-		// Keep the sim's own (unscaled) velocity, but put it where the actor is so the next step's delta is unscaled.
-		fpv_quad_set_kinematics(QuadHandle, UnrealToRustVector(To), State.velocity, State.angular_velocity);
-		SimAnchor = To;
-	}
-	else
-	{
-		SimAnchor = To;
 	}
 
 	SimLocation = To;
@@ -1621,6 +1647,99 @@ bool AFpvDronePawn::SweepWithGlass(const FVector& From, const FVector& To, FVect
 		return OutHit.bBlockingHit;
 	}
 	return OutHit.bBlockingHit;
+}
+
+void AFpvDronePawn::RunFlightBench()
+{
+	// -FpvFlightBench: measure the flight model through the same Unreal step path the pilot flies
+	// (StepPhysicsSimulation -> ApplySimulationToActor), log it, and exit. 2 km above the spawn: nothing to hit.
+	if (!QuadHandle)
+	{
+		return;
+	}
+	const FVector Base = GetActorLocation() + FVector(0.0f, 0.0f, 200000.0f);
+	const float Dt = FixedPhysicsTimestep;
+	auto Start = [&](float NoseDownDeg)
+	{
+		Relaunch(Base, 0.0f, FVector::ZeroVector);
+		const FQuat Q = FRotator(-NoseDownDeg, 0.0f, 0.0f).Quaternion();
+		fpv_quad_teleport(QuadHandle, UnrealToRustVector(Base), UnrealToRustQuaternion(Q));
+		SetActorLocationAndRotation(Base, Q, false, nullptr, ETeleportType::TeleportPhysics);
+		SnapSimPose(Base, Q);
+		DroneState = EFpvDroneState::Armed;
+		bSimFrozen = false;
+		ThrottleInput = 1.0f;
+		RollInput = PitchInput = YawInput = 0.0f;
+	};
+	// World-space velocity (m/s) over the last 20 ms.
+	auto Fly = [&](float Seconds, FVector& OutVel)
+	{
+		const int32 N = FMath::RoundToInt(Seconds / Dt);
+		FVector Prev = SimLocation;
+		for (int32 i = 0; i < N; ++i)
+		{
+			if (i == N - 10)
+			{
+				Prev = SimLocation;
+			}
+			StepPhysicsSimulation(Dt);
+		}
+		OutVel = (SimLocation - Prev) / (10.0f * Dt) / 100.0f;
+	};
+	auto Measure = [&](const TCHAR* Name)
+	{
+		FString S = FString::Printf(TEXT("FPV flight bench [%s]: "), Name);
+		// Full-throttle punch from a level hover attitude.
+		FVector V;
+		Start(0.0f);
+		Fly(0.25f, V); const float Vz25 = V.Z;
+		Fly(0.25f, V); const float Vz50 = V.Z;
+		Fly(0.5f, V); const float Vz100 = V.Z;
+		const float Climb1s = (SimLocation.Z - Base.Z) / 100.0f;
+		S += FString::Printf(TEXT("punch vz 0.25s %.2f / 0.5s %.2f / 1.0s %.2f m/s, avg net accel 0-0.5s %.2f m/s2, climb 1s %.2f m; "),
+			Vz25, Vz50, Vz100, Vz50 / 0.5f, Climb1s);
+		// Forward acceleration at 45 deg nose-down, full throttle.
+		Start(45.0f);
+		Fly(0.5f, V); const float H05 = FVector(V.X, V.Y, 0.0f).Size();
+		Fly(0.5f, V); const float H10 = FVector(V.X, V.Y, 0.0f).Size();
+		S += FString::Printf(TEXT("45deg horiz 0.5s %.2f / 1.0s %.2f m/s; "), H05, H10);
+		// Level-flight top speed: hold a nose-down attitude (sticks centred, acro holds it), full throttle, 10 s.
+		float Best = 0.0f; int32 BestDeg = 0;
+		for (int32 Deg = 20; Deg <= 85; Deg += 5)
+		{
+			Start((float)Deg);
+			Fly(10.0f, V);
+			const float H = FVector(V.X, V.Y, 0.0f).Size();
+			if (V.Z > -0.5f && H > Best)
+			{
+				Best = H; BestDeg = Deg;
+			}
+		}
+		S += FString::Printf(TEXT("level top speed %.1f m/s (%.0f km/h) at %d deg; "), Best, Best * 3.6f, BestDeg);
+		// Rates: body roll rate after 0.4 s of full right roll stick (from the profile's rate curve).
+		Start(0.0f);
+		ThrottleInput = 0.5f;
+		RollInput = 1.0f;
+		for (int32 i = 0; i < 200; ++i)
+		{
+			StepPhysicsSimulation(Dt);
+		}
+		FpvState St;
+		fpv_quad_get_state(QuadHandle, &St);
+		S += FString::Printf(TEXT("full-stick roll rate %.0f deg/s"), FMath::RadiansToDegrees(FVector(St.angular_velocity.x, St.angular_velocity.y, St.angular_velocity.z).Size()));
+		UE_LOG(LogTemp, Display, TEXT("%s"), *S);
+	};
+	const int32 Saved = GetDroneChoice();
+	UE_LOG(LogTemp, Display, TEXT("FPV flight bench: saved drone choice %d (%s), model scale %.2f, extra drag %.4f /m"), Saved, *GetDroneName(), GetModelScale(), ExtraDragK);
+	ApplyDroneScale(false);
+	Measure(TEXT("Standard 5in"));
+	ApplyDroneScale(true);
+	Measure(*FString::Printf(TEXT("Micro, scale %.2f, extra drag %.4f /m"), GetModelScale(), ExtraDragK));
+	ApplyDroneScale(Saved == 1);
+	ThrottleInput = RollInput = PitchInput = YawInput = 0.0f;
+	DroneState = EFpvDroneState::Disarmed;
+	UE_LOG(LogTemp, Display, TEXT("FPV flight bench done"));
+	FPlatformMisc::RequestExit(false);
 }
 
 bool AFpvDronePawn::RunFlightTest(const FVector& Start, float Yaw, const FVector& Velocity, bool bBlade, float Seconds, FVector& OutEnd)

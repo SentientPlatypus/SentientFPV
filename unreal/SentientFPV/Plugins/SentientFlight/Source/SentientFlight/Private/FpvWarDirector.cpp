@@ -2119,7 +2119,8 @@ void AFpvWarDirector::Bind(AFpvDronePawn* InPawn)
 	Kit.Glass = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/WarData/M_FpvWarGlass.M_FpvWarGlass"));
 	bNpcShotMode = FParse::Param(FCommandLine::Get(), TEXT("FpvWarNpcShot"));
 	bGlassShot = FParse::Param(FCommandLine::Get(), TEXT("FpvWarShotGlass"));
-	bShotMode = FParse::Param(FCommandLine::Get(), TEXT("FpvWarShot")) || bNpcShotMode || bGlassShot;
+	bScaleShotMode = FParse::Param(FCommandLine::Get(), TEXT("FpvWarScaleShot"));
+	bShotMode = FParse::Param(FCommandLine::Get(), TEXT("FpvWarShot")) || bNpcShotMode || bGlassShot || bScaleShotMode;
 	bBench = FParse::Param(FCommandLine::Get(), TEXT("FpvBench"));
 	AFpvWarBuilding::bSyncRegister = bShotMode || FParse::Param(FCommandLine::Get(), TEXT("FpvWarSelfTest")) || FParse::Param(FCommandLine::Get(), TEXT("FpvSyncBuild"));
 	{
@@ -2910,7 +2911,7 @@ void AFpvWarDirector::BuildContract()
 
 	ParseForcedKind();
 	EndBlastCam();
-	TargetKind = bNpcShotMode ? EFpvWarKind::Person : PickKind(static_cast<EFpvWarKind>(Rng.RandRange(0, 2)));
+	TargetKind = (bNpcShotMode || bScaleShotMode) ? EFpvWarKind::Person : PickKind(static_cast<EFpvWarKind>(Rng.RandRange(0, 2)));
 	LastKind = TargetKind;
 	if (!SpawnAnyTarget(SpawnPoint, 11000.0f, 23000.0f) && !SpawnTarget(SpawnPoint, 4000.0f, 42000.0f) && !SpawnTarget(SpawnPoint, 1500.0f, 60000.0f))
 	{
@@ -4770,7 +4771,7 @@ void AFpvWarDirector::Tick(float DeltaSeconds)
 		}
 	}
 	const bool bLive = (State == EFpvWarState::Hunting || (State == EFpvWarState::Ready && P->IsArmed())) && !P->IsSimFrozen();
-	if (bLive && InvulnTimer <= 0.0f)
+	if (bLive && InvulnTimer <= 0.0f && !bScaleShotMode)
 	{
 		AFpvWarAgent* Hit = nullptr;
 		FVector Point = Loc;
@@ -7365,8 +7366,140 @@ void AFpvWarDirector::RestoreRealInstances()
 	HiddenMeshes.Reset();
 }
 
+void AFpvWarDirector::TickScaleShots(float Dt)
+{
+	// -FpvWarScaleShot: Standard 5" and Micro hovering beside the same person at chest height, from the same side camera
+	// and from the drone's own FPV camera, on the street and indoors. Both drones are shot in one run, so the person, the
+	// light and the camera are identical; the person's animation is frozen while they are shot.
+	UWorld* World = GetWorld();
+	APlayerController* PC = World ? World->GetFirstPlayerController() : nullptr;
+	AFpvDronePawn* P = Pawn.Get();
+	if (!PC || !P || bPendingBuild)
+	{
+		return;
+	}
+	if (!ShotCam.IsValid())
+	{
+		FActorSpawnParameters Sp;
+		Sp.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		ShotCam = World->SpawnActor<ACameraActor>(ACameraActor::StaticClass(), FTransform::Identity, Sp);
+		if (ShotCam.IsValid())
+		{
+			ShotCam->GetCameraComponent()->SetFieldOfView(50.0f);
+			ShotCam->GetCameraComponent()->bConstrainAspectRatio = false;
+		}
+		ShotTimer = 8.0f;
+		return;
+	}
+	ShotTimer -= Dt;
+	static const TCHAR* Labels[] = { TEXT("street"), TEXT("indoor") };
+	constexpr int32 Steps = 7;   // pick, standard, std side, std fpv, micro, micro side, micro fpv
+	const int32 Shot = ShotStep / Steps;
+	const int32 Phase = ShotStep % Steps;
+	if (Shot >= UE_ARRAY_COUNT(Labels))
+	{
+		const int32 Saved = P->GetDroneChoice();
+		P->ApplyDroneScale(Saved == 1);
+		FPlatformMisc::RequestExit(false);
+		return;
+	}
+	if (Phase == 0 && !ShotAgent.IsValid())
+	{
+		if (ShotTimer > 0.0f)
+		{
+			return;
+		}
+		const bool bIndoorShot = Shot == 1;
+		AFpvWarAgent* Best = nullptr;
+		float BestD = 1.0e18f;
+		const FVector Ref = Target.IsValid() ? Target->GetActorLocation() : ZoneCenter;
+		for (const TWeakObjectPtr<AFpvWarAgent>& Wk : Active)
+		{
+			AFpvWarAgent* A = Wk.Get();
+			if (A && A->bActive && !A->bWreck && !A->bTarget && A->GetKind() == EFpvWarKind::Person && A->bIndoor == bIndoorShot && !A->bIndoorHidden)
+			{
+				const float D = static_cast<float>(FVector::DistSquared(A->GetActorLocation(), Ref));
+				if (D < BestD)
+				{
+					BestD = D;
+					Best = A;
+				}
+			}
+		}
+		if (!Best)
+		{
+			UE_LOG(LogTemp, Warning, TEXT("FPV scale shot: no %s person"), Labels[Shot]);
+			ShotStep += Steps;
+			return;
+		}
+		ShotAgent = Best;
+		Best->CustomTimeDilation = 0.0f;
+		ScalePinLoc = Best->GetActorLocation();
+		ScalePinRot = Best->GetActorRotation();
+		ShotTimer = 1.5f;
+	}
+	AFpvWarAgent* A = ShotAgent.Get();
+	if (!A)
+	{
+		ShotStep = (Shot + 1) * Steps;
+		return;
+	}
+	// Hold the person where they were picked, so both drones are shot against the same pose and camera.
+	A->SetActorLocationAndRotation(ScalePinLoc, ScalePinRot);
+	// Drone 80 cm to the person's right at chest height, facing them; side camera in front of the pair.
+	const float Yaw = A->GetActorRotation().Yaw;
+	const FQuat Q = FRotator(0.0f, Yaw, 0.0f).Quaternion();
+	const float Ht = FMath::Max(A->GetHeight(), 120.0f);
+	const FVector Chest = A->GetActorLocation() + FVector(0.0f, 0.0f, 0.72f * Ht);
+	const FVector DronePos = Chest + Q.RotateVector(FVector(0.0f, 80.0f, 0.0f));
+	P->SetBenchPose(DronePos, FRotator(-26.0f, Yaw - 90.0f, 0.0f), FVector::ZeroVector, Dt);
+	const FVector Look = Chest + Q.RotateVector(FVector(0.0f, 40.0f, -0.1f * Ht));
+	FVector CamLoc = Look + Q.RotateVector(FVector(250.0f, 70.0f, 15.0f));
+	{
+		FCollisionQueryParams Qp(SCENE_QUERY_STAT(FpvScaleShot), false, P);
+		Qp.AddIgnoredActor(A);
+		FHitResult Hh;
+		if (World->LineTraceSingleByChannel(Hh, Look, CamLoc, ECC_Visibility, Qp))
+		{
+			CamLoc = Hh.ImpactPoint + (Look - CamLoc).GetSafeNormal() * 25.0f;
+		}
+	}
+	ShotCam->SetActorLocationAndRotation(CamLoc, (Look - CamLoc).Rotation());
+	const bool bFpv = Phase == 3 || Phase == 6;
+	P->SetDemoSpectator(!bFpv);
+	PC->SetViewTarget(bFpv ? static_cast<AActor*>(P) : static_cast<AActor*>(ShotCam.Get()));
+	if (ShotTimer > 0.0f)
+	{
+		return;
+	}
+	if (Phase == 1 || Phase == 4)
+	{
+		P->ApplyDroneScale(Phase == 4);
+	}
+	else if (Phase != 0)
+	{
+		const FString Name = FString::Printf(TEXT("FpvScale_%s_%s_%s_%s.png"), *MapName, P->IsMicroDrone() ? TEXT("micro") : TEXT("standard"), Labels[Shot], bFpv ? TEXT("fpv") : TEXT("side"));
+		FScreenshotRequest::RequestScreenshot(Name, false, false);
+		UE_LOG(LogTemp, Log, TEXT("FPV scale shot: %s (drone %s, model scale %.2f, %.0f cm beside a %.0f cm person)"), *Name, *P->GetDroneName(), P->GetModelScale(),
+			FVector::Dist(DronePos, Chest), Ht);
+	}
+	ShotTimer = (Phase == 1 || Phase == 4) ? 0.6f : 0.5f;
+	++ShotStep;
+	if (ShotStep % Steps == 0)
+	{
+		A->CustomTimeDilation = 1.0f;
+		ShotAgent.Reset();
+		ShotTimer = 0.5f;
+	}
+}
+
 void AFpvWarDirector::TickShots(float Dt)
 {
+	if (bScaleShotMode)
+	{
+		TickScaleShots(Dt);
+		return;
+	}
 	if (bNpcShotMode)
 	{
 		TickNpcShots(Dt);
@@ -8354,7 +8487,8 @@ void AFpvWarDirector::SelfTestCombat(FString& Out, int32& Pass, int32& Total)
 	FString Info;
 
 	// 0) Airframe: every mode, War included, flies the pilot's profile airframe with the profile's rate curves.
-	// The drone selection is shared: Standard 5" is full size; Micro is the same airframe at MicroScale size and speed.
+	// The drone selection is shared: Standard 5" is the profile airframe untouched; Micro is the same airframe and thrust at
+	// MicroScale size, with a small airframe's extra drag (lower top speed).
 	{
 		const int32 SavedChoice = P->GetDroneChoice();
 		P->ApplyDroneScale(false);
@@ -8362,13 +8496,13 @@ void AFpvWarDirector::SelfTestCombat(FString& Out, int32& Pass, int32& Total)
 		const bool bStats = P->GetAirframeStats(M, Twr);
 		FpvQuadStats Ps;
 		const bool bPs = fpv_quad_setup_stats(&P->GetProfile().quad, &Ps);
-		Check(TEXT("war-airframe"), bStats && bPs && !P->IsMicroDrone() && P->GetModelScale() == 1.0f && P->GetCollisionRadius() > 11.0f
+		Check(TEXT("war-airframe"), bStats && bPs && !P->IsMicroDrone() && P->GetModelScale() == 1.0f && P->GetExtraDrag() == 0.0f && P->GetCollisionRadius() > 11.0f
 			&& DroneRadius > 14.0f && FMath::Abs(M - Ps.mass_kg) < 1.0e-3f && FMath::Abs(Twr - Ps.thrust_to_weight) < 1.0e-2f);
 		Check(TEXT("war-rates-unchanged"), P->RatesMatchProfile());
 		P->ApplyDroneScale(true);
 		float M2 = 0.0f, Twr2 = 0.0f;
 		P->GetAirframeStats(M2, Twr2);
-		const bool bMicro = P->IsMicroDrone() && P->GetModelScale() < 1.0f && FMath::Abs(P->GetMotionScale() - P->GetModelScale()) < 1.0e-4f
+		const bool bMicro = P->IsMicroDrone() && P->GetModelScale() < 1.0f && P->GetExtraDrag() > 0.0f
 			&& FMath::Abs(M2 - M) < 1.0e-3f && FMath::Abs(Twr2 - Twr) < 1.0e-2f && P->RatesMatchProfile();
 		const float MicroScaleNow = P->GetModelScale();
 		P->ApplyDroneScale(SavedChoice == 1);
