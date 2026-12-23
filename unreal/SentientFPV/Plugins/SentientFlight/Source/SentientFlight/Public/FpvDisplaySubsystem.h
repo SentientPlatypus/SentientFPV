@@ -16,6 +16,9 @@ class UExponentialHeightFogComponent;
 class USkyLightComponent;
 class UInstancedStaticMeshComponent;
 class UStaticMesh;
+class ASceneCapture2D;
+class UTextureRenderTarget2D;
+class UPrimitiveComponent;
 
 /**
  * In-game display controls (game / PIE worlds only):
@@ -75,6 +78,16 @@ protected:
 
 private:
 	void ApplyQuality(int32 Level);
+
+	// Realistic render upgrade (FpvRenderUpgrade.cpp): filmic tonemap, bloom, AO, soft shadows, volumetric fog, planar water reflections.
+	void InitRenderUpgrade();
+	void ApplyRenderUpgrade();
+	void TickRenderUpgrade(float DeltaTime);
+	void FindWater();
+	void SetupPlanar();
+	void BindPlanarToWater();
+	void SetPlanarAmount(float Amount);
+	void TickRenderShots(float DeltaTime);
 
 	void LoadToonSettings();
 	void SaveToonSettings() const;
@@ -188,4 +201,46 @@ private:
 		TArray<TWeakObjectPtr<USceneComponent>> HiddenClouds;
 	};
 	FAnimeLightSave AnimeLight;
+
+	// Render upgrade state
+	bool bRenderUpgradeInit = false;
+	float RenderScanCountdown = 0.0f;
+	TWeakObjectPtr<APostProcessVolume> RenderVolume;
+	TWeakObjectPtr<UDirectionalLightComponent> SunLight;
+	TWeakObjectPtr<UExponentialHeightFogComponent> HeightFog;
+	bool bSavedSunAngle = false;
+	float SavedSunAngle = 0.5f;
+	float SavedSunContact = 0.0f;
+	bool bSavedFog = false;
+	bool bSavedVolumetricFog = false;
+	float SavedFogExtinction = 1.0f;
+	float SavedFogDistance = 6000.0f;
+	TArray<TWeakObjectPtr<UPrimitiveComponent>> WaterPrims;
+
+	UPROPERTY(Transient)
+	TArray<TWeakObjectPtr<UMaterialInstanceDynamic>> WaterMids;
+
+	UPROPERTY(Transient)
+	TWeakObjectPtr<ASceneCapture2D> PlanarCapture;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UTextureRenderTarget2D> PlanarTarget;
+
+	bool bPlanarBound = false;
+		float PlanarWaterZ = 0.0f;
+
+	// -FpvRenderShots verification capture
+	struct FShot
+	{
+		FString Name;
+		FVector Cam = FVector::ZeroVector;
+		FVector Look = FVector::ZeroVector;
+		float Fov = 85.0f;
+	};
+	TArray<FShot> Shots;
+	int32 ShotState = 0;
+	int32 ShotIndex = 0;
+	int32 ShotFrames = 0;
+	FString ShotOutDir;
+	TWeakObjectPtr<AActor> ShotCamera;
 };

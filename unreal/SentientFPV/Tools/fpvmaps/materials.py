@@ -8,7 +8,7 @@ import unreal
 from . import ue
 
 MEL = unreal.MaterialEditingLibrary
-VERSION = 4  # bump to force masters to be rebuilt on the next run
+VERSION = 7  # bump to force masters to be rebuilt on the next run
 
 MP = unreal.MaterialProperty
 
@@ -157,6 +157,122 @@ class Graph:
         return self.node("MaterialExpressionVertexNormalWS")
 
 
+# ----------------------------------------------------------------------------- render upgrade helpers (v5)
+# Procedural value noise, detail normals, roughness / AO breakup, Fresnel, subsurface, caustics and the
+# planar-reflection input for water. All driven by scalar parameters so instances can tune them.
+
+F1 = None
+F3 = None
+
+def _types():
+    global F1, F3
+    if F1 is None:
+        F1 = ue.enum("CustomMaterialOutputType", "CMOT_FLOAT1")
+        F3 = ue.enum("CustomMaterialOutputType", "CMOT_FLOAT3")
+
+
+def _custom(g, desc, code, out_type, inputs):
+    """inputs: list of (pin name, source). Returns the Custom node."""
+    c = g.node("MaterialExpressionCustom")
+    c.set_editor_property("description", desc)
+    c.set_editor_property("code", code)
+    c.set_editor_property("output_type", out_type)
+    pins = []
+    for nm, _ in inputs:
+        ci = unreal.CustomInput()
+        ci.set_editor_property("input_name", nm)
+        pins.append(ci)
+    c.set_editor_property("inputs", pins)
+    for nm, src in inputs:
+        g.link(src, c, nm)
+    return c
+
+
+NOISE_HLSL = r"""
+// 3 octaves of value noise in ~[0,1]
+float3 p = Pos / max(Scale, 1.0);
+float sum = 0.0, amp = 0.5, norm = 0.0;
+[unroll] for (int o = 0; o < 3; ++o)
+{
+    float3 i = floor(p), f = frac(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float3 h = float3(127.1, 311.7, 74.7);
+    float n000 = frac(sin(dot(i, h)) * 43758.5453);
+    float n100 = frac(sin(dot(i + float3(1, 0, 0), h)) * 43758.5453);
+    float n010 = frac(sin(dot(i + float3(0, 1, 0), h)) * 43758.5453);
+    float n110 = frac(sin(dot(i + float3(1, 1, 0), h)) * 43758.5453);
+    float n001 = frac(sin(dot(i + float3(0, 0, 1), h)) * 43758.5453);
+    float n101 = frac(sin(dot(i + float3(1, 0, 1), h)) * 43758.5453);
+    float n011 = frac(sin(dot(i + float3(0, 1, 1), h)) * 43758.5453);
+    float n111 = frac(sin(dot(i + float3(1, 1, 1), h)) * 43758.5453);
+    float nx00 = lerp(n000, n100, f.x), nx10 = lerp(n010, n110, f.x);
+    float nx01 = lerp(n001, n101, f.x), nx11 = lerp(n011, n111, f.x);
+    float n = lerp(lerp(nx00, nx10, f.y), lerp(nx01, nx11, f.y), f.z);
+    sum += n * amp; norm += amp; amp *= 0.5;
+    p = p * 2.03 + 17.1;
+}
+return sum / norm;
+"""
+
+DETAIL_HLSL = r"""
+// tangent-space detail normal blended onto the base normal (reoriented-ish, cheap whiteout blend)
+float3 b = normalize(Base);
+float3 d = Detail;
+return normalize(float3(b.xy * DetailStrength + d.xy * DetailAmount, b.z * max(d.z, 0.2)));
+"""
+
+CAUSTIC_HLSL = r"""
+// dual-layer animated procedural caustic network (sine interference, sharpened ridges)
+float2 p = WP.xy / max(Scale, 1.0);
+float t = T * Speed;
+float2 a = p + 0.35 * float2(sin(p.y * 1.7 + t * 0.9), cos(p.x * 1.3 - t * 0.7));
+float c1 = sin(a.x * 3.1 + t) + sin(a.y * 2.7 - t * 0.8) + sin((a.x + a.y) * 2.2 + t * 0.6);
+float2 q = float2(p.x * 0.8 - p.y * 0.6, p.x * 0.6 + p.y * 0.8) * 1.9 + float2(-t * 0.5, t * 0.35);
+float c2 = sin(q.x * 2.9 - t * 1.1) + sin(q.y * 3.3 + t * 0.7) + sin((q.x - q.y) * 2.5 - t * 0.4);
+float k1 = pow(saturate(1.0 - abs(c1) / 3.0), 6.0);
+float k2 = pow(saturate(1.0 - abs(c2) / 3.0), 6.0);
+return saturate(k1 * 0.65 + k2 * 0.55 + k1 * k2 * 1.5);
+"""
+
+PLANAR_HLSL = r"""
+// screen-space sample of the mirrored reflection capture, perturbed by the wave normal
+float2 uv = float2(ScreenUV.x, 1.0 - ScreenUV.y) + Nrm.xy * Distort;   // mirrored capture is upside down (camera up stays +Z)
+float edge = saturate(min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y)) * 12.0);
+float3 r = Texture2DSample(Refl, ReflSampler, saturate(uv)).rgb;
+return float4(r, edge * Amount);
+"""
+
+
+def _noise(g, pos, scale_cm, name=None):
+    src = pos
+    if name:
+        src = g.div(pos, g.sp(name, scale_cm, "Noise"))
+        scale = 1.0
+    else:
+        scale = scale_cm
+    _types()
+    return _custom(g, "FpvNoise", NOISE_HLSL, F1, [("Pos", src), ("Scale", scale)])
+
+
+def _fresnel(g, exponent=5.0, base=0.04):
+    return g.node("MaterialExpressionFresnel", exponent=float(exponent), base_reflect_fraction=float(base))
+
+
+def _screen_uv(g):
+    return g.node("MaterialExpressionScreenPosition")
+
+
+def _time(g):
+    return g.node("MaterialExpressionTime")
+
+
+def _detail_normal(g, base_n, detail_tex_node, amount_param, strength=1.0):
+    _types()
+    return _custom(g, "FpvDetailNormal", DETAIL_HLSL, F3, [
+        ("Base", base_n), ("Detail", detail_tex_node),
+        ("DetailAmount", amount_param), ("DetailStrength", strength)])
+
+
 # ----------------------------------------------------------------------------- material asset helpers
 
 def _get_or_create_material(path):
@@ -280,19 +396,40 @@ def build_terrain(path, tex, vc=False):
     col = g.lerp(col, col_c, c_mask)
     col = g.mul(col, g.lerp(g.sub(1.0, g.sp("MacroStrength", 0.15, "Blend")), g.add(1.0, g.sp("MacroStrength", 0.15, "Blend")), macro))
 
+    # procedural noise breakup: macro (tens of metres) + meso patches kill visible tiling
+    n_macro = _noise(g, wp, 6500.0)
+    n_meso = _noise(g, wp, 1400.0)
+    n_micro = _noise(g, wp, 220.0)
+    brk = g.add(g.mul(g.sub(n_macro, 0.5), g.sp("NoiseMacro", 0.22, "Noise")),
+                g.mul(g.sub(n_meso, 0.5), g.sp("NoiseMeso", 0.16, "Noise")))
+    col = g.mul(col, g.add(1.0, brk))
+    # subtle hue drift between warm / cool patches
+    hue = g.lerp(g.vp("NoiseTintA", (1.04, 1.0, 0.93), "Noise"), g.vp("NoiseTintB", (0.95, 1.02, 0.97), "Noise"), n_meso)
+    col = g.mul(col, g.lerp(g.vec3(1, 1, 1), hue, g.sp("NoiseHue", 0.6, "Noise")))
+
     nrm = g.lerp((a_n, "RGB"), (b_n, "RGB"), b_mask)
     nrm = g.lerp(nrm, (d_n, "RGB"), d_mask)
     nrm = g.lerp(nrm, c_n, c_mask)
     nrm = g.lerp(nrm, g.vec3(0, 0, 1), g.sp("NormalFlatten", 0.25, "Blend"))
+    # detail normal: the base layer normal sampled ~4x finer, faded with distance-free strength parameter
+    det_t = g.tex("A_N", tex["normal"], "normal", g.div(wpxy, g.div(g.sp("A_Tile", 400.0, "Tiling"), g.sp("DetailTiling", 4.0, "Noise"))))
+    nrm = _detail_normal(g, nrm, det_t, g.sp("DetailNormal", 0.45, "Noise"))
 
     arm = g.lerp((a_arm, "RGB"), (b_arm, "RGB"), b_mask)
     arm = g.lerp(arm, (d_arm, "RGB"), d_mask)
     arm = g.lerp(arm, c_arm, c_mask)
 
+    rough = g.sat(g.mul(g.mask(arm, g=True), g.sp("RoughnessScale", 1.0)))
+    rough = g.sat(g.add(rough, g.mul(g.sub(n_micro, 0.5), g.sp("RoughnessNoise", 0.18, "Noise"))))
+    ao = g.mask(arm, r=True)
+    # crevice darkening from the meso noise valleys + micro normal cavities
+    cav = g.sat(g.add(g.mul(n_meso, 0.7), g.mul(g.mask(nrm, b=True), 0.3)))
+    ao = g.mul(ao, g.lerp(1.0, cav, g.sp("CreviceAO", 0.35, "Noise")))
+
     g.out(col, MP.MP_BASE_COLOR)
     g.out(nrm, MP.MP_NORMAL)
-    g.out(g.mask(arm, r=True), MP.MP_AMBIENT_OCCLUSION)
-    g.out(g.sat(g.mul(g.mask(arm, g=True), g.sp("RoughnessScale", 1.0))), MP.MP_ROUGHNESS)
+    g.out(ao, MP.MP_AMBIENT_OCCLUSION)
+    g.out(rough, MP.MP_ROUGHNESS)
     g.out(0.0, MP.MP_METALLIC)
     _finish(mat, g, path)
     return mat
@@ -351,11 +488,37 @@ def build_triplanar(path, tex):
     col = g.lerp(col, (m_d, "RGB"), m_mask)
     nrm = g.lerp(g.lerp(nrm, (m_n, "RGB"), m_mask), g.vec3(0, 0, 1), 0.2)
     arm = g.lerp(arm, (m_arm, "RGB"), m_mask)
+
+    # procedural noise breakup (macro staining + meso blotches), world space so adjacent boxes match
+    n_macro = _noise(g, wp, 3200.0)
+    n_meso = _noise(g, wp, 650.0)
+    n_micro = _noise(g, wp, 90.0)
+    brk = g.add(g.mul(g.sub(n_macro, 0.5), g.sp("NoiseMacro", 0.16, "Noise")),
+                g.mul(g.sub(n_meso, 0.5), g.sp("NoiseMeso", 0.10, "Noise")))
+    col = g.mul(col, g.add(1.0, brk))
+    # detail normal: base normal sampled finer on the dominant projection (top uses XY, sides use the vertical planes)
+    det_tile = g.div(tile, g.sp("DetailTiling", 3.5, "Noise"))
+    det_top = g.tex("Base_N", tex["normal"], "normal", g.div(g.append(x, y), det_tile))
+    det_side = g.tex("Base_N", tex["normal"], "normal", g.div(g.append(g.add(x, y), z), det_tile))
+    det = g.lerp((det_side, "RGB"), (det_top, "RGB"), wz)
+    nrm = _detail_normal(g, nrm, det, g.sp("DetailNormal", 0.35, "Noise"))
+
+    rough = g.sat(g.mul(g.mask(arm, g=True), g.sp("RoughnessScale", 1.0)))
+    # damp / dry and weathering breakup
+    rough = g.sat(g.add(rough, g.add(g.mul(g.sub(n_meso, 0.5), g.sp("RoughnessNoise", 0.16, "Noise")),
+                                    g.mul(g.sub(n_micro, 0.5), 0.06))))
+    metal = g.mul(g.mask(arm, b=True), g.sp("MetallicScale", 1.0))
+    fres = _fresnel(g, 5.0, 0.04)
+    # Fresnel rim: grazing angles get a slightly glossier, brighter specular edge (glass / metal / wet stone)
+    rough = g.sat(g.sub(rough, g.mul(fres, g.sp("FresnelGloss", 0.12, "Fresnel"))))
+    ao = g.mask(arm, r=True)
+    ao = g.mul(ao, g.lerp(1.0, g.sat(g.add(g.mul(n_meso, 0.6), 0.4)), g.sp("CreviceAO", 0.25, "Noise")))
+
     g.out(col, MP.MP_BASE_COLOR)
     g.out(nrm, MP.MP_NORMAL)
-    g.out(g.mask(arm, r=True), MP.MP_AMBIENT_OCCLUSION)
-    g.out(g.sat(g.mul(g.mask(arm, g=True), g.sp("RoughnessScale", 1.0))), MP.MP_ROUGHNESS)
-    g.out(g.mul(g.mask(arm, b=True), g.sp("MetallicScale", 1.0)), MP.MP_METALLIC)
+    g.out(ao, MP.MP_AMBIENT_OCCLUSION)
+    g.out(rough, MP.MP_ROUGHNESS)
+    g.out(metal, MP.MP_METALLIC)
     _finish(mat, g, path)
     return mat
 
@@ -369,10 +532,16 @@ def build_prop(path, tex):
     d = g.tex("Base_D", tex["color"], "color")
     n = g.tex("Base_N", tex["normal"], "normal")
     arm = g.tex("Base_ARM", tex["masks"], "masks")
-    g.out(g.mul((d, "RGB"), g.vp("Tint", (1, 1, 1))), MP.MP_BASE_COLOR)
+    wp = g.world_pos()
+    nz = _noise(g, wp, 180.0)
+    col = g.mul(g.mul((d, "RGB"), g.vp("Tint", (1, 1, 1))), g.add(1.0, g.mul(g.sub(nz, 0.5), g.sp("NoiseMeso", 0.10, "Noise"))))
+    rough = g.sat(g.add(g.sat(g.mul((arm, "G"), g.sp("RoughnessScale", 1.0))), g.mul(g.sub(nz, 0.5), g.sp("RoughnessNoise", 0.12, "Noise"))))
+    fres = _fresnel(g, 4.0, 0.04)
+    rough = g.sat(g.sub(rough, g.mul(fres, g.sp("FresnelGloss", 0.15, "Fresnel"))))
+    g.out(col, MP.MP_BASE_COLOR)
     g.out((n, "RGB"), MP.MP_NORMAL)
     g.out((arm, "R"), MP.MP_AMBIENT_OCCLUSION)
-    g.out(g.sat(g.mul((arm, "G"), g.sp("RoughnessScale", 1.0))), MP.MP_ROUGHNESS)
+    g.out(rough, MP.MP_ROUGHNESS)
     g.out(g.mul((arm, "B"), g.sp("MetallicScale", 1.0)), MP.MP_METALLIC)
     _finish(mat, g, path)
     return mat
@@ -387,6 +556,9 @@ def build_foliage(path, tex):
     ue.try_set(mat, "two_sided", True)
     ue.try_set(mat, "opacity_mask_clip_value", 0.4)
     ue.try_set(mat, "max_world_position_offset_displacement", 60.0, quiet=True)
+    sm = ue.enum("MaterialShadingModel", "MSM_TWO_SIDED_FOLIAGE", "MSM_TwoSidedFoliage")
+    if sm is not None:
+        ue.try_set(mat, "shading_model", sm)
     _usage(mat, foliage=True)
     g = Graph(mat)
     d = g.tex("Base_D", tex["color"], "color")
@@ -396,12 +568,21 @@ def build_foliage(path, tex):
     rnd = g.node("MaterialExpressionPerInstanceRandom")
     tint = g.lerp(g.vp("Tint", (1, 1, 1)), g.vp("TintB", (0.85, 0.9, 0.7)), rnd)
     bright = g.lerp(0.82, 1.12, rnd)
-    g.out(g.mul(g.mul((d, "RGB"), tint), bright), MP.MP_BASE_COLOR)
+    base = g.mul(g.mul((d, "RGB"), tint), bright)
+    g.out(base, MP.MP_BASE_COLOR)
     g.out((n, "RGB"), MP.MP_NORMAL)
     g.out((arm, "R"), MP.MP_AMBIENT_OCCLUSION)
-    g.out(g.sat(g.mul((arm, "G"), g.sp("RoughnessScale", 1.0))), MP.MP_ROUGHNESS)
+    fres = _fresnel(g, 3.0, 0.04)
+    rough = g.sat(g.mul((arm, "G"), g.sp("RoughnessScale", 1.0)))
+    # backlit rim: grazing leaves get a slightly glossier edge
+    g.out(g.sat(g.sub(rough, g.mul(fres, 0.2))), MP.MP_ROUGHNESS)
     g.out(0.0, MP.MP_METALLIC)
     g.out((alpha, "R"), MP.MP_OPACITY_MASK)
+    # subsurface: warm yellow-green transmission, modulated by the leaf texture so veins read through
+    sss = g.mul(g.mul(base, g.vp("SubsurfaceTint", (0.75, 1.0, 0.35), "Subsurface")), g.sp("SubsurfaceAmount", 0.9, "Subsurface"))
+    g.out(sss, MP.MP_SUBSURFACE_COLOR)
+    # opacity (transmission thickness) for two-sided foliage: thinner where the mask is leaf
+    g.out(g.sp("Transmission", 0.6, "Subsurface"), MP.MP_OPACITY)
 
     # wind: sway grows with height above the instance origin, phase varies across the world
     wp = g.world_pos()
@@ -437,10 +618,49 @@ def build_water(path, normal_tex):
     n1 = g.tex("WaterN", normal_tex, "normal", p1)
     n2 = g.tex("WaterN", normal_tex, "normal", p2)
     nrm = g.lerp(g.add((n1, "RGB"), (n2, "RGB")), g.vec3(0, 0, 1), g.sp("Calm", 0.55))
-    # slightly lighter toward glancing angles is handled by the reflections; keep the body dark
-    g.out(g.vp("WaterColor", (0.015, 0.045, 0.05)), MP.MP_BASE_COLOR)
+    # micro ripples: third, fine scrolling normal layer + procedural gust noise that roughens patches
+    uv3 = g.div(wpxy, g.sp("WaveScale3", 230.0))
+    p3 = g.node("MaterialExpressionPanner", speed_x=0.021, speed_y=-0.017)
+    g.link(uv3, p3, "Coordinate")
+    n3 = g.tex("WaterN", normal_tex, "normal", p3)
+    nrm = _detail_normal(g, nrm, n3, g.sp("MicroRipple", 0.35, "Waves"))
+    gust = _noise(g, wp, 2600.0)
+    ripple = _noise(g, wp, 380.0)
+
+    fres = _fresnel(g, 5.0, 0.02)
+    water_col = g.vp("WaterColor", (0.015, 0.045, 0.05))
+    # Fresnel: grazing views pick up a lighter sky-tinted sheen in the base colour
+    col = g.lerp(water_col, g.mul(water_col, g.vp("GrazeTint", (2.2, 2.4, 2.6), "Fresnel")),
+                 g.mul(fres, g.sp("GrazeAmount", 0.6, "Fresnel")))
+    col = g.mul(col, g.add(1.0, g.mul(g.sub(gust, 0.5), 0.25)))
+
+    # animated dual-layer caustics, faded at grazing angles (they live on the bed seen from above)
+    _types()
+    caus = _custom(g, "FpvCaustics", CAUSTIC_HLSL, F1, [
+        ("WP", wp), ("T", _time(g)), ("Scale", g.sp("CausticScale", 260.0, "Caustics")),
+        ("Speed", g.sp("CausticSpeed", 0.6, "Caustics"))])
+    caus_w = g.mul(g.mul(caus, g.sub(1.0, g.mul(fres, 0.8))), g.sp("CausticAmount", 0.35, "Caustics"))
+    caus_col = g.mul(g.vp("CausticTint", (0.55, 0.85, 0.8), "Caustics"), caus_w)
+
+    # planar reflection (runtime mirrored SceneCapture2D render target; PlanarAmount 0 = off)
+    refl_p = g.node("MaterialExpressionTextureObjectParameter", parameter_name=unreal.Name("PlanarRefl"),
+                    group=unreal.Name("Planar"))
+    white = unreal.load_asset("/Engine/EngineResources/WhiteSquareTexture.WhiteSquareTexture")
+    if white is not None:
+        ue.try_set(refl_p, "texture", white, quiet=True)
+    f4 = ue.enum("CustomMaterialOutputType", "CMOT_FLOAT4")
+    planar = _custom(g, "FpvPlanarReflection", PLANAR_HLSL, f4, [
+        ("Refl", refl_p), ("ScreenUV", _screen_uv(g)), ("Nrm", nrm),
+        ("Distort", g.sp("PlanarDistort", 0.035, "Planar")), ("Amount", g.sp("PlanarAmount", 0.0, "Planar"))])
+    refl_rgb = g.mask(planar, r=True, g=True, b=True)
+    refl_w = g.mul(g.mask(planar, a=True), g.add(0.35, g.mul(fres, 0.65)))
+    col = g.lerp(col, g.mul(refl_rgb, g.vp("PlanarTint", (0.9, 0.97, 1.0), "Planar")), refl_w)
+
+    rough = g.sat(g.add(g.sp("Roughness", 0.03), g.mul(g.sub(ripple, 0.5), g.sp("RoughnessNoise", 0.05, "Waves"))))
+    g.out(col, MP.MP_BASE_COLOR)
+    g.out(caus_col, MP.MP_EMISSIVE_COLOR)
     g.out(nrm, MP.MP_NORMAL)
-    g.out(g.sp("Roughness", 0.03), MP.MP_ROUGHNESS)
+    g.out(rough, MP.MP_ROUGHNESS)
     g.out(1.0, MP.MP_SPECULAR)
     g.out(0.0, MP.MP_METALLIC)
     _finish(mat, g, path)

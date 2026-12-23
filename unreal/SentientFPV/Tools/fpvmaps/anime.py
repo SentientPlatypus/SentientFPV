@@ -36,7 +36,7 @@ from . import ue
 from .materials import Graph, MEL, MP
 
 ROOT = "/Game/Rendering/Anime"
-VERSION = 8
+VERSION = 9
 WHITE = "/Engine/EngineResources/WhiteSquareTexture"
 
 SURFACE_HLSL = r"""
@@ -606,7 +606,7 @@ def build_foliage(white, force):
     _usage(mat)
     g = Graph(mat)
     d = g.tex("Base_D", white, "color")
-    alpha = g.tex("Alpha", white, "masks")
+    alpha = g.tex("Alpha", white, "color")  # WhiteSquareTexture is a colour texture: Masks sampler fails to compile
     rnd = g.node("MaterialExpressionPerInstanceRandom")
     c = _custom(g, "FpvAnimeFoliage", FOLIAGE_HLSL, F4, [
         ("R", rnd), ("TexC", (d, "RGB")), ("VN", g.vertex_normal()),

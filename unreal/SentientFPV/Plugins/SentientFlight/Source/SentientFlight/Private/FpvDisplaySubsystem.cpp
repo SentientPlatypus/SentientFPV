@@ -53,6 +53,7 @@ void UFpvDisplaySubsystem::OnWorldBeginPlay(UWorld& InWorld)
 	// -FpvQuality=0..3 (LOW..EPIC): this session only, the saved preset is left alone.
 	FParse::Value(FCommandLine::Get(), TEXT("FpvQuality="), Saved);
 	ApplyQuality(Saved);
+	bRenderUpgradeInit = false;
 
 	// A new world means a new (transient) post-process volume: forget the old pointers and re-apply the saved style.
 	ToonMaterial = nullptr;
@@ -72,6 +73,7 @@ void UFpvDisplaySubsystem::OnWorldBeginPlay(UWorld& InWorld)
 	AnimeLight = FAnimeLightSave();
 	LoadToonSettings();
 	ApplyToon();
+	InitRenderUpgrade();
 }
 
 void UFpvDisplaySubsystem::LoadToonSettings()
@@ -222,6 +224,10 @@ void UFpvDisplaySubsystem::ApplyToon()
 		ToonVolume->bEnabled = bAnime;
 	}
 	ApplyAnimeWorld(bAnime);
+	if (bRenderUpgradeInit)
+	{
+		ApplyRenderUpgrade();
+	}
 }
 
 void UFpvDisplaySubsystem::SetRenderStyle(int32 Style)
@@ -307,6 +313,10 @@ void UFpvDisplaySubsystem::ApplyQuality(int32 Level)
 	SetCVar(TEXT("r.MotionBlurQuality"), 0);
 	UE_LOG(LogTemp, Log, TEXT("FPV display: graphics %s (screen %.0f%%)"),
 		FpvQualityNames[QualityLevel], FpvScreenPercentages[QualityLevel]);
+	if (bRenderUpgradeInit)
+	{
+		ApplyRenderUpgrade();
+	}
 }
 
 void UFpvDisplaySubsystem::SetQualityLevel(int32 Level)
@@ -367,6 +377,9 @@ void UFpvDisplaySubsystem::Tick(float DeltaTime)
 	{
 		CycleStats();
 	}
+	TickRenderUpgrade(DeltaTime);
+	TickRenderShots(DeltaTime);
+
 	if (PC->WasInputKeyJustPressed(EKeys::F8))
 	{
 		SetRenderStyle(RenderStyle == 1 ? 0 : 1);
