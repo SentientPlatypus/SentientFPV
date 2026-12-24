@@ -13,6 +13,7 @@
 #include "FpvDemoCapture.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
+#include "Misc/PackageName.h"
 
 AFpvHUD::AFpvHUD()
 {
@@ -39,6 +40,7 @@ void AFpvHUD::DrawHUD()
 	if (CachedDrone && !CachedDrone->IsConfigMenuOpen() && !bSpectating)
 	{
 		DrawOSD();
+		DrawNycLocation(CachedDrone->GetWarDirector() != nullptr);
 	}
 	else if (CachedDrone && !CachedDrone->IsConfigMenuOpen() && CachedDrone->GetWarDirector() && CachedDrone->GetWarDirector()->IsBlastCamActive())
 	{
@@ -488,6 +490,73 @@ void AFpvHUD::DrawMotorOutputs(float M1, float M2, float M3, float M4)
 
 	FCanvasTextItem M4Item(FVector2D(StartX, StartY + Spacing * 3), FText::FromString(M4Text), HUDFont, FLinearColor(0.f, 1.f, 1.f));
 	Canvas->DrawItem(M4Item);
+}
+
+// ---- NYC location ---------------------------------------------------------------------------------
+
+void AFpvHUD::DrawNycLocation(bool bWar)
+{
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return;
+	}
+	if (!bNycLoadTried)
+	{
+		bNycLoadTried = true;
+		NycLocation.Load(UWorld::RemovePIEPrefix(FPackageName::GetShortName(World->GetMapName())));
+	}
+	if (!NycLocation.IsLoaded())
+	{
+		return;
+	}
+	const FVector Location = CachedDrone->GetActorLocation();
+	NycLocation.Update(FVector2D(Location.X, Location.Y), static_cast<float>(CachedDrone->GetActorRotation().Yaw), World->GetDeltaSeconds());
+
+	const float S = FMath::Max(0.6f, Canvas->ClipY / 1080.0f);
+	float W1 = 0.0f, H1 = 0.0f, W2 = 0.0f, H2 = 0.0f;
+	Canvas->TextSize(HUDFont, NycLocation.GetStreetLine().ToString(), W1, H1, 1.35f * S, 1.35f * S);
+	Canvas->TextSize(HUDFont, NycLocation.GetAreaLine().ToString(), W2, H2, 0.95f * S, 0.95f * S);
+
+	const float Bar = 7.0f * S, Pad = 14.0f * S;
+	const float Width = FMath::Max(FMath::Max(W1, W2) + Bar + 2.0f * Pad, 330.0f * S);
+	const float Height = H1 + H2 + 20.0f * S;
+	const float X = Canvas->ClipX - Width - 28.0f * S;
+	// War Mode keeps BLADE / DETONATOR status in this corner; the card sits above them.
+	// Narrow windows: the left-hand map / telemetry lines reach this corner too, so go above them.
+	const float Y = Canvas->ClipY - (bWar ? 108.0f * S : (X < 1120.0f ? 110.0f : 28.0f * S)) - Height;
+
+	auto Tile = [this](float Tx, float Ty, float Tw, float Th, const FLinearColor& Color)
+	{
+		FCanvasTileItem Item(FVector2D(Tx, Ty), FVector2D(Tw, Th), Color);
+		Item.BlendMode = SE_BLEND_Translucent;
+		Canvas->DrawItem(Item);
+	};
+	// Rounded card: non-overlapping 1 px rows at the corners so the translucency stays even.
+	const FLinearColor Back(0.008f, 0.010f, 0.014f, 0.76f);
+	const int32 Radius = FMath::RoundToInt32(9.0f * S);
+	for (int32 Row = 0; Row < Radius; ++Row)
+	{
+		const float Dy = Radius - Row - 0.5f;
+		const float Inset = Radius - FMath::Sqrt(FMath::Max(0.0f, static_cast<float>(Radius * Radius) - Dy * Dy));
+		Tile(X + Inset, Y + Row, Width - 2.0f * Inset, 1.0f, Back);
+		Tile(X + Inset, Y + Height - Row - 1.0f, Width - 2.0f * Inset, 1.0f, Back);
+	}
+	Tile(X, Y + Radius, Width, Height - 2.0f * Radius, Back);
+	// Street-sign green accent.
+	Tile(X + 6.0f * S, Y + 9.0f * S, Bar - 2.0f * S, Height - 18.0f * S, FLinearColor(FColor(0, 165, 75)));
+
+	const float TextX = X + Bar + Pad;
+	auto Line = [this](const FText& Text, float Tx, float Ty, float Scale, const FLinearColor& Color)
+	{
+		FCanvasTextItem Item(FVector2D(Tx, Ty), Text, HUDFont, Color);
+		Item.Scale = FVector2D(Scale, Scale);
+		Item.BlendMode = SE_BLEND_Translucent;
+		Item.EnableShadow(FLinearColor(0.0f, 0.0f, 0.0f, 0.8f));
+		Canvas->DrawItem(Item);
+	};
+	Line(NycLocation.GetStreetLine(), TextX, Y + 9.0f * S, 1.35f * S, FLinearColor::White);
+	Line(NycLocation.GetAreaLine(), TextX, Y + 11.0f * S + H1, 0.95f * S, FLinearColor(0.55f, 0.62f, 0.68f, 1.0f));
 }
 
 // ---- War Mode -------------------------------------------------------------------------------------

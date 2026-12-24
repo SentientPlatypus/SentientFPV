@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "GameFramework/HUD.h"
 #include "FpvDronePawn.h"
+#include "FpvNycLocation.h"
 #include "FpvHUD.generated.h"
 
 UCLASS()
@@ -22,6 +23,8 @@ protected:
 	void DrawThrottleBar(float ThrottlePercent);
 	void DrawVelocity(float SpeedCms);
 	void DrawMotorOutputs(float M1, float M2, float M3, float M4);
+	/** Bottom-right street / neighbourhood card on maps with street data. */
+	void DrawNycLocation(bool bWar);
 
 	// Run Mode
 	void DrawRun(const class AFpvRunDirector* Run);
@@ -46,4 +49,7 @@ private:
 
 	UPROPERTY(EditDefaultsOnly, Category = "HUD")
 	UFont* HUDFont = nullptr;
+
+	FFpvNycLocation NycLocation;
+	bool bNycLoadTried = false;
 };

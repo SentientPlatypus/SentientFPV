@@ -553,6 +553,118 @@ def traffic(all_roads, war_dir, rng):
     return parked
 
 
+# neighbourhood rectangles in the Manhattan grid (metres): u uptown, v east, both from Park Ave & E 53rd.
+# First match wins. Avenue v: 1st 721, 2nd 493, 3rd 276, Lex 122, Park -33, Madison -189, 5th -344,
+# 6th -653, 7th -927, 8th -1202, 9th -1476, 10th -1750, 11th -2025.
+def neighbourhoods():
+    st = lambda n: -11 + (n - 53) * 80    # u of a numbered cross street
+    lo, hi = -9000, 9000
+    # zone edges sit 25 m off a bounding street, so a point on that street reads as the zone uptown of 42nd
+    # and as Central Park South (not the park) on 59th
+    s42, s59 = st(42) - 25, st(59) + 40
+    m, q, b = "Manhattan", "Queens", "Brooklyn"
+    return [
+        (lo, st(33), 1500, hi, b, "Greenpoint"),
+        (lo, hi, 1500, hi, q, "Long Island City"),
+        (st(46), st(86), 1050, 1500, m, "Roosevelt Island"),
+        (lo, hi, 1050, 1500, m, "East River"),
+        (s59, st(110), -1205, -344, m, "Central Park"),
+        (st(96), hi, -344, 1050, m, "East Harlem"),
+        (st(59), st(96), -344, 1050, m, "Upper East Side"),
+        (st(58), st(61), -1330, -1080, m, "Columbus Circle"),
+        (st(59), st(110), lo, -1205, m, "Upper West Side"),
+        (st(57), s59, -1202, -344, m, "Central Park South"),
+        (st(53), st(59), 721, 1050, m, "Sutton Place"),
+        (st(56), st(59), -344, -189, m, "Plaza District"),
+        (s42, st(53), 135, 1050, m, "Turtle Bay"),
+        (s42, st(46), -189, 135, m, "Grand Central"),
+        (s42, st(59), -344, 1050, m, "Midtown East"),
+        (st(42), st(48), -1060, -720, m, "Times Square"),
+        (st(42), st(54), -1202, -653, m, "Theater District"),
+        (st(48), st(51), -653, -344, m, "Rockefeller Center"),
+        (st(40), st(42), -653, -344, m, "Bryant Park"),
+        (st(34), st(59), lo, -1202, m, "Hell's Kitchen"),
+        (st(42), st(59), -1202, -344, m, "Midtown West"),
+        (st(30), st(34), lo, -1476, m, "Hudson Yards"),
+        (st(31), st(36), -653, -189, m, "Koreatown"),
+        (st(34), st(42), -1476, -344, m, "Garment District"),
+        (st(34), s42, -344, 1050, m, "Murray Hill"),
+        (st(23), st(34), 122, 1050, m, "Kips Bay"),
+        (st(23), st(34), -653, 122, m, "NoMad"),
+        (st(14), st(34), lo, -653, m, "Chelsea"),
+        (st(14), st(23), -653, -33, m, "Flatiron District"),
+        (st(14), st(23), -33, 1050, m, "Gramercy"),
+        (lo, st(14), lo, -344, m, "West Village"),
+        (lo, st(14), -344, 1050, m, "East Village"),
+    ]
+
+
+def ordinal(n):
+    return f"{n}{'th' if 10 <= n % 100 <= 20 else {1: 'ST', 2: 'ND', 3: 'RD'}.get(n % 10, 'TH')}".upper()
+
+
+def display_name(name):
+    name = {"AVE OF THE AMERICAS": "6 AVE", "FRANKLIN D ROOSEVELT DR": "FDR DRIVE", "PARK AVE VIADUCT": "PARK AVE"}.get(name, name)
+    words = name.split()
+    for i, word in enumerate(words):
+        # "E 53 ST" -> "E 53RD ST", "5 AVE" -> "5TH AVE"; "6 1/2 AVE" and bridge / exit numbers stay
+        if word.isdigit() and i + 1 < len(words) and words[i + 1] in ("ST", "AVE", "RD", "DR"):
+            words[i] = ordinal(int(word))
+    return " ".join(words)
+
+
+NOT_STREETS = ("PATH", "ENTRANCE", "EXIT", "UNDERPASS", "APPROACH", "TUNL", "TUNNEL", "TNNL", "OPAS", "RAMP", "GREENWAY",
+               "ESPL", "STEPS", "UNNAMED", "CONNECTOR", "TERMINAL", " BRG", "BIKE", "PED ", "WALK", " LINK", " PTH")
+
+
+def simplify(p, tol):
+    """Ramer-Douglas-Peucker on an (n, 2) polyline."""
+    if len(p) < 3:
+        return p
+    d = p[-1] - p[0]
+    rel = p - p[0]
+    t = np.clip(rel @ d / max(float(d @ d), 1e-9), 0, 1)
+    dist = np.linalg.norm(rel - np.outer(t, d), axis=1)
+    i = int(np.argmax(dist))
+    if dist[i] <= tol:
+        return np.array([p[0], p[-1]])
+    return np.concatenate([simplify(p[:i + 1], tol)[:-1], simplify(p[i:], tol)])
+
+
+def streets(all_roads, war_dir):
+    """war_dir/ValdradaStreets_Manhattan.txt: named street segments (UE cm) and neighbourhoods for the HUD."""
+    names, segs = [], set()
+    for r in all_roads:
+        raw = r["name"]
+        if not raw or r["level"] not in (0, 1) or any(w in raw for w in NOT_STREETS):
+            continue
+        name = display_name(raw)
+        if name not in names:
+            names.append(name)
+        pts = simplify(r["pts"][:, :2] * 100.0, 100.0)
+        for a, b in zip(pts, pts[1:]):
+            a, b = tuple(int(round(v)) for v in a), tuple(int(round(v)) for v in b)
+            if a != b:
+                segs.add((names.index(name), *min(a, b), *max(a, b)))
+    path = os.path.join(war_dir, "ValdradaStreets_Manhattan.txt")
+    with open(path, "w", newline="\n") as f:
+        f.write("# ValdradaStreets v1: street names from the Valdrada city tiles\n")
+        f.write(f"ANGLE {math.degrees(GRID_ANGLE):.1f}\n")
+        f.writelines(f"NAME {n}\n" for n in names)
+        f.writelines("SEG %d %d %d %d %d\n" % s for s in sorted(segs))
+        f.writelines(f"ZONE {u0} {u1} {v0} {v1} {borough}|{hood}\n" for u0, u1, v0, v1, borough, hood in neighbourhoods())
+    print(f"streets: {len(names)} names, {len(segs)} segments -> {path}")
+
+
+def streets_only(cache, war_dir):
+    """Rewrite just the HUD street file from the cached tiles."""
+    all_roads = []
+    for file in sorted(os.listdir(os.path.join(cache, "tiles"))):
+        if file.startswith("t_") and file.endswith(".bin"):
+            all_roads += roads(*load_tile(os.path.join(cache, "tiles", file)))
+    streets(all_roads, war_dir)
+
+
 def main(cache, out, war):
     sel = json.load(open(f"{cache}/selection.json"))
     os.makedirs(f"{out}/geo", exist_ok=True)
@@ -621,6 +733,7 @@ def main(cache, out, war):
             col = ["red", "yellow", "white", "pink"][int((p[0] * 0.55 + p[2]) // 5) % 4]
             layout["flowers"].append([round(float(p[0]), 2), round(float(p[2]), 2), round(float(p[1]), 2), col])
     json.dump(layout, open(f"{out}/layout.json", "w"))
+    streets_only(cache, war)
     print(f"{len(layout['meshes'])} meshes, {len(layout['trees'])} trees, {len(layout['furn'])} furniture, {len(layout['flowers'])} flower clumps")
 
 
