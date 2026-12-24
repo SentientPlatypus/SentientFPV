@@ -407,6 +407,7 @@ AFpvDronePawn::AFpvDronePawn()
 		TEXT("/Game/Maps/City"),
 		TEXT("/Game/Maps/LosAngeles"),
 		TEXT("/Game/Maps/NewYork"),
+		TEXT("/Game/Maps/Manhattan"),
 		TEXT("/Game/Maps/Seattle"),
 		TEXT("/Game/Maps/Jakarta"),
 		TEXT("/Game/Maps/Singapore"),

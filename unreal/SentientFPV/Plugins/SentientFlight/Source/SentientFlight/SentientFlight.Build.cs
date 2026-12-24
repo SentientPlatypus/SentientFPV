@@ -16,7 +16,7 @@ public class SentientFlight : ModuleRules
 			"EnhancedInput"
 		});
 
-		PrivateDependencyModuleNames.AddRange(new string[] { "Projects", "Slate", "SlateCore", "Json", "RenderCore", "RHI", "PhysicsCore" });
+		PrivateDependencyModuleNames.AddRange(new string[] { "Projects", "Slate", "SlateCore", "Json", "RenderCore", "RHI", "PhysicsCore", "AssetRegistry" });
 		
 		string ThirdPartyPath = Path.Combine(ModuleDirectory, "../ThirdParty");
 		string FpvFfiPath = Path.Combine(ThirdPartyPath, "fpv-ffi");

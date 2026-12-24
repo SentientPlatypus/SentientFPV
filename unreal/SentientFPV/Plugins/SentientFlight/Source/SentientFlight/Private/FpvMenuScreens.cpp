@@ -86,6 +86,7 @@ namespace
 			{ TEXT("City"), TEXT("Downtown at night. Neon, rooftops, skybridges, parking deck.") },
 			{ TEXT("LosAngeles"), TEXT("Real LA. Beach pier, downtown towers, freeways, river channel.") },
 			{ TEXT("NewYork"), TEXT("Real Manhattan at blue hour. Bridges, avenues, rooftops.") },
+			{ TEXT("Manhattan"), TEXT("Street-level Midtown. Park Avenue, yellow cabs, buses, sidewalk crowds.") },
 			{ TEXT("Jakarta"), TEXT("Real central Jakarta. Obelisk, tower corridor, flyovers.") },
 			{ TEXT("Singapore"), TEXT("Real Marina Bay at blue hour. Supertrees, wheel, domes.") },
 			{ TEXT("Tokyo"), TEXT("Real Tokyo at night. Lattice tower, expressways, neon.") },

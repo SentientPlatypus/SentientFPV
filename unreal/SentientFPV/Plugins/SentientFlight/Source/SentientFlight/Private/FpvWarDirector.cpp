@@ -5289,7 +5289,7 @@ bool AFpvWarDirector::EdgeDrivable(int32 E)
 	const FVector Side = LaneSide(Roads.EdgeDir(E, Ed.A)) * Roads.LaneOffset(E);
 	const int32 Steps = FMath::Clamp(FMath::CeilToInt32(Ed.Length / 200.0f), 1, 80);
 	bool bOk = false;
-	for (int32 Sgn = -1; Sgn <= 1 && !bOk; Sgn += 2)
+	for (int32 Sgn = -1; Sgn <= 1; Sgn += 2)   // both lanes: LaneDrivable reads each one
 	{
 		bool bLane = true;
 		for (int32 i = 0; i <= Steps && bLane; ++i)
@@ -5298,7 +5298,7 @@ bool AFpvWarDirector::EdgeDrivable(int32 E)
 			bLane = SurfaceDrivable(C + Side * static_cast<float>(Sgn));
 		}
 		EdgeLaneOk.Add(E * 2 + (Sgn > 0 ? 1 : 0), bLane);
-		bOk = bLane;
+		bOk = bOk || bLane;
 	}
 	EdgeDrive.Add(E, bOk);
 	return bOk;
