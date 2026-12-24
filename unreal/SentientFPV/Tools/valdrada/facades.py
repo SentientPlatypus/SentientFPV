@@ -348,12 +348,14 @@ class Builder:
 
     def building(self, b):
         rng = random.Random(b["key"])
+        if b.get("mode") == "landmark":      # drawn whole by the landmark specs
+            return
         style, H = b["style"], b["H"]
         tname = STYLE_TYPO.get(style, "strip")
-        if H > 70 and tname in ("strip", "loft") and rng.random() < 0.6:
-            tname = "glass"
         T = TYPO[tname]
         curtain = bool(T.get("Curtain"))
+        if b.get("mode") == "kit":
+            curtain = b["arch"].startswith("cw")
         fam = {0: "brick", 1: "tan", 2: "tan", 4: "lime", 5: "brownstone", 6: "painted", 7: "brick", 8: "lime",
                9: "granite", 10: "concrete", 12: "brick"}.get(style, "painted")
         col = b["col"]
@@ -372,21 +374,51 @@ class Builder:
             ctx["mull"] = lin(172, 178, 182) if silver > 0.55 else lin(84, 66, 46) if silver < 0.12 else lin(46, 52, 58)
             ctx["spandrel"] = (col[0] * 0.35 + 0.02, col[1] * 0.35 + 0.04, col[2] * 0.35 + 0.06, 1.0)
 
-        # massing: wedding-cake setbacks on tall masonry towers
-        tiers = [(b["ring"], b["y0"], b["y1"])]
-        if tname in ("deco", "prewar", "civic", "tenement") and H > 42 and not b["inner"] and signed_area(b["ring"]) > 350:
-            r1 = inset(b["ring"], 2.4)
-            if r1 is not None:
-                ya, yb = b["y0"] + H * rng.uniform(0.62, 0.72), b["y0"] + H * rng.uniform(0.84, 0.9)
-                tiers = [(b["ring"], b["y0"], ya), (r1, ya, yb)]
-                r2 = inset(r1, 2.4)
-                if r2 is not None:
-                    tiers.append((r2, yb, b["y1"]))
-                else:
-                    tiers[1] = (r1, ya, b["y1"])
-        for k, (ring, y0, y1) in enumerate(tiers):
-            self.tier(ctx, ring, y0, y1, ground=k == 0, top=k == len(tiers) - 1)
-        self.rooftop(ctx, tiers[-1][0], b["y1"])
+        if b.get("mode") == "kit":
+            self.kit_base(ctx)
+            return
+        self.tier(ctx, b["ring"], b["y0"], b["y1"], ground=True, top=True)
+        self.rooftop(ctx, b["ring"], b["y1"])
+
+    def kit_base(self, ctx):
+        """What the tower kit leaves to the building: the shopfront band, the backing wall, the roof and its plant."""
+        b = ctx["b"]
+        ring, y0, y1 = b["ring"], b["y0"], b["y1"]
+        es = self.edges(b, ring, y0)
+        store = min(b["storeH"], y1 - y0 - 1.2) if b["storeH"] > 0 else 0.0
+        live = [e for e in es if e.base < y1 - 2.0 and e.L >= 1.6]
+        self.mitre(es, set(live))
+        if ctx["curtain"]:
+            ctx["trim"] = lin(176, 180, 184)
+        if store >= 2.6:
+            for e in live:
+                if e.base > y0 + 1.0:
+                    continue
+                n = max(1, round(e.L / 6.2))
+                shop = store if e.street else -store
+                self.wall("w_strip", e, y0, y0 + store, ctx["col"], (e.L / n, 3.6, shop, b["seed"], b["H"], y0))
+                if e.street:
+                    self.sidewalk_shed(ctx, e, y0, b["H"])
+                    self.storefront(ctx, e, y0, store)
+        for e in live:
+            if e.street:
+                self.note_view(ctx, e, b["H"], store)
+        # a dark wall half a metre behind the kit's glass: what the drone collides with, and nothing shows through
+        core = inset(ring, 0.55)
+        if core is not None:
+            for i in range(len(core)):
+                if np.linalg.norm(core[(i + 1) % len(core)] - core[i]) > 0.05:
+                    self.wall("roof", Edge(core[i], core[(i + 1) % len(core)]), y0 - 0.2, y1 - 0.05, lin(28, 30, 33))
+        self.roof_fill(self.shell["roof"], [ring] + b["inner"], y1, ctx["col"])
+        parapet = 1.1
+        for e in live:
+            p = e.pt
+            self.shell["m_stone"].quad((p(0, y1, -0.02), p(e.L, y1, -0.02), p(e.L, y1 + parapet, -0.02),
+                                        p(0, y1 + parapet, -0.02)), (-e.nx, 0.0, -e.nz), ctx["trim"])
+            self.wall("m_painted", e, y1, y1 + parapet, ctx["trim"])
+            e.box(self.det["mtl" if ctx["curtain"] else "m_stone"], 0, e.L, y1 + parapet - 0.02, y1 + parapet + 0.14, 0.22,
+                  ctx["trim"], d0=-0.3, faces="FTBKLR", mitre=True)
+        self.rooftop(ctx, ring, y1)
 
     def tier(self, ctx, ring, y0, y1, ground, top):
         b, rng, T, tname, curtain = ctx["b"], ctx["rng"], ctx["T"], ctx["tname"], ctx["curtain"]

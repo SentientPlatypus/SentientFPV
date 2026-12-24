@@ -114,11 +114,17 @@ if (hit > 0.5) {
   float2 w = t == tz ? float2(q.x, q.y) : float2(q.z, q.y);
   if (t == tx) inside = paint * 0.72;
   if (shop > 0.5) {
-    float2 c = floor(w / float2(0.34, 0.42));
-    float3 goods = float3(FN::h(c + 1.0), FN::h(c + 2.0), FN::h(c + 3.0));
-    goods = lerp(dot(goods, 0.333).xxx, goods, 0.3) * float3(0.5, 0.4, 0.3);
-    float shelf = step(w.y, 2.3) * FN::box(frac(w.y / 0.42), 0.12, 0.45 + 0.5 * FN::h(c + 4.0), 0.02) * FN::box(frac(w.x / 0.34), 0.1, 0.55 + 0.4 * FN::h(c + 5.0), 0.02) * (1.0 - saturate(max(fwidth(u), fwidth(h)) * 6.0 - 0.2));
-    inside = lerp(paint * 0.55, goods, shelf);
+    // shop fittings: timber shelves in 1.6 m bays, small muted stock of varying height
+    float aw = max(fwidth(u), fwidth(h)) * 1.5;
+    float near_ = 1.0 - saturate(aw * 14.0 - 0.3);
+    float sy = frac(w.y / 0.46) * 0.46, ix = floor(w.x / 0.13), iy = floor(w.y / 0.46);
+    float a = FN::h(float2(ix, iy)), b = FN::h(float2(ix + 7.0, iy + 3.0));
+    float item = FN::box(frac(w.x / 0.13), 0.08, 0.92, clamp(aw / 0.13, 0.01, 0.5)) * FN::box(sy, 0.04, 0.12 + 0.24 * a, clamp(aw, 0.004, 0.2)) * step(0.18, b);
+    float3 stock = lerp(paint * 0.8, b > 0.6 ? float3(0.55, 0.47, 0.36) : float3(0.3, 0.33, 0.36), 0.6) * (0.75 + 0.45 * a);
+    float plank = FN::box(sy, 0.0, 0.035, clamp(aw, 0.004, 0.2));
+    float upright = FN::box(frac(w.x / 1.6), 0.0, 0.03, clamp(aw / 1.6, 0.005, 0.5));
+    float3 fit = lerp(lerp(paint * 0.6, stock, item * near_), float3(0.16, 0.1, 0.055), saturate(plank + upright));
+    inside = lerp(paint * 0.7, fit, step(0.25, w.y) * step(w.y, 2.3));
   } else {
     float2 c = floor(w / float2(1.15, 3.0));
     float pick = FN::h(c + rr * 31.0);
@@ -167,7 +173,7 @@ col = lerp(col, frameCol, frame);
 rough = lerp(rough, 0.35, frame);
 metal = lerp(metal, 0.55, frame);
 float mir = Curtain > 0.5 && shop < 0.5 ? saturate(Mirror + (1.0 - Mirror) * pow(1.0 - cosv, 3.0)) : saturate(0.04 + 0.7 * pow(1.0 - cosv, 4.0));
-float3 glassTint = Curtain > 0.5 ? lerp(float3(0.55, 0.68, 0.78), tint * 0.9 + 0.22, 0.35) * (0.9 + 0.2 * rnd) : float3(0.6, 0.66, 0.72);
+float3 glassTint = Curtain > 0.5 ? lerp(float3(0.55, 0.68, 0.78), tint * 0.9 + 0.22, TintMix) * (0.9 + 0.2 * rnd) : float3(0.6, 0.66, 0.72);
 if (shop > 0.5) mir *= 0.45;
 col = lerp(col, lerp(float3(0.012, 0.015, 0.018), glassTint, mir), glass);
 rough = lerp(rough, 0.035 + 0.05 * step(0.93, rnd), glass);
@@ -190,5 +196,27 @@ float along = WP.x * 0.01 + WP.y * 0.01, up = WP.z * 0.01;
 c *= 0.84 + 0.3 * FN::fbm(float2(along, up) / 5.0);
 c *= lerp(0.66, 1.0, saturate(up / 3.2 + 0.25 * FN::n(float2(along * 1.7, up * 1.3))));       // street grime
 c *= 1.0 - 0.16 * smoothstep(0.55, 0.85, FN::n(float2(along * 2.3, up * 0.12)));              // rain streaks
+return c;
+"""
+
+# The tower kit's walls and parts: Valdrada's facade colour per vertex, with coursing drawn in world space.
+KIT = NOISE + """
+float3 c = pow(max(Col.rgb, 0.0), 2.2);
+float3 N = normalize(Nrm);
+float along = dot(WP.xy, float2(-N.y, N.x)) * 0.01, up = WP.z * 0.01;
+float wall = 1.0 - step(0.6, abs(N.z));
+if (CourseH > 0.0) {
+  float row = floor(up / CourseH);
+  float2 q = float2(along / UnitW + 0.5 * fmod(abs(row), 2.0), up / CourseH);
+  float2 fw = clamp(fwidth(q), 0.001, 1.0);
+  float2 f = frac(q);
+  float2 j = smoothstep(float2(0, 0), fw + Joint / float2(UnitW, CourseH), f);
+  float fade = saturate(1.0 - fw.y * 1.6);
+  float mortar = (1.0 - j.x * j.y) * fade * wall;
+  float v = 1.0 + (FN::h(floor(q)) - 0.5) * Vary * fade;
+  c = lerp(c * v, c * MortarGain + 0.02, mortar);
+}
+c *= 0.9 + 0.2 * FN::fbm(float2(along, up) / 6.0);
+c *= lerp(0.7, 1.0, saturate(up / 3.0 + 0.3 * FN::n(float2(along * 1.7, up))));
 return c;
 """

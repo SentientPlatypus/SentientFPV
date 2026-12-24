@@ -628,6 +628,55 @@ def streets_only(cache, war_dir):
     streets(all_roads, war_dir)
 
 
+class Raw:
+    """A ready-made primitive from the Valdrada tower-kit export (vd_export.mjs)."""
+
+    def __init__(self, p, n, uv, c, i):
+        self.data, self.nv, self.tris = (p, n, uv, c, i), len(p), len(i) // 3
+
+    def arrays(self):
+        return self.data
+
+
+def kit_records(cache, key):
+    """A tile's buildings as Valdrada reads them: its overrides and measured roof levels applied."""
+    out = []
+    for b in json.load(open(f"{cache}/kit/{key}.json"))["buildings"]:
+        ring = facades.simplify(np.array(b["ring"], float) - [CX, CZ])
+        if len(ring) < 3:
+            continue
+        if facades.signed_area(ring) < 0:
+            ring = ring[::-1]
+        inner = []
+        for hr in b["inner"]:
+            hr = np.array(hr, float) - [CX, CZ]
+            inner.append(hr[::-1] if facades.signed_area(hr) > 0 else hr)
+        y0 = b["baseY"] - GROUND
+        out.append(dict(ring=ring, inner=inner, y0=y0, y1=y0 + b["height"], H=b["height"], style=b["style"],
+                        col=facades.lin(b["r"], b["g"], b["b"]), flags=b["flags"],
+                        floorH=b["floorH"] if b["floorH"] > 2 else 3.2, winW=b["winW"] if b["winW"] > 0.5 else 2.4,
+                        storeH=b["storeH"], seed=((b["blind"] * 2654435761) % 997) / 997.0, mode=b["mode"],
+                        arch=b.get("arch", ""), key=int(abs(ring[0][0] * 131 + ring[0][1] * 977 + b["height"] * 53))))
+    return out
+
+
+def kit_meshes(cache, key):
+    """The exported kit geometry of a tile: (towers, landmarks), in map glTF coordinates."""
+    meta = json.load(open(f"{cache}/kit/{key}.json"))
+    raw, off, out = open(f"{cache}/kit/{key}.bin", "rb").read(), 0, ({}, {})
+    for pr in meta["prims"]:
+        arrs = []
+        for count, width, kind in ((pr["nv"], 3, "<f4"), (pr["nv"], 3, "<f4"), (pr["nv"], 8, "<f4"),
+                                   (pr["nv"], 4, "<f4"), (pr["ni"], 1, "<u4")):
+            arrs.append(np.frombuffer(raw, kind, count * width, off).reshape(count, width))
+            off += count * width * 4
+        p = (arrs[0] - np.array([CX, GROUND, CZ])).astype(np.float32)
+        name = pr["kind"]
+        lm = name.startswith("lm")
+        out[lm][name[2:] if lm else name] = Raw(p, arrs[1], arrs[2], arrs[3], arrs[4].reshape(-1))
+    return out
+
+
 def main(cache, out, war):
     sel = json.load(open(f"{cache}/selection.json"))
     os.makedirs(f"{out}/geo", exist_ok=True)
@@ -647,7 +696,7 @@ def main(cache, out, war):
             continue
         h, S = load_tile(path)
         org = h["origin"]
-        recs = facades.records(h, S, CX, CZ, GROUND)
+        recs = kit_records(cache, f"{x}_{z}")
         scaff = []
         f = S["furn"].tobytes()
         for i in range(len(f) // 20):
@@ -672,7 +721,9 @@ def main(cache, out, war):
     tris = {"bld": 0, "det": 0, "shed": 0}
     for x, z, h, S, recs, _ in tiles:
         shell, det, shed = builder.tile(recs)
-        for kind, prims in (("ground", ground(S, h["origin"])), ("bld", shell), ("det", det), ("shed", shed)):
+        kit, lmk = kit_meshes(cache, f"{x}_{z}")
+        for kind, prims in (("ground", ground(S, h["origin"])), ("bld", shell), ("det", det), ("shed", shed),
+                            ("kit", kit), ("lmk", lmk)):
             name = f"{kind}_{x}_{z}".replace("-", "m")
             if write_glb(f"{out}/geo/{name}.glb", prims):
                 layout["meshes"].append({"name": name, "kind": kind})

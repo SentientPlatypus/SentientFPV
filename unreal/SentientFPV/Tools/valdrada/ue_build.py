@@ -81,7 +81,7 @@ def import_mesh(glb, folder, nanite=True, collision="complex", full_uv=False):
         bs = SMES.get_lod_build_settings(mesh, 0)
         bs.set_editor_property("use_full_precision_u_vs", full_uv)
         bs.set_editor_property("generate_lightmap_u_vs", False)
-        if os.path.basename(glb).startswith("det_"):
+        if os.path.basename(glb).startswith(("det_", "kit_")):
             bs.set_editor_property("distance_field_resolution_scale", 0.0)
         SMES.set_lod_build_settings(mesh, 0, bs)
     except Exception as e:  # noqa: BLE001
@@ -507,7 +507,7 @@ def building_materials(pbr, surf):
     inputs = [("UV0", g.uv(0)), ("UV1", g.uv(1)), ("UV2", g.uv(2)), ("Tint", g.node("VertexColor")),
               ("WP", g.node("WorldPosition")), ("Cam", g.node("CameraPositionWS")), ("Nrm", g.node("VertexNormalWS"))]
     inputs += [(k, g.scalar(k, v)) for k, v in (("WinW", 0.5), ("WinH", 0.6), ("Sill", 0.22), ("Curtain", 0.0),
-                                                ("Resi", 1.0), ("InteriorGain", 1.0), ("Mirror", 0.3), ("Gamma", 2.2))]
+                                                ("Resi", 1.0), ("InteriorGain", 1.0), ("Mirror", 0.3), ("TintMix", 0.35), ("Gamma", 2.2))]
     fc = g.custom(shaders.WINDOW, inputs, extra=(("Rough", "CMOT_FLOAT1"), ("Metal", "CMOT_FLOAT1"),
                                                  ("Emis", "CMOT_FLOAT3"), ("Nor", "CMOT_FLOAT3")))
     g.out(fc, "BASE_COLOR")
@@ -573,6 +573,21 @@ def building_materials(pbr, surf):
         slots["w_" + name] = instance(f"MI_VD_w_{name}", window, None,
                                       {"WinW": t["WinW"], "WinH": t["WinH"], "Sill": t["Sill"], "Resi": t["Resi"],
                                        "Curtain": t.get("Curtain", 0), "Mirror": 0.48 if name == "glassblue" else (0.4 if t.get("Curtain") else 0.28)})
+    # the Valdrada tower kit's surfaces (vd_export.mjs)
+    slots["kglass"] = instance("MI_VD_kglass", window, None, {"Curtain": 1, "Resi": 0, "Mirror": 0.45, "TintMix": 0.8})
+    slots["kwin"] = instance("MI_VD_kwin", window, None, {"Curtain": 1, "Resi": 1, "Mirror": 0.2, "TintMix": 0.6})
+    g = Graph("M_VD_Kit")
+    kit = g.custom(shaders.KIT, [("Col", g.node("VertexColor")), ("WP", g.node("WorldPosition")), ("Nrm", g.node("VertexNormalWS"))]
+                   + [(k, g.scalar(k, v)) for k, v in (("CourseH", 0.0), ("UnitW", 1.0), ("Joint", 0.01), ("Vary", 0.0),
+                                                       ("MortarGain", 0.8))])
+    g.out(kit, "BASE_COLOR")
+    g.out(g.scalar("Rough", 0.82), "ROUGHNESS")
+    g.out(g.scalar("Metal", 0.0), "METALLIC")
+    base = g.done()
+    for name, p in (("kbrick", {"CourseH": 0.075, "UnitW": 0.215, "Vary": 0.3, "MortarGain": 1.35}),
+                    ("kstone", {"CourseH": 0.45, "UnitW": 1.3, "Joint": 0.012, "Vary": 0.1}),
+                    ("kmetal", {"Rough": 0.34, "Metal": 0.65}), ("kroof", {"Rough": 0.92})):
+        slots[name] = instance("MI_VD_" + name, base, None, p)
     looks = {"brick": ("brick_red", 2.6), "tan": ("brick_tan", 2.6), "brownstone": ("brownstone", 3.0),
              "lime": ("stone_lime", 3.0), "granite": ("granite", 3.0), "concrete": ("concrete_precast", 3.0),
              "painted": ("panel_paint", 3.0), "stone": ("stone_lime", 2.0), "wood": ("concrete_smooth", 1.5)}
@@ -619,10 +634,10 @@ def build():
         if stamps.get(name) != digest and EAL.does_directory_exist(f"{ROOT}/City/{name}"):
             EAL.delete_directory(f"{ROOT}/City/{name}")
         mesh = import_mesh(os.path.join(OUT, "geo", name + ".glb"), f"{ROOT}/City/{name}",
-                           collision="none" if m["kind"] in ("far", "det") else "complex", full_uv=True)
+                           collision="none" if m["kind"] in ("far", "det", "kit") else "complex", full_uv=True)
         if mesh:
             set_slots(mesh, slots)
-            if m["kind"] == "det":
+            if m["kind"] in ("det", "kit"):
                 # facade relief is visual only; the bld shell behind it carries collision. Its imported
                 # convex hull stayed queryable even with the actor set to NoCollision, and War Mode
                 # ground probes hit it (0 buildings placed, 13/30).
@@ -674,10 +689,10 @@ def build():
     levels.open_clean_level(MAP)
     levels.build_lighting(LIGHT)
     for name, (mesh, kind) in meshes.items():
-        a = levels.sm_actor(mesh, (0, 0, 0), label=name, folder="City/" + kind, collision=kind not in ("far", "det"))
+        a = levels.sm_actor(mesh, (0, 0, 0), label=name, folder="City/" + kind, collision=kind not in ("far", "det", "kit"))
         comp = a.get_editor_property("static_mesh_component")
         comp.set_mobility(unreal.ComponentMobility.STATIC)
-        if kind == "det":
+        if kind in ("det", "kit"):
             # relief is too fine for distance fields; Lumen traces the shell behind it
             ue.try_set(comp, "affect_distance_field_lighting", False)
 

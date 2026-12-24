@@ -23,6 +23,16 @@ $env:FPV_VD_ROOT = $vd
 node convert_assets.mjs; Check "convert_assets"
 Pop-Location
 
+# Valdrada's own tower kit and measured massing, run over the cached tiles
+$kit = Join-Path $vd "work\kit"
+New-Item -ItemType Directory -Force -Path $kit | Out-Null
+Copy-Item (Join-Path $here "vd_export.mjs"), (Join-Path $here "vendor\package.json") $kit -Force
+Copy-Item (Join-Path $here "vendor") $kit -Recurse -Force
+Push-Location $kit
+npm install --no-audit --no-fund --loglevel=error; Check "npm install (kit)"
+node vd_export.mjs (Join-Path $vd "cache"); Check "vd_export"
+Pop-Location
+
 & $py (Join-Path $here "build_geo.py") (Join-Path $vd "cache") (Join-Path $vd "out") (Join-Path $proj "Content\WarData"); Check "build_geo"
 if ($SkipImport) { return }
 

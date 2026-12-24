@@ -21,6 +21,8 @@ PBR = ["asphalt", "asphalt_patch", "sidewalk", "concrete_smooth", "concrete_prec
        "brick_tan", "brownstone", "stone_lime", "granite", "stucco", "panel_paint", "roof_gravel", "roof_tpo",
        "paving_brick", "mulch"]
 PED_BODIES = 18
+# the tower records and measured roof levels the facade exporter (vd_export.mjs) reads, from Valdrada's repository
+VDDATA = "https://raw.githubusercontent.com/mkturkcan/valdrada/30009f5/client/public/data/"
 
 
 def get(url, dst):
@@ -60,6 +62,9 @@ def main(cache):
     with cf.ThreadPoolExecutor(8) as ex:
         total += sum(ex.map(lambda b: get(BASE + "models/peds24/" + peds["bodies"][b]["file"],
                                           f"{cache}/models/peds24/" + peds["bodies"][b]["file"]), pick))
+    get(VDDATA + "towers/records.json", f"{cache}/vddata/towers/records.json")
+    with cf.ThreadPoolExecutor(8) as ex:
+        total += sum(ex.map(lambda t: get(VDDATA + f"m64/t_{t[0]}_{t[1]}.json", f"{cache}/vddata/m64/t_{t[0]}_{t[1]}.json"), CORE))
     json.dump({"tag": TAG, "core": CORE, "ring": RING, "vehicles": VEHICLES, "pbr": PBR, "peds": pick},
               open(f"{cache}/selection.json", "w"))
     print(f"valdrada cache ready: {len(files) + len(pick)} files, downloaded {total / 1e6:.0f} MB")
