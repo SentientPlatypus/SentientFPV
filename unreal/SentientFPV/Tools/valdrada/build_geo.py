@@ -12,7 +12,9 @@ Needs: numpy, mapbox_earcut.
 import json, math, os, random, struct, sys
 import numpy as np
 import mapbox_earcut as earcut
+import facades
 import props
+import signs
 
 # world origin of the UE map: Park Avenue at E 53rd Street (metres in Valdrada's x east / z south frame)
 LAT0, LON0 = 40.7831, -73.9712
@@ -27,7 +29,6 @@ GROUND_KINDS = ["terrain", "asphalt", "sidewalk", "curb", "paintW", "paintY", "p
 FAMILY = {0: "brick", 1: "tan", 2: "tan", 3: "glass", 4: "lime", 5: "brownstone", 6: "painted", 7: "brick",
           8: "lime", 9: "granite", 10: "concrete", 11: "glassblue", 12: "brick", 13: "painted", 14: "painted",
           15: "painted"}
-BF_WATERTOWER, BF_CORNICE, BF_STOREFRONT = 1, 2, 8
 
 
 def load_tile(path):
@@ -88,7 +89,7 @@ def write_glb(path, prims):
         p, n, uv, c, i = pr.arrays()
         attrs = {"POSITION": add(p, 5126, "VEC3", 34962, True), "NORMAL": add(n.astype(np.float32), 5126, "VEC3", 34962),
                  "COLOR_0": add(c.astype(np.float32), 5126, "VEC4", 34962)}
-        for s in range(4):
+        for s in range(4 if uv[:, 2:].any() else 1):
             attrs[f"TEXCOORD_{s}"] = add(uv[:, 2 * s:2 * s + 2].astype(np.float32), 5126, "VEC2", 34962)
         mats.append({"name": name, "pbrMetallicRoughness": {"baseColorFactor": [0.5, 0.5, 0.5, 1], "metallicFactor": 0}})
         out.append({"attributes": attrs, "indices": add(i.astype(np.uint32), 5125, "SCALAR", 34963),
@@ -215,7 +216,8 @@ def roof_fill(pr, rings, y, col):
     pr.add(pos, (0, 1, 0), tri, uv, col)
 
 
-def buildings(h, S, detail):
+def buildings(h, S):
+    """Skyline ring beyond the core: flat extrusions, the facade is all shader."""
     org = h["origin"]
     XZ = S["bldgXZ"].reshape(-1, 2).astype(np.float64) + np.array([org[0] - CX, org[1] - CZ])
     bm, holes = S["bldg"].tobytes(), {}
@@ -249,48 +251,9 @@ def buildings(h, S, detail):
         storeH = min(storeH, max(0.0, height - 1.2)) if storeH > 0 else 0.0
         fac = (winW if winW > 0.5 else 2.4, floorH if floorH > 2 else 3.2, storeH, seed, height, y0)
         wall = P("f_" + fam)
-        parapet = 0.9 if (detail and not fam.startswith("glass") and height > 6) else 0.0
         for rg in [ring] + inner:
-            ring_walls(wall, rg, y0, y1 + parapet, col, fac)
-        if parapet:
-            for rg in [ring] + inner:
-                ring_walls(P("trim"), rg[::-1], y1, y1 + parapet, col)
+            ring_walls(wall, rg, y0, y1, col, fac)
         roof_fill(P("roof"), [ring] + inner, y1, col)
-        if not detail:
-            continue
-        trim_col = (*np.clip(srgb_lin((r, g, b)) * 1.5 + 0.05, 0, 0.75), 1.0)
-        if flags & BF_CORNICE and height > 8 and len(ring) < 40:
-            out = offset_ring(ring, 0.35)
-            cy0, cy1 = y1 + parapet - 0.55, y1 + parapet + 0.05
-            ring_walls(P("trim"), out, cy0, cy1, trim_col)
-            for a in range(len(ring)):
-                b2 = (a + 1) % len(ring)
-                for yy, nr in ((cy1, 1), (cy0, -1)):
-                    q = [(ring[a][0], yy, ring[a][1]), (ring[b2][0], yy, ring[b2][1]), (out[b2][0], yy, out[b2][1]),
-                         (out[a][0], yy, out[a][1])]
-                    P("trim").add(q, (0, nr, 0), [0, 2, 1, 0, 3, 2] if nr < 0 else [0, 1, 2, 0, 2, 3], None, trim_col)
-        # a stone band over the shopfronts and belt courses read strongly at street level
-        if storeH > 2 and len(ring) < 40:
-            ring_walls(P("trim"), offset_ring(ring, 0.18), y0 + storeH, y0 + storeH + 0.35, trim_col)
-        c = ring.mean(0)
-        rng = random.Random(i * 7919 + int(org[0]))
-        if flags & BF_WATERTOWER and height > 12:
-            tx, tz = c + (ring[0] - c) * 0.35
-            wood = (*srgb_lin((112, 86, 66)), 1.0)
-            for ox, oz in ((-1.4, -1.4), (1.4, -1.4), (1.4, 1.4), (-1.4, 1.4)):
-                box(P("metal"), tx + ox, y1, tz + oz, 0.25, 3.0, 0.25, (0.02, 0.02, 0.02, 1))
-            circ = np.array([(tx + 2.2 * math.cos(a), tz + 2.2 * math.sin(a)) for a in np.linspace(0, 2 * math.pi, 13)[:-1]])
-            ring_walls(P("trim"), circ, y1 + 3.0, y1 + 6.6, wood)
-            for a in range(12):
-                p, q = circ[a], circ[(a + 1) % 12]
-                nr = np.array([(p[0] + q[0]) / 2 - tx, 1.6, (p[1] + q[1]) / 2 - tz])
-                P("metal").add([(p[0], y1 + 6.6, p[1]), (q[0], y1 + 6.6, q[1]), (tx, y1 + 8.0, tz)], nr / np.linalg.norm(nr),
-                               [0, 2, 1], None, (0.06, 0.06, 0.06, 1))
-        if height > 15 and abs(signed_area(ring)) > 250:
-            for _ in range(rng.randint(1, 4)):
-                p = c + (ring[rng.randrange(len(ring))] - c) * rng.uniform(0.1, 0.55)
-                box(P("metal"), p[0], y1, p[1], rng.uniform(1.5, 4), rng.uniform(1, 2.6), rng.uniform(1.5, 4),
-                    (0.22, 0.23, 0.23, 1), rng.uniform(0, 3))
     return prims
 
 
@@ -675,19 +638,17 @@ def main(cache, out, war):
     grass_tris = []
     all_roads = []
     far = {}
+    signs.build(f"{out}/assets/signs.png")
+    # first pass over the core: every footprint, road and scaffold, so each wall knows its neighbours and street
+    tiles = []
     for x, z in sel["core"]:
         path = f"{cache}/tiles/t_{x}_{z}.bin"
         if not os.path.exists(path):
             continue
         h, S = load_tile(path)
         org = h["origin"]
-        for kind, prims in (("ground", ground(S, org)), ("bld", buildings(h, S, True))):
-            name = f"{kind}_{x}_{z}".replace("-", "m")
-            if write_glb(f"{out}/geo/{name}.glb", prims):
-                layout["meshes"].append({"name": name, "kind": kind})
-        all_roads += roads(h, S)
-        if "grass" in S and len(S["grass"]):
-            grass_tris.append(S["grass"].reshape(-1, 3, 3).astype(float) + [org[0] - CX, -GROUND, org[1] - CZ])
+        recs = facades.records(h, S, CX, CZ, GROUND)
+        scaff = []
         f = S["furn"].tobytes()
         for i in range(len(f) // 20):
             k, p0, p1, p2, fx, fy, fz, rot = struct.unpack_from("<BBBBffff", f, i * 20)
@@ -696,13 +657,36 @@ def main(cache, out, war):
                 layout["trees"].append(p + [round(rot, 2), p0, p1, p2])
             else:
                 layout["furn"].append(p + [round(rot, 3), k, p0, p1])
+                if k == 14:
+                    scaff.append((p[0], p[1]))
+        tile_roads = roads(h, S)
+        all_roads += tile_roads
+        if "grass" in S and len(S["grass"]):
+            grass_tris.append(S["grass"].reshape(-1, 3, 3).astype(float) + [org[0] - CX, -GROUND, org[1] - CZ])
+        tiles.append((x, z, h, S, recs, scaff))
+    axis = (math.sin(GRID_ANGLE), -math.cos(GRID_ANGLE))
+    spawn = (axis[0] * 6.0 - axis[1] * -15.5, axis[1] * 6.0 + axis[0] * -15.5)
+    city = facades.City([b for t in tiles for b in t[4]], all_roads, [p for t in tiles for p in t[5]], spawn)
+    views = []
+    builder = facades.Builder(city, roof_fill, views)
+    tris = {"bld": 0, "det": 0, "shed": 0}
+    for x, z, h, S, recs, _ in tiles:
+        shell, det, shed = builder.tile(recs)
+        for kind, prims in (("ground", ground(S, h["origin"])), ("bld", shell), ("det", det), ("shed", shed)):
+            name = f"{kind}_{x}_{z}".replace("-", "m")
+            if write_glb(f"{out}/geo/{name}.glb", prims):
+                layout["meshes"].append({"name": name, "kind": kind})
+                if kind in tris:
+                    tris[kind] += prims.tris
+    print(f"core triangles: shell {tris['bld']}, relief {tris['det']}, sheds {tris['shed']}")
+    json.dump(views, open(f"{out}/views.json", "w"))
     # skyline ring: walls and roofs only
     for x, z in sel["ring"]:
         path = f"{cache}/tiles/t_{x}_{z}.bin"
         if not os.path.exists(path):
             continue
         h, S = load_tile(path)
-        for k, pr in {**buildings(h, S, False)}.items():
+        for k, pr in buildings(h, S).items():
             tgt = far.setdefault((x // 4, z // 4), {}).setdefault(k, Prim())
             if pr.nv:
                 p, n, uv, c, i = pr.arrays()

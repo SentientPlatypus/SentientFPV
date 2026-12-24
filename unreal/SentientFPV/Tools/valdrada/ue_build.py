@@ -5,6 +5,7 @@
 Inputs: <project>/Saved/Valdrada/out  (build_geo.py and convert_assets.mjs)
 Env: FPV_VD_FORCE=1 reimports meshes and textures that already exist.
 """
+import hashlib
 import json
 import math
 import os
@@ -17,6 +18,15 @@ import unreal
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 from fpvmaps import levels, ue  # noqa: E402
+
+sys.path.insert(0, HERE)
+import importlib  # noqa: E402
+
+import shaders  # noqa: E402
+import typology  # noqa: E402
+
+importlib.reload(shaders)
+importlib.reload(typology)
 
 PROJECT = unreal.Paths.convert_relative_path_to_full(unreal.Paths.project_dir())
 OUT = os.path.join(PROJECT, "Saved", "Valdrada", "out")
@@ -71,6 +81,8 @@ def import_mesh(glb, folder, nanite=True, collision="complex", full_uv=False):
         bs = SMES.get_lod_build_settings(mesh, 0)
         bs.set_editor_property("use_full_precision_u_vs", full_uv)
         bs.set_editor_property("generate_lightmap_u_vs", False)
+        if os.path.basename(glb).startswith("det_"):
+            bs.set_editor_property("distance_field_resolution_scale", 0.0)
         SMES.set_lod_build_settings(mesh, 0, bs)
     except Exception as e:  # noqa: BLE001
         ue.warn(f"build settings {folder}: {e}")
@@ -473,6 +485,8 @@ def build_materials():
         "p_glass": vc_material("M_VD_PropGlass", 0.05, 0.8, two_sided=True),
     })
 
+    slots.update(building_materials(pbr, surf))
+
     g = Graph("M_VD_Ped")
     tex = g.tex("Albedo", d["D"], None)
     g.out((tex, "RGB"), "BASE_COLOR")
@@ -485,6 +499,88 @@ def build_materials():
     g.out(g.scalar("Rough", 0.6), "ROUGHNESS")
     hair = g.done()
     return A, slots, ped, hair
+
+
+def building_materials(pbr, surf):
+    """Materials of the 3D core facades: glazing with rooms, masonry relief, painted metal, signs."""
+    g = Graph("M_VD_Window")
+    inputs = [("UV0", g.uv(0)), ("UV1", g.uv(1)), ("UV2", g.uv(2)), ("Tint", g.node("VertexColor")),
+              ("WP", g.node("WorldPosition")), ("Cam", g.node("CameraPositionWS")), ("Nrm", g.node("VertexNormalWS"))]
+    inputs += [(k, g.scalar(k, v)) for k, v in (("WinW", 0.5), ("WinH", 0.6), ("Sill", 0.22), ("Curtain", 0.0),
+                                                ("Resi", 1.0), ("InteriorGain", 1.0), ("Mirror", 0.3), ("Gamma", 2.2))]
+    fc = g.custom(shaders.WINDOW, inputs, extra=(("Rough", "CMOT_FLOAT1"), ("Metal", "CMOT_FLOAT1"),
+                                                 ("Emis", "CMOT_FLOAT3"), ("Nor", "CMOT_FLOAT3")))
+    g.out(fc, "BASE_COLOR")
+    g.out((fc, "Rough"), "ROUGHNESS")
+    g.out((fc, "Metal"), "METALLIC")
+    g.out((fc, "Emis"), "EMISSIVE_COLOR")
+    g.out((fc, "Nor"), "NORMAL")
+    window = g.done()
+
+    g = Graph("M_VD_Masonry")
+    div = g.node("Divide")
+    g.link(g.uv(0), div, "A")
+    g.link(g.scalar("TileM", 3.0), div, "B")
+    d = pbr["brick_red"]
+    tex = g.tex("Albedo", d["D"], div)
+    nrm = g.tex("Normal", d["N"], div, "normal")
+    orm = g.tex("ORM", d["ORM"], div, "masks")
+    texobj = g.node("TextureObjectParameter", parameter_name="Albedo", texture=d["D"])
+    col = g.custom(shaders.MASONRY, [("Wall", (tex, "RGB")), ("Tex", texobj), ("Tint", g.node("VertexColor")),
+                                     ("WP", g.node("WorldPosition")), ("Gamma", g.scalar("Gamma", 2.2))])
+    g.out(col, "BASE_COLOR")
+    g.out((nrm, "RGB"), "NORMAL")
+    mul = g.node("Multiply")
+    g.link((orm, "G"), mul, "A")
+    g.link(g.scalar("RoughScale", 1.0), mul, "B")
+    g.out(mul, "ROUGHNESS")
+    g.out((orm, "R"), "AMBIENT_OCCLUSION")
+    masonry = g.done()
+
+    def painted(name, rough, metal, glow=0.0, two_sided=False):
+        g = Graph(name, two_sided=two_sided)
+        col = g.custom("return pow(max(C.rgb, 0.0), 2.2) * (0.9 + 0.2 * frac(sin(dot(floor(P.xy / 90.0 + P.z / 130.0), float2(12.9898, 78.233))) * 43758.5453));",
+                       [("C", g.node("VertexColor")), ("P", g.node("WorldPosition"))])
+        g.out(col, "BASE_COLOR")
+        g.out(g.scalar("Rough", rough), "ROUGHNESS")
+        g.out(g.scalar("Metal", metal), "METALLIC")
+        if glow:
+            m = g.node("Multiply")
+            g.link(col, m, "A")
+            g.link(g.scalar("Glow", glow), m, "B")
+            g.out(m, "EMISSIVE_COLOR")
+        return g.done()
+
+    atlas = texture(os.path.join(OUT, "assets", "signs.png"), "T_signs")
+    atlas.set_editor_property("never_stream", True)   # streaming left the lettering on a low mip
+    ue.save(atlas)
+    g = Graph("M_VD_Sign")
+    # the sign quads run right-to-left as seen from the street: mirror u inside each atlas column
+    flip = g.custom("return float2((floor(UV.x * 2.0) + 1.0 - frac(UV.x * 2.0)) * 0.5, UV.y);",
+                    [("UV", g.uv(0))], out_type="CMOT_FLOAT2")
+    tex = g.tex("Albedo", atlas, flip)
+    for prop, k in (("BASE_COLOR", 0.75), ("EMISSIVE_COLOR", 0.22)):
+        m = g.node("Multiply")
+        g.link((tex, "RGB"), m, "A")
+        g.link(g.scalar(prop.title().replace("_", ""), k), m, "B")
+        g.out(m, prop)
+    g.out(g.scalar("Rough", 0.45), "ROUGHNESS")
+    sign = g.done()
+
+    slots = {"sign": sign, "mtl": painted("M_VD_Mtl", 0.42, 0.5), "spandrel": painted("M_VD_Spandrel", 0.1, 0.75),
+             "lamp": painted("M_VD_ShedLamp", 0.4, 0.0, glow=3.0), "cloth": painted("M_VD_Cloth", 0.85, 0.0, two_sided=True)}
+    for name, t in typology.TYPO.items():
+        slots["w_" + name] = instance(f"MI_VD_w_{name}", window, None,
+                                      {"WinW": t["WinW"], "WinH": t["WinH"], "Sill": t["Sill"], "Resi": t["Resi"],
+                                       "Curtain": t.get("Curtain", 0), "Mirror": 0.48 if name == "glassblue" else (0.4 if t.get("Curtain") else 0.28)})
+    looks = {"brick": ("brick_red", 2.6), "tan": ("brick_tan", 2.6), "brownstone": ("brownstone", 3.0),
+             "lime": ("stone_lime", 3.0), "granite": ("granite", 3.0), "concrete": ("concrete_precast", 3.0),
+             "painted": ("panel_paint", 3.0), "stone": ("stone_lime", 2.0), "wood": ("concrete_smooth", 1.5)}
+    for name, (tex_name, tile) in looks.items():
+        t = pbr[tex_name]
+        slots["m_" + name] = instance(f"MI_VD_m_{name}", masonry, {"Albedo": t["D"], "Normal": t["N"], "ORM": t["ORM"]},
+                                      {"TileM": tile})
+    return slots
 
 
 # ----------------------------------------------------------------------------- level
@@ -513,13 +609,31 @@ def build():
     adir = os.path.join(OUT, "assets")
 
     meshes = {}
+    # city geometry is regenerated by every build_geo run, so never reuse the old import
+    stamp_file = os.path.join(OUT, "imported.json")
+    stamps = json.load(open(stamp_file)) if os.path.exists(stamp_file) else {}
     for m in layout["meshes"]:
         name = m["name"]
+        with open(os.path.join(OUT, "geo", name + ".glb"), "rb") as f:
+            digest = hashlib.sha1(f.read()).hexdigest()
+        if stamps.get(name) != digest and EAL.does_directory_exist(f"{ROOT}/City/{name}"):
+            EAL.delete_directory(f"{ROOT}/City/{name}")
         mesh = import_mesh(os.path.join(OUT, "geo", name + ".glb"), f"{ROOT}/City/{name}",
-                           collision="none" if m["kind"] == "far" else "complex", full_uv=True)
+                           collision="none" if m["kind"] in ("far", "det") else "complex", full_uv=True)
         if mesh:
             set_slots(mesh, slots)
+            if m["kind"] == "det":
+                # facade relief is visual only; the bld shell behind it carries collision. Its imported
+                # convex hull stayed queryable even with the actor set to NoCollision, and War Mode
+                # ground probes hit it (0 buildings placed, 13/30).
+                SMES.remove_collisions(mesh)
+                body = mesh.get_editor_property("body_setup")
+                if body is not None:
+                    body.set_editor_property("collision_trace_flag", unreal.CollisionTraceFlag.CTF_USE_SIMPLE_AS_COMPLEX)
+                ue.save(mesh)
             meshes[name] = (mesh, m["kind"])
+            stamps[name] = digest
+            json.dump(stamps, open(stamp_file, "w"))
     log(f"{len(meshes)} city meshes ({time.time() - t0:.0f}s)")
 
     props = {}
@@ -560,8 +674,12 @@ def build():
     levels.open_clean_level(MAP)
     levels.build_lighting(LIGHT)
     for name, (mesh, kind) in meshes.items():
-        a = levels.sm_actor(mesh, (0, 0, 0), label=name, folder="City/" + kind, collision=kind != "far")
-        a.get_editor_property("static_mesh_component").set_mobility(unreal.ComponentMobility.STATIC)
+        a = levels.sm_actor(mesh, (0, 0, 0), label=name, folder="City/" + kind, collision=kind not in ("far", "det"))
+        comp = a.get_editor_property("static_mesh_component")
+        comp.set_mobility(unreal.ComponentMobility.STATIC)
+        if kind == "det":
+            # relief is too fine for distance fields; Lumen traces the shell behind it
+            ue.try_set(comp, "affect_distance_field_lighting", False)
 
     rng = random.Random(29)
     # street furniture

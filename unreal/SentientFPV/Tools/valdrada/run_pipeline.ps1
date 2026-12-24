@@ -13,7 +13,7 @@ function Check($what) { if ($LASTEXITCODE -ne 0) { throw "$what failed ($LASTEXI
 
 $py = Join-Path $vd "venv\Scripts\python.exe"
 if (-not (Test-Path $py)) { python -m venv (Join-Path $vd "venv"); Check "venv" }
-& $py -m pip install -q numpy mapbox_earcut; Check "pip"
+& $py -m pip install -q numpy mapbox_earcut pillow; Check "pip"
 & $py (Join-Path $here "fetch.py") (Join-Path $vd "cache"); Check "fetch"
 
 Copy-Item (Join-Path $here "convert_assets.mjs"), (Join-Path $here "package.json") $node -Force
