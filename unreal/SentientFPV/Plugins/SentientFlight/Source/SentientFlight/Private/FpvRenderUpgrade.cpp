@@ -540,6 +540,7 @@ void UFpvDisplaySubsystem::TickRenderUpgrade(float DeltaTime)
 
 #include "Camera/CameraActor.h"
 #include "Camera/CameraComponent.h"
+#include "FpvValdradaStreamer.h"
 #include "UnrealClient.h"
 
 void UFpvDisplaySubsystem::TickRenderShots(float DeltaTime)
@@ -622,8 +623,21 @@ void UFpvDisplaySubsystem::TickRenderShots(float DeltaTime)
 	Cam->GetCameraComponent()->SetFieldOfView(S.Fov);
 	++ShotFrames;
 	const int32 Settle = ShotIndex == 0 ? 150 : 60;
+	// streamed city: the settle count starts once the tiles for this view are in (90 s at most)
+	const UFpvValdradaStreamer* Streamer = World->GetSubsystem<UFpvValdradaStreamer>();
+	if (Streamer && Streamer->IsBusy() && ShotWait < 90.0f)
+	{
+		ShotWait += FApp::GetDeltaTime();
+		ShotFrames = FMath::Min(ShotFrames, 1);
+	}
+	if (ShotFrames > Settle - 30 && ShotFrames < Settle)
+	{
+		ShotMs += FApp::GetDeltaTime() * 1000.0;
+	}
 	if (ShotFrames == Settle)
 	{
+		UE_LOG(LogTemp, Log, TEXT("FPV render shot: %s frame %.2f ms (waited %.1f s)"), *S.Name, ShotMs / 29.0, ShotWait);
+		ShotMs = 0.0;
 		FScreenshotRequest::RequestScreenshot(ShotOutDir / (S.Name + TEXT(".png")), false, false);
 		UE_LOG(LogTemp, Log, TEXT("FPV render shot: %s"), *S.Name);
 	}
@@ -631,5 +645,6 @@ void UFpvDisplaySubsystem::TickRenderShots(float DeltaTime)
 	{
 		++ShotIndex;
 		ShotFrames = 0;
+		ShotWait = 0.0f;
 	}
 }

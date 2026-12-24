@@ -241,6 +241,8 @@ private:
 	int32 ShotState = 0;
 	int32 ShotIndex = 0;
 	int32 ShotFrames = 0;
+	float ShotWait = 0.0f;
+	double ShotMs = 0.0;
 	FString ShotOutDir;
 	TWeakObjectPtr<AActor> ShotCamera;
 };

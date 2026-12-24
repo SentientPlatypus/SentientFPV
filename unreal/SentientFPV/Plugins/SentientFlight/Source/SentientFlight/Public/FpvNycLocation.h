@@ -4,12 +4,17 @@
 
 #include "CoreMinimal.h"
 
+namespace FpvVd { struct FStreet; }
+
 class SENTIENTFLIGHT_API FFpvNycLocation
 {
 public:
 	/** Loads the street data for MapName; false (and no card) when there is none. */
 	bool Load(const FString& MapName);
 	bool IsLoaded() const { return Segments.Num() > 0; }
+
+	/** Appends the streets the city streamer has parsed since the last call. */
+	void AddStreets(const TArray<FpvVd::FStreet>& Streets);
 
 	/** Position in map cm, view yaw in degrees, real seconds. Text is rebuilt only when the readout changes. */
 	void Update(const FVector2D& Pos, float Yaw, float DeltaSeconds);
@@ -29,6 +34,15 @@ private:
 		float U0, U1, V0, V1; // metres in the Manhattan grid: u uptown, v east
 		FString Name, Borough;
 	};
+	// neighbourhood centres across the five boroughs, used outside the authored Midtown boxes
+	struct FPlace
+	{
+		FVector2D Pos;
+		int32 Zone = 0;
+	};
+	void AddSegment(int32 Name, const FVector2D& A, const FVector2D& B);
+	void AddPlaces();
+
 	struct FNearest
 	{
 		int32 Segment = INDEX_NONE;
@@ -42,6 +56,9 @@ private:
 	TArray<FString> Names;
 	TArray<FSegment> Segments;
 	TArray<FZone> Zones;
+	TArray<FPlace> Places;
+	TMap<FString, int32> NameIds;
+	int32 StreamedCursor = 0;
 	TMap<FIntPoint, TArray<int32>> Grid;
 	float GridAngle = 29.0f;
 

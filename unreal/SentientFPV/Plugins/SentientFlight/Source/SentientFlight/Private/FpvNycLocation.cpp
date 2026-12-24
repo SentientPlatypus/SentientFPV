@@ -1,4 +1,5 @@
 #include "FpvNycLocation.h"
+#include "FpvValdradaStreamer.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
 
@@ -56,22 +57,7 @@ bool FFpvNycLocation::Load(const FString& MapName)
 			{
 				continue;
 			}
-			FSegment S;
-			S.Name = FCString::Atoi(*P[0]);
-			S.A = FVector2D(FCString::Atod(*P[1]), FCString::Atod(*P[2]));
-			S.B = FVector2D(FCString::Atod(*P[3]), FCString::Atod(*P[4]));
-			const FVector2D Up(FMath::Sin(FMath::DegreesToRadians(GridAngle)), -FMath::Cos(FMath::DegreesToRadians(GridAngle)));
-			S.bAvenue = FMath::Abs(FVector2D::DotProduct((S.B - S.A).GetSafeNormal(), Up)) > 0.7;
-			const int32 Id = Segments.Add(S);
-			const int32 X0 = FMath::FloorToInt32(FMath::Min(S.A.X, S.B.X) / CellCm), X1 = FMath::FloorToInt32(FMath::Max(S.A.X, S.B.X) / CellCm);
-			const int32 Y0 = FMath::FloorToInt32(FMath::Min(S.A.Y, S.B.Y) / CellCm), Y1 = FMath::FloorToInt32(FMath::Max(S.A.Y, S.B.Y) / CellCm);
-			for (int32 X = X0; X <= X1; ++X)
-			{
-				for (int32 Y = Y0; Y <= Y1; ++Y)
-				{
-					Grid.FindOrAdd(FIntPoint(X, Y)).Add(Id);
-				}
-			}
+			AddSegment(FCString::Atoi(*P[0]), FVector2D(FCString::Atod(*P[1]), FCString::Atod(*P[2])), FVector2D(FCString::Atod(*P[3]), FCString::Atod(*P[4])));
 		}
 		else if (Kind == TEXT("ZONE"))
 		{
@@ -95,7 +81,143 @@ bool FFpvNycLocation::Load(const FString& MapName)
 			Zones.Add(MoveTemp(Z));
 		}
 	}
+	for (int32 i = 0; i < Names.Num(); ++i)
+	{
+		NameIds.Add(Names[i], i);
+	}
+	if (IsLoaded())
+	{
+		AddPlaces();
+	}
 	return IsLoaded();
+}
+
+void FFpvNycLocation::AddSegment(int32 Name, const FVector2D& A, const FVector2D& B)
+{
+	FSegment S;
+	S.Name = Name;
+	S.A = A;
+	S.B = B;
+	const FVector2D Up(FMath::Sin(FMath::DegreesToRadians(GridAngle)), -FMath::Cos(FMath::DegreesToRadians(GridAngle)));
+	S.bAvenue = FMath::Abs(FVector2D::DotProduct((S.B - S.A).GetSafeNormal(), Up)) > 0.7;
+	const int32 Id = Segments.Add(S);
+	const int32 X0 = FMath::FloorToInt32(FMath::Min(A.X, B.X) / CellCm), X1 = FMath::FloorToInt32(FMath::Max(A.X, B.X) / CellCm);
+	const int32 Y0 = FMath::FloorToInt32(FMath::Min(A.Y, B.Y) / CellCm), Y1 = FMath::FloorToInt32(FMath::Max(A.Y, B.Y) / CellCm);
+	for (int32 X = X0; X <= X1; ++X)
+	{
+		for (int32 Y = Y0; Y <= Y1; ++Y)
+		{
+			Grid.FindOrAdd(FIntPoint(X, Y)).Add(Id);
+		}
+	}
+}
+
+void FFpvNycLocation::AddStreets(const TArray<FpvVd::FStreet>& Streets)
+{
+	for (; StreamedCursor < Streets.Num(); ++StreamedCursor)
+	{
+		const FpvVd::FStreet& S = Streets[StreamedCursor];
+		int32* Id = NameIds.Find(S.Name);
+		AddSegment(Id ? *Id : NameIds.Add(S.Name, Names.Add(S.Name)), S.A, S.B);
+	}
+}
+
+void FFpvNycLocation::AddPlaces()
+{
+	// latitude, longitude, borough|neighbourhood
+	struct FRow { double Lat, Lon; const TCHAR* Borough; const TCHAR* Name; };
+	static const FRow Rows[] = {
+		{ 40.7075, -74.0090, TEXT("Manhattan"), TEXT("Financial District") },
+		{ 40.7115, -74.0160, TEXT("Manhattan"), TEXT("Battery Park City") },
+		{ 40.7185, -74.0085, TEXT("Manhattan"), TEXT("Tribeca") },
+		{ 40.7158, -73.9970, TEXT("Manhattan"), TEXT("Chinatown") },
+		{ 40.7233, -74.0020, TEXT("Manhattan"), TEXT("SoHo") },
+		{ 40.7150, -73.9840, TEXT("Manhattan"), TEXT("Lower East Side") },
+		{ 40.7335, -74.0000, TEXT("Manhattan"), TEXT("Greenwich Village") },
+		{ 40.7265, -73.9815, TEXT("Manhattan"), TEXT("East Village") },
+		{ 40.7465, -74.0010, TEXT("Manhattan"), TEXT("Chelsea") },
+		{ 40.7401, -73.9900, TEXT("Manhattan"), TEXT("Flatiron") },
+		{ 40.7640, -73.9920, TEXT("Manhattan"), TEXT("Hell's Kitchen") },
+		{ 40.7478, -73.9757, TEXT("Manhattan"), TEXT("Murray Hill") },
+		{ 40.7549, -73.9840, TEXT("Manhattan"), TEXT("Midtown") },
+		{ 40.7870, -73.9754, TEXT("Manhattan"), TEXT("Upper West Side") },
+		{ 40.7740, -73.9710, TEXT("Manhattan"), TEXT("Central Park") },
+		{ 40.7940, -73.9560, TEXT("Manhattan"), TEXT("Central Park") },
+		{ 40.7736, -73.9566, TEXT("Manhattan"), TEXT("Upper East Side") },
+		{ 40.8090, -73.9620, TEXT("Manhattan"), TEXT("Morningside Heights") },
+		{ 40.8116, -73.9465, TEXT("Manhattan"), TEXT("Harlem") },
+		{ 40.7957, -73.9389, TEXT("Manhattan"), TEXT("East Harlem") },
+		{ 40.8417, -73.9394, TEXT("Manhattan"), TEXT("Washington Heights") },
+		{ 40.8677, -73.9212, TEXT("Manhattan"), TEXT("Inwood") },
+		{ 40.7615, -73.9505, TEXT("Manhattan"), TEXT("Roosevelt Island") },
+		{ 40.6895, -74.0168, TEXT("Manhattan"), TEXT("Governors Island") },
+		{ 40.7033, -73.9890, TEXT("Brooklyn"), TEXT("DUMBO") },
+		{ 40.6960, -73.9950, TEXT("Brooklyn"), TEXT("Brooklyn Heights") },
+		{ 40.6930, -73.9870, TEXT("Brooklyn"), TEXT("Downtown Brooklyn") },
+		{ 40.7140, -73.9570, TEXT("Brooklyn"), TEXT("Williamsburg") },
+		{ 40.7300, -73.9540, TEXT("Brooklyn"), TEXT("Greenpoint") },
+		{ 40.6950, -73.9210, TEXT("Brooklyn"), TEXT("Bushwick") },
+		{ 40.6870, -73.9420, TEXT("Brooklyn"), TEXT("Bedford-Stuyvesant") },
+		{ 40.6900, -73.9740, TEXT("Brooklyn"), TEXT("Fort Greene") },
+		{ 40.6720, -73.9780, TEXT("Brooklyn"), TEXT("Park Slope") },
+		{ 40.6750, -74.0100, TEXT("Brooklyn"), TEXT("Red Hook") },
+		{ 40.6690, -73.9420, TEXT("Brooklyn"), TEXT("Crown Heights") },
+		{ 40.6602, -73.9690, TEXT("Brooklyn"), TEXT("Prospect Park") },
+		{ 40.6460, -74.0080, TEXT("Brooklyn"), TEXT("Sunset Park") },
+		{ 40.6410, -73.9590, TEXT("Brooklyn"), TEXT("Flatbush") },
+		{ 40.6260, -74.0300, TEXT("Brooklyn"), TEXT("Bay Ridge") },
+		{ 40.6040, -73.9940, TEXT("Brooklyn"), TEXT("Bensonhurst") },
+		{ 40.5750, -73.9850, TEXT("Brooklyn"), TEXT("Coney Island") },
+		{ 40.5910, -73.9440, TEXT("Brooklyn"), TEXT("Sheepshead Bay") },
+		{ 40.6400, -73.9000, TEXT("Brooklyn"), TEXT("Canarsie") },
+		{ 40.6660, -73.8820, TEXT("Brooklyn"), TEXT("East New York") },
+		{ 40.7447, -73.9485, TEXT("Queens"), TEXT("Long Island City") },
+		{ 40.7720, -73.9300, TEXT("Queens"), TEXT("Astoria") },
+		{ 40.7430, -73.9200, TEXT("Queens"), TEXT("Sunnyside") },
+		{ 40.7550, -73.8850, TEXT("Queens"), TEXT("Jackson Heights") },
+		{ 40.7040, -73.9050, TEXT("Queens"), TEXT("Ridgewood") },
+		{ 40.7180, -73.8450, TEXT("Queens"), TEXT("Forest Hills") },
+		{ 40.7650, -73.8300, TEXT("Queens"), TEXT("Flushing") },
+		{ 40.7470, -73.8620, TEXT("Queens"), TEXT("Corona") },
+		{ 40.7750, -73.8720, TEXT("Queens"), TEXT("LaGuardia Airport") },
+		{ 40.7630, -73.7710, TEXT("Queens"), TEXT("Bayside") },
+		{ 40.7020, -73.7900, TEXT("Queens"), TEXT("Jamaica") },
+		{ 40.6450, -73.7850, TEXT("Queens"), TEXT("JFK Airport") },
+		{ 40.5860, -73.8150, TEXT("Queens"), TEXT("The Rockaways") },
+		{ 40.6570, -73.8430, TEXT("Queens"), TEXT("Howard Beach") },
+		{ 40.7170, -73.7420, TEXT("Queens"), TEXT("Queens Village") },
+		{ 40.8090, -73.9230, TEXT("The Bronx"), TEXT("Mott Haven") },
+		{ 40.8100, -73.8840, TEXT("The Bronx"), TEXT("Hunts Point") },
+		{ 40.8270, -73.9240, TEXT("The Bronx"), TEXT("Concourse") },
+		{ 40.8610, -73.8980, TEXT("The Bronx"), TEXT("Fordham") },
+		{ 40.8900, -73.9120, TEXT("The Bronx"), TEXT("Riverdale") },
+		{ 40.8560, -73.8770, TEXT("The Bronx"), TEXT("Bronx Park") },
+		{ 40.8500, -73.8330, TEXT("The Bronx"), TEXT("Pelham Bay") },
+		{ 40.8740, -73.8290, TEXT("The Bronx"), TEXT("Co-op City") },
+		{ 40.8220, -73.8200, TEXT("The Bronx"), TEXT("Throgs Neck") },
+		{ 40.8940, -73.8550, TEXT("The Bronx"), TEXT("Wakefield") },
+		{ 40.8250, -73.8650, TEXT("The Bronx"), TEXT("Soundview") },
+		{ 40.6437, -74.0760, TEXT("Staten Island"), TEXT("St. George") },
+		{ 40.6340, -74.1360, TEXT("Staten Island"), TEXT("Port Richmond") },
+		{ 40.6010, -74.1070, TEXT("Staten Island"), TEXT("Todt Hill") },
+		{ 40.5840, -74.0760, TEXT("Staten Island"), TEXT("South Beach") },
+		{ 40.5860, -74.1570, TEXT("Staten Island"), TEXT("New Springville") },
+		{ 40.5540, -74.1510, TEXT("Staten Island"), TEXT("Great Kills") },
+		{ 40.5120, -74.2470, TEXT("Staten Island"), TEXT("Tottenville") },
+	};
+	const double MLon = 111320.0 * FMath::Cos(FMath::DegreesToRadians(40.7831));
+	for (const FRow& R : Rows)
+	{
+		FZone Z;
+		Z.U0 = Z.U1 = Z.V0 = Z.V1 = 0.0f;   // never matched as a box
+		Z.Borough = R.Borough;
+		Z.Name = R.Name;
+		FPlace P;
+		P.Zone = Zones.Add(Z);
+		// same map frame as the city: metres east / south of Park Ave and E 53rd St, in cm
+		P.Pos = FVector2D((R.Lon + 73.9712) * MLon - (-73.9722 + 73.9712) * MLon, -(R.Lat - 40.7831) * 111132.0 - (-(40.7590 - 40.7831) * 111132.0)) * 100.0;
+		Places.Add(P);
+	}
 }
 
 // Nearest segment, optionally skipping one street name and keeping only roads that cross CrossDir.
@@ -177,7 +299,18 @@ int32 FFpvNycLocation::ZoneAt(const FVector2D& P) const
 			return i; // first match wins
 		}
 	}
-	return INDEX_NONE;
+	int32 Best = INDEX_NONE;
+	double BestDist = FMath::Square(350000.0);
+	for (const FPlace& Place : Places)
+	{
+		const double D = FVector2D::DistSquared(P, Place.Pos);
+		if (D < BestDist)
+		{
+			BestDist = D;
+			Best = Place.Zone;
+		}
+	}
+	return Best;
 }
 
 void FFpvNycLocation::Update(const FVector2D& Pos, float Yaw, float DeltaSeconds)

@@ -1,4 +1,5 @@
 #include "FpvHUD.h"
+#include "FpvValdradaStreamer.h"
 #include "Engine/Canvas.h"
 #include "Engine/Font.h"
 #include "CanvasItem.h"
@@ -509,6 +510,10 @@ void AFpvHUD::DrawNycLocation(bool bWar)
 	if (!NycLocation.IsLoaded())
 	{
 		return;
+	}
+	if (const UFpvValdradaStreamer* Streamer = World->GetSubsystem<UFpvValdradaStreamer>())
+	{
+		NycLocation.AddStreets(Streamer->GetStreets());
 	}
 	const FVector Location = CachedDrone->GetActorLocation();
 	NycLocation.Update(FVector2D(Location.X, Location.Y), static_cast<float>(CachedDrone->GetActorRotation().Yaw), World->GetDeltaSeconds());
