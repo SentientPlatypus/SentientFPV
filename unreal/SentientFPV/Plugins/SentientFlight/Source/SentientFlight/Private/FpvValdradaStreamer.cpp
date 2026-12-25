@@ -49,7 +49,7 @@ namespace FpvVd
 	enum EMat
 	{
 		Terrain, Asphalt, Sidewalk, Curb, PaintW, PaintY, PaintG, Grass, Path, Paver, Gutter, BusRed, Warn, RWall,
-		FBrick, FTan, FBrownstone, FLime, FGranite, FConcrete, FPainted, FGlass, FGlassBlue, Roof, Trim, Metal, Num
+		FBrick, FTan, FBrownstone, FLime, FGranite, FConcrete, FPainted, FGlass, FGlassBlue, Roof, Trim, Metal, Cloth, Num
 	};
 	const TCHAR* MatNames[Num] = {
 		TEXT("MI_VD_terrain"), TEXT("MI_VD_asphalt"), TEXT("MI_VD_sidewalk"), TEXT("MI_VD_curb"), TEXT("MI_VD_paintW"),
@@ -57,7 +57,7 @@ namespace FpvVd
 		TEXT("MI_VD_gutter"), TEXT("MI_VD_busred"), TEXT("MI_VD_warn"), TEXT("MI_VD_rwall"), TEXT("MI_VD_f_brick"),
 		TEXT("MI_VD_f_tan"), TEXT("MI_VD_f_brownstone"), TEXT("MI_VD_f_lime"), TEXT("MI_VD_f_granite"),
 		TEXT("MI_VD_f_concrete"), TEXT("MI_VD_f_painted"), TEXT("MI_VD_f_glass"), TEXT("MI_VD_f_glassblue"),
-		TEXT("MI_VD_roof"), TEXT("M_VD_Trim"), TEXT("M_VD_Metal") };
+		TEXT("MI_VD_roof"), TEXT("M_VD_Trim"), TEXT("M_VD_Metal"), TEXT("M_VD_Cloth") };
 	// Valdrada building style id -> facade family
 	const EMat Family[16] = { FBrick, FTan, FTan, FGlass, FLime, FBrownstone, FPainted, FBrick, FLime, FGranite,
 		FConcrete, FGlassBlue, FBrick, FPainted, FPainted, FPainted };
@@ -110,6 +110,7 @@ namespace FpvVd
 		TArray<int32> ColI;
 		TArray<FTree> Trees;
 		TArray<FStreet> Streets;
+		TMap<uint32, TArray<FTransform>> Boxes;   // facade relief, instanced (FpvValdradaArch.h)
 		int32 Buildings = 0;
 	};
 
@@ -310,14 +311,46 @@ namespace FpvVd
 		int32 Style = 0, Flags = 0;
 		FVector4f Col;
 		bool bTop = true;                  // carries the roof furniture
+		bool bDress = true;                // gets facade relief (not under a landmark's own decoration)
+		int32 Id = 0;                      // record index: tiers of one building share it
 	};
 
-	static void Emit(FSecs& Secs, const FBuilding& B)
+#include "FpvValdradaArch.h"
+
+	static bool RoofSpot(const FArch& Arch, const FBuilding& B, const FVector2D& P, double R)
+	{
+		for (const FVector2D& O : { FVector2D(R, R), FVector2D(-R, R), FVector2D(R, -R), FVector2D(-R, -R) })
+		{
+			if (!Inside(B.Rings[0], P + O) || Arch.Buried(B, P + O)) { return false; }
+			for (int32 r = 1; r < B.Rings.Num(); ++r) { if (Inside(B.Rings[r], P + O)) { return false; } }
+		}
+		return true;
+	}
+
+	/** A free patch of this roof at least R metres each way; Skip avoids one already taken. */
+	static bool FindRoofSpot(const FArch& Arch, const FBuilding& B, const FVector2D& C, double R, uint32 Seed, FVector2D& Out, const FVector2D* Skip = nullptr, double Apart = 0.0)
+	{
+		const int32 N = B.Rings[0].Num();
+		for (int32 k = 0; k <= 10; ++k)
+		{
+			const FVector2D P = k == 0 ? C : FMath::Lerp(C, B.Rings[0][(Seed + k * 3) % N], 0.3 + 0.1 * (k % 4));
+			if (Skip && FVector2D::Distance(P, *Skip) < Apart) { continue; }
+			if (RoofSpot(Arch, B, P, R)) { Out = P; return true; }
+		}
+		return false;
+	}
+
+	static void Emit(FSecs& Secs, const FBuilding& B, FArch& Arch)
 	{
 		const double Z0 = B.Base, Z1 = B.Base + B.Height;
 		const EMat Fam = Family[FMath::Clamp(B.Style, 0, 15)];
 		const float Store = static_cast<float>(FMath::Min<double>(B.StoreH, FMath::Max(0.0, B.Height - 1.2)));
-		const bool bCornice = (B.Flags & 2) != 0 && B.Height < 45.0;
+		const bool bCurtain = Fam == FGlass || Fam == FGlassBlue;
+		const bool bStrip = B.Style == 2 || B.Style == 10 || B.Style == 13 || B.Style == 15;
+		// the old styles get their cornice as instanced relief
+		const bool bCornice = (B.Flags & 2) != 0 && B.Height < 45.0 && bStrip;
+		// a real parapet round every roof worth standing on
+		const double Parapet = B.Height > 16.0 ? (bCurtain ? 1.2 : 0.9 + 0.35 * B.Seed) : (B.Height > 6.0 ? 0.45 + 0.35 * B.Seed : 0.0);
 		for (int32 r = 0; r < B.Rings.Num(); ++r)
 		{
 			TArray<FVector2D> R = B.Rings[r];
@@ -336,44 +369,89 @@ namespace FpvVd
 					0.0f, static_cast<float>(L), 0.0f, static_cast<float>(B.Height), FVector2f(Mod, B.FloorH), FVector2f(Store, B.Seed));
 				if (L < 1.5 || B.Height < 5.0) { continue; }
 				// cornice or parapet coping: real relief at the roof line
-				const double Out = bCornice ? 0.35 : 0.08, Depth = bCornice ? 0.7 : 0.25, Lip = bCornice ? 0.15 : 0.35;
+				const double Out = bCornice ? 0.35 : 0.08, Depth = bCornice ? 0.7 : 0.25, Lip = Parapet > 0.0 ? Parapet : (bCornice ? 0.15 : 0.35);
 				const FVector2D Po = P + N2 * Out, Qo = Q + N2 * Out, Pi_ = P - N2 * 0.25, Qi = Q - N2 * 0.25;
 				const FVector4f Trimmed(B.Col.X * 0.8f + 0.06f, B.Col.Y * 0.8f + 0.06f, B.Col.Z * 0.8f + 0.055f, 1.0f);
 				FSec& T = Secs.FindOrAdd(Trim);
 				auto At = [](const FVector2D& V, double Z) { return FVector3f(FVector(V.X, V.Y, Z)); };
-				Quad(T, At(Po, Z1 - Depth), At(Qo, Z1 - Depth), At(Qo, Z1 + Lip), At(Po, Z1 + Lip), N, Trimmed);
+				// the parapet wall keeps the building's own colour under a lighter coping
+				const FVector4f Walling(B.Col.X * 0.7f + 0.015f, B.Col.Y * 0.7f + 0.015f, B.Col.Z * 0.7f + 0.015f, 1.0f);
+				Quad(T, At(Po, Z1 - Depth), At(Qo, Z1 - Depth), At(Qo, Z1 + Lip), At(Po, Z1 + Lip), N, Parapet > 0.0 ? Walling : Trimmed);
 				Quad(T, At(Po, Z1 + Lip), At(Qo, Z1 + Lip), At(Qi, Z1 + Lip), At(Pi_, Z1 + Lip), FVector3f(0, 0, 1), Trimmed);
 				Quad(T, At(P, Z1 - Depth), At(Q, Z1 - Depth), At(Qo, Z1 - Depth), At(Po, Z1 - Depth), FVector3f(0, 0, -1), Trimmed);
-				Quad(T, At(Pi_, Z1), At(Qi, Z1), At(Qi, Z1 + Lip), At(Pi_, Z1 + Lip), -N, Trimmed);
+				Quad(T, At(Pi_, Z1), At(Qi, Z1), At(Qi, Z1 + Lip), At(Pi_, Z1 + Lip), -N, Parapet > 0.0 ? Walling : Trimmed);
+			}
+			if (r == 0 && B.bDress)
+			{
+				for (int32 i = 0; i < R.Num(); ++i) { DressWall(Arch, B, R[i], R[(i + 1) % R.Num()]); }
 			}
 		}
 		RoofFill(Secs.FindOrAdd(Roof), B.Rings, Z1, FVector4f(0.25f, 0.25f, 0.25f, 1.0f));
 
-		if (!B.bTop) { return; }
+		if (!B.bTop || !B.bDress) { return; }
 		FVector2D C = FVector2D::ZeroVector;
 		for (const FVector2D& V : B.Rings[0]) { C += V; }
 		C /= B.Rings[0].Num();
 		const double A = FMath::Abs(Area(B.Rings[0]));
 		const uint32 H = GetTypeHash(FIntPoint(FMath::RoundToInt(C.X * 3), FMath::RoundToInt(C.Y * 3)));
-		if ((B.Flags & 1) && A > 60.0)
+		const FVector4f Wood(0.12f, 0.07f, 0.04f, 1.0f), Steel(0.03f, 0.03f, 0.035f, 1.0f), Plant(0.22f, 0.23f, 0.23f, 1.0f);
+		FVector2D TankAt = C;
+		bool bTank = false;
+		// the cedar water tank: every record that has one, and about two in five pre-war and mid-rise roofs
+		const bool bMid = !bCurtain && B.Height >= 17.0 && B.Height <= 75.0 && A > 90.0 && H % 100 < 40;
+		if ((((B.Flags & 1) && A > 60.0) || bMid) && FindRoofSpot(Arch, B, C, 1.9, H, TankAt))
 		{
-			// the rooftop water tank: legs, barrel, cone
-			const FVector4f Wood(0.12f, 0.07f, 0.04f, 1.0f), Steel(0.03f, 0.03f, 0.035f, 1.0f);
-			FSec& T = Secs.FindOrAdd(Trim);
+			// legs, braces, barrel with hoops, cone
+			bTank = true;
 			FSec& M = Secs.FindOrAdd(Metal);
 			for (int32 i = 0; i < 4; ++i)
 			{
-				const FVector2D Leg((i & 1) ? 1.1 : -1.1, (i & 2) ? 1.1 : -1.1);
-				Prism(M, C + Leg, 0.12, 4, Z1, Z1 + 2.6, Steel);
+				const FVector2D Leg((i & 1) ? 1.15 : -1.15, (i & 2) ? 1.15 : -1.15);
+				Prism(M, TankAt + Leg, 0.11, 4, Z1, Z1 + 2.8, Steel);
 			}
-			Prism(T, C, 1.8, 10, Z1 + 2.6, Z1 + 6.0, Wood);
-			Prism(M, C, 2.0, 10, Z1 + 6.0, Z1 + 7.1, Steel, 0.05);
+			for (const double Sy : { -1.15, 1.15 })
+			{
+				Beam(M, FVector(TankAt.X - 1.15, TankAt.Y + Sy, Z1 + 0.3), FVector(TankAt.X + 1.15, TankAt.Y + Sy, Z1 + 2.5), 0.07, 0.07, Steel);
+				Beam(M, FVector(TankAt.X + Sy, TankAt.Y - 1.15, Z1 + 0.3), FVector(TankAt.X + Sy, TankAt.Y + 1.15, Z1 + 2.5), 0.07, 0.07, Steel);
+			}
+			Prism(M, TankAt, 1.95, 12, Z1 + 2.72, Z1 + 2.9, Steel);
+			Prism(Secs.FindOrAdd(Trim), TankAt, 1.8, 12, Z1 + 2.9, Z1 + 6.4, Wood);
+			for (const double Hoop : { 3.3, 4.2, 5.3, 6.2 }) { Prism(M, TankAt, 1.83, 12, Z1 + Hoop, Z1 + Hoop + 0.07, Steel); }
+			Prism(M, TankAt, 2.0, 12, Z1 + 6.4, Z1 + 7.6, FVector4f(0.07f, 0.055f, 0.045f, 1.0f), 0.05);
 		}
-		else if (A > 120.0 && B.Height > 9.0)
+		// stair and lift bulkhead: a masonry box with a cap and a door; rowhouses get a low hatch, not all of them
+		if (A > 70.0 && B.Height > 6.0 && (B.Height > 17.0 || H % 5 < 2))
 		{
-			// stair and lift bulkhead
-			const double Size = FMath::Clamp(FMath::Sqrt(A) * 0.18, 1.6, 6.0);
-			Prism(Secs.FindOrAdd(Trim), C, Size, 4, Z1, Z1 + 2.2 + (H % 3), B.Col, -1.0, (H % 90) * PI / 180.0);
+			const bool bLow = B.Height <= 17.0;
+			const double Half = bLow ? 0.8 : FMath::Clamp(FMath::Sqrt(A) * 0.11, 1.2, 4.0);
+			const double Tall = bLow ? 1.7 : 2.3 + (H % 3) * 0.45 + (B.Height > 40.0 ? 1.5 : 0.0);
+			FVector2D At;
+			if (FindRoofSpot(Arch, B, C, Half, H / 7 + 1, At, bTank ? &TankAt : nullptr, Half + 2.2))
+			{
+				FVector2D E = B.Rings[0][1] - B.Rings[0][0];
+				const double Turn = FMath::Atan2(E.Y, E.X);
+				const FVector4f Brick(B.Col.X * 0.82f, B.Col.Y * 0.8f, B.Col.Z * 0.78f, 1.0f);
+				FSec& T = Secs.FindOrAdd(Trim);
+				Prism(T, At, Half * UE_SQRT_2, 4, Z1, Z1 + Tall, Brick, -1.0, Turn + PI / 4);
+				Prism(T, At, (Half + 0.15) * UE_SQRT_2, 4, Z1 + Tall, Z1 + Tall + 0.22, Plant, -1.0, Turn + PI / 4);
+				const FVector2D Ax(FMath::Cos(Turn), FMath::Sin(Turn)), Side(-Ax.Y, Ax.X);
+				const FWall Door(Arch, At + Side * Half - Ax * Half, Ax, Side, Half * 2.0);
+				Door.Box(LodMid, Metal, Steel, Half - 0.45, Half + 0.45, Z1, Z1 + FMath::Min(2.1, Tall - 0.15), 0.06);
+			}
+		}
+		// plant on the bigger roofs: condensers with fan housings
+		if (A > 200.0 && B.Height > 9.0)
+		{
+			const int32 Count = FMath::Min(5, 1 + static_cast<int32>(A / 260.0));
+			FSec& M = Secs.FindOrAdd(Metal);
+			for (int32 k = 0; k < Count; ++k)
+			{
+				FVector2D At;
+				if (!FindRoofSpot(Arch, B, C, 1.2, H / 3 + k * 5 + 2, At, bTank ? &TankAt : nullptr, 3.4)) { continue; }
+				At += FVector2D((k % 3) - 1.0, (k % 2) - 0.5) * 0.6;
+				Prism(M, At, 1.1, 4, Z1, Z1 + 0.9 + (k % 3) * 0.35, Plant, -1.0, PI / 4);
+				Prism(M, At, 0.45, 8, Z1 + 0.9 + (k % 3) * 0.35, Z1 + 1.15 + (k % 3) * 0.35, Steel);
+			}
 		}
 	}
 
@@ -610,6 +688,7 @@ namespace FpvVd
 		}
 
 		// ---- roads: street names for the HUD, decks and piers for the elevated ones
+		FArch Arch;
 		const FBin::FSection Roads = Bin.Get(TEXT("roads")), Verts = Bin.Get(TEXT("roadVerts"));
 		const TArray<TSharedPtr<FJsonValue>>* Names = nullptr;
 		Bin.Header->TryGetArrayField(TEXT("names"), Names);
@@ -626,6 +705,7 @@ namespace FpvVd
 				const FVector P(F32(Verts, A) + Ox, F32(Verts, A + 2) + Oy, F32(Verts, A + 1) - Ground);
 				const FVector Q(F32(Verts, B) + Ox, F32(Verts, B + 2) + Oy, F32(Verts, B + 1) - Ground);
 				if (!Name.IsEmpty()) { Out->Streets.Add({ Name, FVector2D(P) * 100.0, FVector2D(Q) * 100.0 }); }
+				if (FMath::Max(P.Z, Q.Z) < 4.0 && Lanes > 0) { Arch.AddRoad(FVector2D(P), FVector2D(Q), Width); }
 				if (FMath::Max(P.Z, Q.Z) < 2.0) { continue; }
 				const FVector Drop(0, 0, 0.55);
 				Beam(Secs.FindOrAdd(Asphalt), P - Drop * 0.2, Q - Drop * 0.2, Width, 0.2, FVector4f(1, 1, 1, 1));
@@ -673,6 +753,7 @@ namespace FpvVd
 			if (R.Num() > 1 && R[0].Equals(R.Last(), 1e-3)) { R.Pop(); }
 			return R;
 		};
+		TArray<FBuilding> Lots;
 		for (int32 i = 0; i < Recs.Num / 44; ++i)
 		{
 			const uint8* P = Recs.Data + i * 44;
@@ -689,6 +770,8 @@ namespace FpvVd
 			B.StoreH = FMath::Max(0.0f, Read<float>(P + 32));
 			B.Seed = static_cast<float>((static_cast<uint64>(Read<uint32>(P + 36)) * 2654435761ull) % 997) / 997.0f;
 			++Out->Buildings;
+			B.Id = i;
+			B.bDress = !Keep.Contains(i);
 
 			const TArray<TSharedPtr<FJsonValue>>* Stack = nullptr;
 			if (Levels && Read<int16>(P + 6) == 0 && !Keep.Contains(i) && Levels->TryGetArrayField(FString::FromInt(i), Stack) && Stack->Num() > 1)
@@ -716,7 +799,7 @@ namespace FpvVd
 							if (Court.Num() >= 3) { L.Rings.Add(MoveTemp(Court)); }
 						}
 					}
-					Emit(Secs, L);
+					Lots.Add(MoveTemp(L));
 				}
 				continue;
 			}
@@ -729,7 +812,20 @@ namespace FpvVd
 				TArray<FVector2D> Court = Ring(H.Key, H.Value);
 				if (Court.Num() >= 3) { B.Rings.Add(MoveTemp(Court)); }
 			}
-			Emit(Secs, B);
+			Lots.Add(MoveTemp(B));
+		}
+		for (const FBuilding& B : Lots) { Arch.AddLot(B); }
+		for (const FBuilding& B : Lots) { Emit(Secs, B, Arch); }
+		Out->Boxes = MoveTemp(Arch.Boxes);
+		// neighbours end up in the same upload slice, so each component's bounds stay small
+		for (auto& KV : Out->Boxes)
+		{
+			KV.Value.Sort([](const FTransform& A, const FTransform& B)
+			{
+				const FVector Pa = A.GetTranslation() / 12800.0, Pb = B.GetTranslation() / 12800.0;
+				const int32 Ya = FMath::FloorToInt32(Pa.Y), Yb = FMath::FloorToInt32(Pb.Y);
+				return Ya != Yb ? Ya < Yb : Pa.X < Pb.X;
+			});
 		}
 
 		// ---- street trees and park trees (furniture kind 1), with trunks in the collision mesh
@@ -1354,11 +1450,18 @@ void UFpvValdradaStreamer::Commit(FIntPoint Key, bool bMacro)
 	FFpvVdChunk& Chunk = NearChunks.Add(Key);
 	for (FChunkMesh& Mesh : Built->Meshes) { NearQueue.Add(MakeShared<FChunkMesh>(MoveTemp(Mesh))); }
 	Built->Meshes.Empty();
+	int32 NumBoxes = 0, NumFine = 0;
+	for (const auto& KV : Built->Boxes) { NumBoxes += KV.Value.Num(); NumFine += KeyLod(KV.Key) == LodFine ? KV.Value.Num() : 0; }
+	// big pieces first, so the silhouettes arrive with the walls
+	for (const ELod Lod : { LodBig, LodMid })
+	{
+		for (const auto& KV : Built->Boxes) { if (KeyLod(KV.Key) == Lod) { QueueBoxes(Key, KV.Key, KV.Value.Num()); } }
+	}
 	AddTrees(Built->Trees, Chunk);
 	Streets.Append(Built->Streets);
 	Built->Streets.Empty();
 	Built->Trees.Empty();
-	UE_LOG(LogTemp, Verbose, TEXT("FPV stream: tile %d,%d, %d buildings"), Key.X, Key.Y, Built->Buildings);
+	UE_LOG(LogTemp, Verbose, TEXT("FPV stream: tile %d,%d, %d buildings, %d relief boxes (%d fine)"), Key.X, Key.Y, Built->Buildings, NumBoxes, NumFine);
 }
 
 void UFpvValdradaStreamer::PlantPark(FIntPoint Key, TArray<FTree>& Trees, TArray<FVector>& ColP, TArray<int32>& ColI) const
@@ -1590,17 +1693,124 @@ void UFpvValdradaStreamer::SetCollision(FIntPoint Key, bool bOn)
 	Chunk->Collision = AddCollision(Item->Built->ColP, Item->Built->ColI);
 }
 
+static constexpr int32 BoxSlice = 4000;
+
+/** -FpvRelief=0 none, 1 no sills, 2 everything; -FpvReliefShadow=0 none, 1 big pieces, 2 big and mid. */
+static int32 ReliefArg(const TCHAR* Name, int32 Default)
+{
+	int32 V = Default;
+	FParse::Value(FCommandLine::Get(), Name, V);
+	return V;
+}
+
+// Facade relief: one unit box per (material, colour), instanced; distance culled per instance.
+UStaticMesh* UFpvValdradaStreamer::BoxMesh(uint32 Box)
+{
+	const uint32 Look = Box & 0xFFFFF;
+	if (const TObjectPtr<UStaticMesh>* Found = BoxMeshes.Find(Look)) { return *Found; }
+	const FVector4f Col = KeyColour(Look);
+	const int32 Mat = KeyMat(Look);
+	FSecs Secs;
+	FSec& S = Secs.Add(Mat);
+	auto V = [](float X, float Y, float Z) { return FVector3f(X * 0.5f, Y * 0.5f, Z * 0.5f); };
+	// no +Y face: that side is against the wall
+	Quad(S, V(-1, -1, -1), V(1, -1, -1), V(1, -1, 1), V(-1, -1, 1), FVector3f(0, -1, 0), Col);
+	Quad(S, V(-1, -1, 1), V(1, -1, 1), V(1, 1, 1), V(-1, 1, 1), FVector3f(0, 0, 1), Col);
+	Quad(S, V(-1, 1, -1), V(1, 1, -1), V(1, -1, -1), V(-1, -1, -1), FVector3f(0, 0, -1), Col);
+	Quad(S, V(1, -1, -1), V(1, 1, -1), V(1, 1, 1), V(1, -1, 1), FVector3f(1, 0, 0), Col);
+	Quad(S, V(-1, 1, -1), V(-1, -1, -1), V(-1, -1, 1), V(-1, 1, 1), FVector3f(-1, 0, 0), Col);
+
+	UStaticMesh* Mesh = NewObject<UStaticMesh>(Host, NAME_None, RF_Transient);
+	TArray<int32> Mats;
+	const TSharedPtr<FMeshDescription> Md = Describe(Secs, Mats);
+	Mesh->GetStaticMaterials().Add(FStaticMaterial(Material(Mat), SlotName(Mat), SlotName(Mat)));
+	UStaticMesh::FBuildMeshDescriptionsParams Build;
+	Build.bFastBuild = true;
+	Build.bMarkPackageDirty = false;
+	Build.bCommitMeshDescription = false;
+	Mesh->BuildFromMeshDescriptions({ Md.Get() }, Build);
+	BoxMeshes.Add(Look, Mesh);
+	return Mesh;
+}
+
+USceneComponent* UFpvValdradaStreamer::AddBoxes(uint32 Box, const TArray<FTransform>& At)
+{
+	static const int32 CullEnd[NumLod] = { 38000, 85000, 170000 };
+	const ELod Lod = KeyLod(Box);
+	UInstancedStaticMeshComponent* Comp = NewObject<UInstancedStaticMeshComponent>(Host, NAME_None, RF_Transient);
+	Comp->SetStaticMesh(BoxMesh(Box));
+	Comp->SetMobility(EComponentMobility::Static);
+	Comp->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	Comp->bAffectDistanceFieldLighting = false;
+	Comp->bAffectDynamicIndirectLighting = false;
+	Comp->SetVisibleInRayTracing(false);
+	static const int32 Shadows = ReliefArg(TEXT("FpvReliefShadow="), 1);
+	Comp->SetCastShadow((Lod == LodBig && Shadows > 0) || (Lod == LodMid && Shadows > 1));
+	Comp->SetCullDistances(CullEnd[Lod] * 9 / 10, CullEnd[Lod]);
+	Comp->SetupAttachment(Host->GetRootComponent());
+	Comp->AddInstances(At, false, false);
+	Comp->RegisterComponent();
+	return Comp;
+}
+
+/** The finest relief (sills, lintels, dentils) only exists on tiles near the camera. */
+void UFpvValdradaStreamer::SetFine(FIntPoint Key, bool bOn)
+{
+	FFpvVdChunk* Chunk = NearChunks.Find(Key);
+	const FItem* Item = Tiles.Find(Key);
+	if (!Chunk || !Item || !Item->Built || bOn == Chunk->bFine) { return; }
+	Chunk->bFine = bOn;
+	if (bOn)
+	{
+		for (const auto& KV : Item->Built->Boxes)
+		{
+			if (KeyLod(KV.Key) == LodFine) { QueueBoxes(Key, KV.Key, KV.Value.Num()); }
+		}
+		return;
+	}
+	BoxQueue.RemoveAll([Key](const FFpvVdBoxes& E) { return E.Tile == Key && KeyLod(E.Box) == LodFine; });
+	for (USceneComponent* Part : Chunk->Fine) { if (Part) { Part->DestroyComponent(); } }
+	Chunk->Fine.Empty();
+}
+
+void UFpvValdradaStreamer::QueueBoxes(FIntPoint Key, uint32 Box, int32 Num)
+{
+	for (int32 Start = 0; Start < Num; Start += BoxSlice) { BoxQueue.Add({ Key, Box, Start }); }
+}
+
+/** Instances upload after the tile meshes, a bounded number a frame. */
+void UFpvValdradaStreamer::UploadBoxes(int32 Budget)
+{
+	const FVdTimer Timer{ TEXT("boxes") };
+	static const int32 Level = ReliefArg(TEXT("FpvRelief="), 2);
+	while (BoxQueue.Num() && Budget > 0)
+	{
+		const FFpvVdBoxes Next = BoxQueue[0];
+		BoxQueue.RemoveAt(0);
+		FFpvVdChunk* Chunk = NearChunks.Find(Next.Tile);
+		const FItem* Item = Tiles.Find(Next.Tile);
+		const TArray<FTransform>* At = Item && Item->Built ? Item->Built->Boxes.Find(Next.Box) : nullptr;
+		if (!Chunk || !At || Next.Start >= At->Num() || Level == 0 || (Level == 1 && KeyLod(Next.Box) == LodFine)) { continue; }
+		const int32 Num = FMath::Min(BoxSlice, At->Num() - Next.Start);
+		(KeyLod(Next.Box) == LodFine ? Chunk->Fine : Chunk->Parts).Add(AddBoxes(Next.Box,
+			Num == At->Num() ? *At : TArray<FTransform>(At->GetData() + Next.Start, Num)));
+		Budget -= Num + 500;
+	}
+}
+
 void UFpvValdradaStreamer::Drop(FIntPoint Key)
 {
 	const FVdTimer Timer{ TEXT("drop") };
 	if (FFpvVdChunk* Chunk = NearChunks.Find(Key))
 	{
 		for (USceneComponent* Part : Chunk->Parts) { if (Part) { Part->DestroyComponent(); } }
+		for (USceneComponent* Part : Chunk->Fine) { if (Part) { Part->DestroyComponent(); } }
 		if (Chunk->Collision) { Chunk->Collision->DestroyComponent(); }
 		NearChunks.Remove(Key);
 	}
 	Tiles.Remove(Key);
 	NearQueue.RemoveAll([Key](const TSharedPtr<FChunkMesh>& M) { return M->Key == Key; });
+	BoxQueue.RemoveAll([Key](const FFpvVdBoxes& E) { return E.Tile == Key; });
 	RefreshFarVisibility(Key);
 }
 
@@ -1707,6 +1917,12 @@ void UFpvValdradaStreamer::Tick(float DeltaTime)
 		bCommitted = true;
 	}
 
+	if (!bCommitted && BoxQueue.Num())
+	{
+		UploadBoxes(10000);
+		bCommitted = true;
+	}
+
 	// far chunks upload one a frame (two while there is nothing else to do)
 	for (int32 n = bCommitted ? 1 : 2; n > 0 && FarQueue.Num(); --n)
 	{
@@ -1722,6 +1938,14 @@ void UFpvValdradaStreamer::Tick(float DeltaTime)
 		const double D = Distance(KV.Key, Tile);
 		if (D < 300.0) { SetCollision(KV.Key, true); }
 		else if (D > 600.0) { SetCollision(KV.Key, false); }
+	}
+	TArray<FIntPoint> Loaded;
+	NearChunks.GetKeys(Loaded);
+	for (const FIntPoint& K : Loaded)
+	{
+		const double D = Distance(K, Tile);
+		if (D < 390.0) { SetFine(K, true); }
+		else if (D > 600.0) { SetFine(K, false); }
 	}
 
 	Scan -= DeltaTime;
@@ -1756,5 +1980,5 @@ void UFpvValdradaStreamer::Tick(float DeltaTime)
 	{
 		for (int32 i = 0; i < FMath::Min(Far.Num(), 3); ++i) { Request(Far[i].Value, true); }
 	}
-	bBusy = Near.Num() > 0 || Far.Num() > 0 || FarQueue.Num() > 0 || NearQueue.Num() > 0 || LandmarksBusy();
+	bBusy = Near.Num() > 0 || Far.Num() > 0 || FarQueue.Num() > 0 || NearQueue.Num() > 0 || BoxQueue.Num() > 0 || LandmarksBusy();
 }

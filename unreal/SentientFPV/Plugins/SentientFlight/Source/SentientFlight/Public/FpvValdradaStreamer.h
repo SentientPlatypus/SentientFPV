@@ -18,6 +18,14 @@ class UStaticMeshComponent;
 class UTexture2D;
 class FJsonObject;
 
+/** A slice of one tile's relief boxes still to upload. */
+struct FFpvVdBoxes
+{
+	FIntPoint Tile;
+	uint32 Box = 0;
+	int32 Start = 0;
+};
+
 namespace FpvVd
 {
 	struct FBuilt;
@@ -39,6 +47,8 @@ struct FFpvVdChunk
 	GENERATED_BODY()
 
 	UPROPERTY() TArray<TObjectPtr<USceneComponent>> Parts;
+	UPROPERTY() TArray<TObjectPtr<USceneComponent>> Fine;   // sills, lintels, dentils: near tiles only
+	bool bFine = false;
 	UPROPERTY() TObjectPtr<UProceduralMeshComponent> Collision;
 };
 
@@ -76,6 +86,11 @@ private:
 	void Commit(FIntPoint Key, bool bMacro);
 	void Drop(FIntPoint Key);
 	void SetCollision(FIntPoint Key, bool bOn);
+	UStaticMesh* BoxMesh(uint32 Box);
+	USceneComponent* AddBoxes(uint32 Box, const TArray<FTransform>& At);
+	void QueueBoxes(FIntPoint Key, uint32 Box, int32 Num);
+	void SetFine(FIntPoint Key, bool bOn);
+	void UploadBoxes(int32 Budget);
 	void RefreshFarVisibility(FIntPoint Tile);
 	UMaterialInterface* Material(int32 Id);
 	UStaticMeshComponent* AddMesh(const TArray<TSharedPtr<struct FMeshDescription>>& Lods, const TArray<int32>& Mats, bool bFar);
@@ -121,6 +136,7 @@ private:
 	TMap<FString, float> Failed;
 	TArray<TSharedPtr<FpvVd::FChunkMesh>> NearQueue;
 	TArray<TSharedPtr<FpvVd::FChunkMesh>> FarQueue;
+	TArray<FFpvVdBoxes> BoxQueue;
 	TArray<FpvVd::FStreet> Streets;
 
 	UPROPERTY() TObjectPtr<AActor> Host;
@@ -129,6 +145,7 @@ private:
 	UPROPERTY() TMap<FIntPoint, TObjectPtr<UStaticMeshComponent>> FarChunks;
 	UPROPERTY() TMap<int32, TObjectPtr<UMaterialInterface>> Materials;
 	UPROPERTY() TArray<TObjectPtr<UStaticMesh>> TreeMeshes;
+	UPROPERTY() TMap<uint32, TObjectPtr<UStaticMesh>> BoxMeshes;
 	UPROPERTY() TObjectPtr<UStaticMeshComponent> Water;
 
 	// -FpvStreamFly="x0 y0 x1 y1 alt speed": fly a straight line, log frame times, exit.
