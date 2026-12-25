@@ -17,7 +17,7 @@ public class SentientFlight : ModuleRules
 		});
 
 		PrivateDependencyModuleNames.AddRange(new string[] { "Projects", "Slate", "SlateCore", "Json", "RenderCore", "RHI", "PhysicsCore", "AssetRegistry",
-			"HTTP", "MeshDescription", "StaticMeshDescription", "ProceduralMeshComponent", "GeometryCore", "GeometryAlgorithms" });
+			"HTTP", "MeshDescription", "StaticMeshDescription", "ProceduralMeshComponent", "GeometryCore", "GeometryAlgorithms", "ImageCore" });
 		
 		string ThirdPartyPath = Path.Combine(ModuleDirectory, "../ThirdParty");
 		string FpvFfiPath = Path.Combine(ThirdPartyPath, "fpv-ffi");

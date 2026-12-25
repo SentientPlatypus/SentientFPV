@@ -9,6 +9,11 @@
 #include "ConstrainedDelaunay2.h"
 #include "Curve/GeneralPolygon2.h"
 #include "Dom/JsonObject.h"
+#include "Engine/Texture2D.h"
+#include "ImageCore.h"
+#include "ImageUtils.h"
+#include "IImageWrapperModule.h"
+#include "Misc/Compression.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
@@ -56,6 +61,9 @@ namespace FpvVd
 	// Valdrada building style id -> facade family
 	const EMat Family[16] = { FBrick, FTan, FTan, FGlass, FLime, FBrownstone, FPainted, FBrick, FLime, FGranite,
 		FConcrete, FGlassBlue, FBrick, FPainted, FPainted, FPainted };
+
+	// slots past the shared materials are the landmarks' own
+	static FName SlotName(int32 Mat) { return Mat < Num ? FName(MatNames[Mat]) : FName(*FString::Printf(TEXT("LM_%d"), Mat - Num)); }
 
 	struct FSec
 	{
@@ -109,6 +117,18 @@ namespace FpvVd
 	static FVector4f Lin(uint8 R, uint8 G, uint8 B)
 	{
 		return FVector4f(FMath::Pow(R / 255.0f, 2.2f), FMath::Pow(G / 255.0f, 2.2f), FMath::Pow(B / 255.0f, 2.2f), 1.0f);
+	}
+
+	/** Inside the ring, or within Margin metres of its edge. */
+	static bool Covers(const TArray<FVector2D>& R, const FVector2D& P, double Margin)
+	{
+		bool bIn = false;
+		for (int32 i = 0, j = R.Num() - 1; i < R.Num(); j = i++)
+		{
+			if (FMath::PointDistToSegment(FVector(P, 0), FVector(R[i], 0), FVector(R[j], 0)) < Margin) { return true; }
+			if ((R[i].Y > P.Y) != (R[j].Y > P.Y) && P.X < (R[j].X - R[i].X) * (P.Y - R[i].Y) / (R[j].Y - R[i].Y) + R[i].X) { bIn = !bIn; }
+		}
+		return bIn;
 	}
 
 	/** A quad with bottom edge A-B and top edge D-C. */
@@ -216,7 +236,7 @@ namespace FpvVd
 		for (const int32 Mat : OutMats)
 		{
 			const FPolygonGroupID Group = Md->CreatePolygonGroup();
-			A.GetPolygonGroupMaterialSlotNames()[Group] = FName(MatNames[Mat]);
+			A.GetPolygonGroupMaterialSlotNames()[Group] = SlotName(Mat);
 			const FSec* S = Secs.Find(Mat);
 			if (!S) { continue; }
 			TArray<FVertexInstanceID> Ids;
@@ -378,8 +398,152 @@ namespace FpvVd
 		return FString::Join(W, TEXT(" "));
 	}
 
+	// ------------------------------------------------------------------------------------------ landmarks
+	// Content/WarData/ValdradaLandmarks (Tools/valdrada/vd_landmarks.mjs): Valdrada's hand-built landmarks, two levels each.
+	struct FLandmark
+	{
+		FString Key;
+		TArray<TSharedPtr<FMeshDescription>> Lods;
+		TArray<int32> Mats;
+		FBox Bounds{ ForceInit };          // map metres
+		TArray<FVector> ColP;
+		TArray<int32> ColI;
+	};
+
+	struct FLandmarks
+	{
+		TArray<FLandmark> List;
+		TMap<FString, TArray<FImage>> Textures;   // file -> mip chain
+	};
+
+	static FString LandmarkDir() { return FPaths::ProjectContentDir() / TEXT("WarData/ValdradaLandmarks"); }
+
+	static TArray<FImage> LoadMips(const FString& File)
+	{
+		TArray<FImage> Mips;
+		FImage Top;
+		if (!FImageUtils::LoadImage(*File, Top)) { return Mips; }
+		Top.ChangeFormat(ERawImageFormat::BGRA8, Top.GammaSpace);
+		Mips.Add(MoveTemp(Top));
+		while (Mips.Last().SizeX > 1 || Mips.Last().SizeY > 1)
+		{
+			const FImage& A = Mips.Last();
+			FImage B;
+			B.Init(FMath::Max(1, A.SizeX / 2), FMath::Max(1, A.SizeY / 2), ERawImageFormat::BGRA8, A.GammaSpace);
+			for (int32 y = 0; y < B.SizeY; ++y)
+			{
+				for (int32 x = 0; x < B.SizeX; ++x)
+				{
+					const int32 x0 = x * 2, y0 = y * 2, x1 = FMath::Min(x0 + 1, A.SizeX - 1), y1 = FMath::Min(y0 + 1, A.SizeY - 1);
+					for (int32 k = 0; k < 4; ++k)
+					{
+						B.RawData[(y * B.SizeX + x) * 4 + k] = static_cast<uint8>((A.RawData[(y0 * A.SizeX + x0) * 4 + k]
+							+ A.RawData[(y0 * A.SizeX + x1) * 4 + k] + A.RawData[(y1 * A.SizeX + x0) * 4 + k] + A.RawData[(y1 * A.SizeX + x1) * 4 + k] + 2) / 4);
+					}
+				}
+			}
+			Mips.Add(MoveTemp(B));
+		}
+		return Mips;
+	}
+
+	static TSharedPtr<FLandmarks> LoadLandmarks(TSharedPtr<FJsonObject> Index)
+	{
+		TSharedPtr<FLandmarks> Out = MakeShared<FLandmarks>();
+		TArray<uint8> Packed, Raw;
+		Raw.SetNumUninitialized(static_cast<int32>(Index->GetNumberField(TEXT("size"))));
+		if (!FFileHelper::LoadFileToArray(Packed, *(LandmarkDir() / TEXT("landmarks.bin.gz")))
+			|| !FCompression::UncompressMemory(NAME_Gzip, Raw.GetData(), Raw.Num(), Packed.GetData(), Packed.Num()))
+		{
+			UE_LOG(LogTemp, Error, TEXT("FPV stream: landmarks.bin.gz did not load"));
+			return Out;
+		}
+		for (const TSharedPtr<FJsonValue>& V : Index->GetArrayField(TEXT("materials")))
+		{
+			for (const TCHAR* Field : { TEXT("tex"), TEXT("orm") })
+			{
+				const FString Name = V->AsObject()->GetStringField(Field);
+				if (!Name.IsEmpty() && !Out->Textures.Contains(Name)) { Out->Textures.Add(Name, LoadMips(LandmarkDir() / Name)); }
+			}
+		}
+		for (const TSharedPtr<FJsonValue>& V : Index->GetArrayField(TEXT("landmarks")))
+		{
+			const TSharedPtr<FJsonObject> O = V->AsObject();
+			FLandmark L;
+			L.Key = O->GetStringField(TEXT("key"));
+			const TArray<TSharedPtr<FJsonValue>>& Lo = O->GetArrayField(TEXT("lo"));
+			const TArray<TSharedPtr<FJsonValue>>& Hi = O->GetArrayField(TEXT("hi"));
+			L.Bounds = FBox(FVector(Lo[0]->AsNumber(), Lo[1]->AsNumber(), Lo[2]->AsNumber()), FVector(Hi[0]->AsNumber(), Hi[1]->AsNumber(), Hi[2]->AsNumber()));
+			const TArray<TSharedPtr<FJsonValue>>& Lods = O->GetArrayField(TEXT("lods"));
+			const bool bHeavy = O->GetNumberField(TEXT("tris")) > 150000.0;
+			for (int32 Level = 0; Level < Lods.Num(); ++Level)
+			{
+				FSecs Secs;
+				// collision: the full level, except on the very dense ones
+				const bool bCollide = Level == (bHeavy ? Lods.Num() - 1 : 0);
+				for (const TSharedPtr<FJsonValue>& Pv : Lods[Level]->AsArray())
+				{
+					const TSharedPtr<FJsonObject> P = Pv->AsObject();
+					const int32 Nv = static_cast<int32>(P->GetNumberField(TEXT("nv"))), Ni = static_cast<int32>(P->GetNumberField(TEXT("ni")));
+					const int64 Off = static_cast<int64>(P->GetNumberField(TEXT("off")));
+					// position f32x3, normal i8x4, uv f32x2, colour u8x4 (square root of linear), index u32
+					if (Off + Nv * 28ll + Ni * 4ll > Raw.Num()) { continue; }
+					const uint8* Pos = Raw.GetData() + Off;
+					const int8* Nrm = reinterpret_cast<const int8*>(Pos + Nv * 12);
+					const uint8* Uv = Pos + Nv * 16;
+					const uint8* Col = Uv + Nv * 8;
+					const uint8* Idx = Col + Nv * 4;
+					FSec& S = Secs.FindOrAdd(Num + static_cast<int32>(P->GetNumberField(TEXT("mat"))));
+					const int32 Base = S.P.Num(), ColBase = L.ColP.Num();
+					for (int32 i = 0; i < Nv; ++i)
+					{
+						const FVector3f At(Read<float>(Pos + i * 12), Read<float>(Pos + i * 12 + 4), Read<float>(Pos + i * 12 + 8));
+						const FVector3f N = FVector3f(Nrm[i * 4], Nrm[i * 4 + 1], Nrm[i * 4 + 2]).GetSafeNormal();
+						FVector3f Tan = FVector3f::CrossProduct(FVector3f(0, 0, 1), N).GetSafeNormal();
+						if (Tan.IsNearlyZero()) { Tan = FVector3f(1, 0, 0); }
+						const FVector4f C(FMath::Square(Col[i * 4] / 255.0f), FMath::Square(Col[i * 4 + 1] / 255.0f), FMath::Square(Col[i * 4 + 2] / 255.0f), 1.0f);
+						S.Add(At, N, Tan, FVector2f(Read<float>(Uv + i * 8), Read<float>(Uv + i * 8 + 4)), FVector2f::ZeroVector, FVector2f::ZeroVector, C);
+						if (bCollide) { L.ColP.Add(FVector(At) * 100.0); }
+					}
+					for (int32 i = 0; i + 2 < Ni; i += 3)
+					{
+						const int32 A = Read<uint32>(Idx + i * 4), B = Read<uint32>(Idx + i * 4 + 4), C = Read<uint32>(Idx + i * 4 + 8);
+						// mouldings have edges under a centimetre; keep every triangle and only orient it
+						const FVector3f Nn = S.N[Base + A] + S.N[Base + B] + S.N[Base + C];
+						S.Tri(Base + A, Base + B, Base + C, Nn);
+						if (bCollide) { L.ColI.Add(ColBase + A); L.ColI.Add(ColBase + B); L.ColI.Add(ColBase + C); }
+					}
+				}
+				L.Lods.Add(Describe(Secs, L.Mats));
+			}
+			Out->List.Add(MoveTemp(L));
+		}
+		return Out;
+	}
+
+	static UTexture2D* MakeTexture(const TArray<FImage>& Mips, bool bSrgb)
+	{
+		if (!Mips.Num()) { return nullptr; }
+		UTexture2D* T = UTexture2D::CreateTransient(Mips[0].SizeX, Mips[0].SizeY, PF_B8G8R8A8);
+		if (!T) { return nullptr; }
+		T->SRGB = bSrgb;
+		T->AddressX = TA_Wrap;
+		T->AddressY = TA_Wrap;
+		FTexturePlatformData* Data = T->GetPlatformData();
+		for (int32 i = 0; i < Mips.Num(); ++i)
+		{
+			if (i > 0) { Data->Mips.Add(new FTexture2DMipMap(Mips[i].SizeX, Mips[i].SizeY, 1)); }
+			Data->Mips[i].BulkData.Lock(LOCK_READ_WRITE);
+			void* Dst = Data->Mips[i].BulkData.Realloc(Mips[i].RawData.Num());
+			FMemory::Memcpy(Dst, Mips[i].RawData.GetData(), Mips[i].RawData.Num());
+			Data->Mips[i].BulkData.Unlock();
+		}
+		T->UpdateResource();
+		return T;
+	}
+
 	// ------------------------------------------------------------------------------------------ near tile
-	static TSharedPtr<FBuilt> BuildTile(const FString& File, const FString& M64File, FIntPoint Key)
+	static TSharedPtr<FBuilt> BuildTile(const FString& File, const FString& M64File, FIntPoint Key, TSet<int32> Skip, TSet<int32> Keep)
 	{
 		TSharedPtr<FBuilt> Out = MakeShared<FBuilt>();
 		FBin Bin;
@@ -516,7 +680,7 @@ namespace FpvVd
 			FBuilding B;
 			B.Base = Read<float>(P + 8) - Ground;
 			B.Height = Read<float>(P + 12);
-			if (Len < 3 || B.Height < 0.5) { continue; }
+			if (Len < 3 || B.Height < 0.5 || Skip.Contains(i)) { continue; }   // a landmark stands here
 			B.Style = P[17];
 			B.Col = Lin(P[18], P[19], P[20]);
 			B.Flags = P[22];
@@ -527,7 +691,7 @@ namespace FpvVd
 			++Out->Buildings;
 
 			const TArray<TSharedPtr<FJsonValue>>* Stack = nullptr;
-			if (Levels && Read<int16>(P + 6) == 0 && Levels->TryGetArrayField(FString::FromInt(i), Stack) && Stack->Num() > 1)
+			if (Levels && Read<int16>(P + 6) == 0 && !Keep.Contains(i) && Levels->TryGetArrayField(FString::FromInt(i), Stack) && Stack->Num() > 1)
 			{
 				// [height, ring (flat x,z in tile metres), courts] per measured roof level
 				for (const TSharedPtr<FJsonValue>& V : *Stack)
@@ -634,7 +798,7 @@ namespace FpvVd
 	}
 
 	// ------------------------------------------------------------------------------------------ far macro tile
-	static TSharedPtr<FBuilt> BuildMacro(const FString& File, FIntPoint Key, TSet<FIntPoint> Core)
+	static TSharedPtr<FBuilt> BuildMacro(const FString& File, FIntPoint Key, TSet<FIntPoint> Core, TArray<TArray<FVector2D>> Rings)
 	{
 		TSharedPtr<FBuilt> Out = MakeShared<FBuilt>();
 		FBin Bin;
@@ -662,6 +826,9 @@ namespace FpvVd
 			}
 			const FIntPoint Ck = ChunkOf(Lx, Lz);
 			if (Core.Contains(Ck)) { continue; }
+			// no box under a landmark
+			const FVector2D Mid((P[0].X + P[1].X + P[2].X) / 3.0, (P[0].Y + P[1].Y + P[2].Y) / 3.0);
+			if (Rings.ContainsByPredicate([&Mid](const TArray<FVector2D>& R) { return Covers(R, Mid, 3.0); })) { continue; }
 			// the source triangles are wound for a y-up renderer: in map axes (P1 - P0) x (P2 - P0) swapped is outward
 			FVector N = FVector::CrossProduct(P[2] - P[0], P[1] - P[0]);
 			if (N.SizeSquared() < 1e-6) { continue; }
@@ -842,7 +1009,7 @@ static FString CacheDir() { return FPaths::ProjectSavedDir() / TEXT("Valdrada/ca
 bool UFpvValdradaStreamer::ShouldCreateSubsystem(UObject* Outer) const
 {
 	const UWorld* World = Cast<UWorld>(Outer);
-	return World && World->IsGameWorld() && !FParse::Param(FCommandLine::Get(), TEXT("FpvNoStream")) && Super::ShouldCreateSubsystem(Outer);
+	return World && World->IsGameWorld() && Super::ShouldCreateSubsystem(Outer);
 }
 
 TStatId UFpvValdradaStreamer::GetStatId() const
@@ -877,6 +1044,10 @@ void UFpvValdradaStreamer::OnWorldBeginPlay(UWorld& InWorld)
 			if (UStaticMesh* Mesh = Cast<UStaticMesh>(Asset.GetAsset())) { TreeMeshes.Add(Mesh); }
 		}
 	}
+	// landmarks stand with or without the streamed tiles: the baked core leaves their lots empty
+	StartLandmarks();
+	bStream = !FParse::Param(FCommandLine::Get(), TEXT("FpvNoStream"));
+	if (!bStream) { return; }
 	AddWaterAndBridges();
 	AddCentralPark();
 	DressBakedCore();
@@ -911,7 +1082,7 @@ UStaticMeshComponent* UFpvValdradaStreamer::AddMesh(const TArray<TSharedPtr<FMes
 {
 	UStaticMeshComponent* Comp = NewObject<UStaticMeshComponent>(Host, NAME_None, RF_Transient);
 	UStaticMesh* Mesh = NewObject<UStaticMesh>(Comp, NAME_None, RF_Transient);
-	for (const int32 Mat : Mats) { Mesh->GetStaticMaterials().Add(FStaticMaterial(Material(Mat), FName(MatNames[Mat]), FName(MatNames[Mat]))); }
+	for (const int32 Mat : Mats) { Mesh->GetStaticMaterials().Add(FStaticMaterial(Material(Mat), SlotName(Mat), SlotName(Mat))); }
 	TArray<const FMeshDescription*> Descriptions;
 	UStaticMesh::FBuildMeshDescriptionsParams Build;
 	Build.bFastBuild = true;
@@ -1139,11 +1310,12 @@ void UFpvValdradaStreamer::Request(FIntPoint Key, bool bMacro)
 	{
 		TSet<FIntPoint> Core;
 		for (int32 X = -3; X <= 0; ++X) { for (int32 Z = 3; Z <= 7; ++Z) { Core.Add(FIntPoint(X, Z)); } }
-		Item.Future = Async(EAsyncExecution::ThreadPool, [File, Key, Core]() { return BuildMacro(File, Key, Core); });
+		Item.Future = Async(EAsyncExecution::ThreadPool, [File, Key, Core, Rings = LandmarkRings]() { return BuildMacro(File, Key, Core, Rings); });
 	}
 	else
 	{
-		Item.Future = Async(EAsyncExecution::ThreadPool, [File, M64, Key]() { return BuildTile(File, M64, Key); });
+		Item.Future = Async(EAsyncExecution::ThreadPool, [File, M64, Key, Skip = LandmarkSkip.FindRef(Key), Keep = LandmarkKeep.FindRef(Key)]()
+			{ return BuildTile(File, M64, Key, Skip, Keep); });
 	}
 }
 
@@ -1264,6 +1436,133 @@ void UFpvValdradaStreamer::DressBakedCore()
 	}
 }
 
+void UFpvValdradaStreamer::StartLandmarks()
+{
+	FString Text;
+	TSharedPtr<FJsonObject> Index;
+	if (!FFileHelper::LoadFileToString(Text, *(LandmarkDir() / TEXT("index.json")))
+		|| !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Text), Index) || !Index)
+	{
+		UE_LOG(LogTemp, Warning, TEXT("FPV stream: no landmark data"));
+		return;
+	}
+	// which compiled records a landmark replaces (skip) or decorates, and the lots it covers
+	auto Records = [&Index](const TCHAR* Field, TMap<FIntPoint, TSet<int32>>& Out)
+	{
+		for (const auto& KV : Index->GetObjectField(Field)->Values)
+		{
+			FString X, Z;
+			if (!FString(KV.Key).Split(TEXT("_"), &X, &Z)) { continue; }
+			TSet<int32>& Set = Out.Add(FIntPoint(FCString::Atoi(*X), FCString::Atoi(*Z)));
+			for (const TSharedPtr<FJsonValue>& V : KV.Value->AsArray()) { Set.Add(static_cast<int32>(V->AsNumber())); }
+		}
+	};
+	Records(TEXT("skip"), LandmarkSkip);
+	Records(TEXT("nom64"), LandmarkKeep);
+	for (const TSharedPtr<FJsonValue>& V : Index->GetArrayField(TEXT("rings")))
+	{
+		const TArray<TSharedPtr<FJsonValue>>& N = V->AsArray();
+		TArray<FVector2D>& R = LandmarkRings.AddDefaulted_GetRef();
+		for (int32 i = 0; i + 1 < N.Num(); i += 2) { R.Emplace(N[i]->AsNumber(), N[i + 1]->AsNumber()); }
+	}
+	LandmarkIndex = Index;
+	FModuleManager::LoadModuleChecked<IImageWrapperModule>(TEXT("ImageWrapper"));
+	LandmarkFuture = Async(EAsyncExecution::ThreadPool, [Index]() { return LoadLandmarks(Index); });
+}
+
+bool UFpvValdradaStreamer::LandmarksBusy() const
+{
+	return LandmarkFuture.IsValid() || (Landmarks && LandmarkNext < Landmarks->List.Num());
+}
+
+/** Game thread: the textures and materials once the data is in, then one landmark mesh a frame. */
+void UFpvValdradaStreamer::TickLandmarks()
+{
+	if (LandmarkFuture.IsValid())
+	{
+		if (!LandmarkFuture.IsReady()) { return; }
+		Landmarks = LandmarkFuture.Get();
+		LandmarkFuture = {};
+		UMaterialInterface* Base = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Environment/Valdrada/Materials/M_VD_Landmark.M_VD_Landmark"));
+		if (!Base)
+		{
+			UE_LOG(LogTemp, Error, TEXT("FPV stream: M_VD_Landmark is missing (run Tools/valdrada/run_pipeline.ps1)"));
+			Landmarks.Reset();
+			return;
+		}
+		FImage White;
+		White.Init(1, 1, ERawImageFormat::BGRA8, EGammaSpace::sRGB);
+		FMemory::Memset(White.RawData.GetData(), 255, White.RawData.Num());
+		UTexture2D* Blank = MakeTexture({ White }, true);
+		UTexture2D* BlankMask = MakeTexture({ White }, false);
+		LandmarkTextures.Add(Blank);
+		LandmarkTextures.Add(BlankMask);
+		TMap<FString, UTexture2D*> Made;
+		auto Texture = [&](const FString& Name, bool bSrgb, UTexture2D* Fallback) -> UTexture2D*
+		{
+			if (Name.IsEmpty()) { return Fallback; }
+			const FString Id = Name + (bSrgb ? TEXT("s") : TEXT("l"));
+			if (UTexture2D** Found = Made.Find(Id)) { return *Found; }
+			UTexture2D* T = MakeTexture(Landmarks->Textures.FindRef(Name), bSrgb);
+			if (!T) { T = Fallback; }
+			LandmarkTextures.Add(T);
+			Made.Add(Id, T);
+			return T;
+		};
+		const TArray<TSharedPtr<FJsonValue>>& List = LandmarkIndex->GetArrayField(TEXT("materials"));
+		for (int32 i = 0; i < List.Num(); ++i)
+		{
+			const TSharedPtr<FJsonObject> O = List[i]->AsObject();
+			UMaterialInstanceDynamic* M = UMaterialInstanceDynamic::Create(Base, this);
+			M->SetTextureParameterValue(TEXT("Albedo"), Texture(O->GetStringField(TEXT("tex")), true, Blank));
+			M->SetTextureParameterValue(TEXT("ORM"), Texture(O->GetStringField(TEXT("orm")), false, BlankMask));
+			M->SetScalarParameterValue(TEXT("Rough"), O->GetNumberField(TEXT("rough")));
+			M->SetScalarParameterValue(TEXT("Metal"), O->GetNumberField(TEXT("metal")));
+			Materials.Add(Num + i, M);
+		}
+		Landmarks->Textures.Empty();
+		return;
+	}
+	if (!Landmarks) { return; }
+	if (LandmarkNext < Landmarks->List.Num())
+	{
+		FLandmark& L = Landmarks->List[LandmarkNext++];
+		UStaticMeshComponent* Comp = AddMesh(L.Lods, L.Mats, false);
+		if (L.Lods.Num() > 1 && Comp->GetStaticMesh()->GetRenderData())
+		{
+			Comp->GetStaticMesh()->GetRenderData()->ScreenSize[1].Default = 0.3f;
+			Comp->MarkRenderStateDirty();
+		}
+		L.Lods.Empty();
+		LandmarkCollision.Add(nullptr);
+		if (LandmarkNext == Landmarks->List.Num()) { UE_LOG(LogTemp, Display, TEXT("FPV stream: %d landmarks up"), LandmarkNext); }
+	}
+	if (const APlayerController* PC = GetWorld()->GetFirstPlayerController())
+	{
+		if (PC->PlayerCameraManager) { TickLandmarkCollision(PC->PlayerCameraManager->GetCameraLocation() / 100.0); }
+	}
+}
+
+/** Collision follows the quad, one landmark a frame. */
+void UFpvValdradaStreamer::TickLandmarkCollision(const FVector& Camera)
+{
+	for (int32 i = 0; i < LandmarkCollision.Num(); ++i)
+	{
+		const FLandmark& L = Landmarks->List[i];
+		const double D = FMath::Sqrt(L.Bounds.ComputeSquaredDistanceToPoint(Camera));
+		if (D < 300.0 && !LandmarkCollision[i] && L.ColI.Num())
+		{
+			LandmarkCollision[i] = AddCollision(L.ColP, L.ColI);
+			return;
+		}
+		if (D > 600.0 && LandmarkCollision[i])
+		{
+			LandmarkCollision[i]->DestroyComponent();
+			LandmarkCollision[i] = nullptr;
+		}
+	}
+}
+
 UProceduralMeshComponent* UFpvValdradaStreamer::AddCollision(const TArray<FVector>& P, const TArray<int32>& I)
 {
 	const FVdTimer Timer{ TEXT("collision") };
@@ -1358,6 +1657,12 @@ void UFpvValdradaStreamer::Tick(float DeltaTime)
 	if (!bActive) { return; }
 	const FVdTimer Timer{ TEXT("tick") };
 	const APlayerController* PC = GetWorld()->GetFirstPlayerController();
+	TickLandmarks();
+	if (!bStream)
+	{
+		bBusy = LandmarksBusy();
+		return;
+	}
 	if (!PC || !PC->PlayerCameraManager || !LoadManifest()) { return; }
 
 	for (auto It = Failed.CreateIterator(); It; ++It)
@@ -1451,5 +1756,5 @@ void UFpvValdradaStreamer::Tick(float DeltaTime)
 	{
 		for (int32 i = 0; i < FMath::Min(Far.Num(), 3); ++i) { Request(Far[i].Value, true); }
 	}
-	bBusy = Near.Num() > 0 || Far.Num() > 0 || FarQueue.Num() > 0 || NearQueue.Num() > 0;
+	bBusy = Near.Num() > 0 || Far.Num() > 0 || FarQueue.Num() > 0 || NearQueue.Num() > 0 || LandmarksBusy();
 }

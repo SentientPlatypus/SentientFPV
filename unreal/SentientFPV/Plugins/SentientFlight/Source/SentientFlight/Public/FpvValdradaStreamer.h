@@ -1,6 +1,7 @@
 // Runtime streaming of all five boroughs from Valdrada's binary tiles, around the baked Midtown core.
 // Near ring: 512 m tiles (real footprints, heights, colours, roofs, roads, walks, parks, trees, collision).
 // Far field: the 2048 m macro tiles (every building as a box), cut into 512 m chunks that hide under near tiles.
+// Landmarks: Content/WarData/ValdradaLandmarks, always resident, so the spires show from anywhere.
 // Files are fetched on demand and cached in Saved/Valdrada/cache. -FpvNoStream turns it off.
 #pragma once
 
@@ -14,12 +15,15 @@ class UMaterialInterface;
 class UProceduralMeshComponent;
 class UStaticMesh;
 class UStaticMeshComponent;
+class UTexture2D;
+class FJsonObject;
 
 namespace FpvVd
 {
 	struct FBuilt;
 	struct FTree;
 	struct FChunkMesh;
+	struct FLandmarks;
 
 	/** A street segment (map cm) of a streamed tile, for the HUD's street readout. */
 	struct FStreet
@@ -83,6 +87,21 @@ private:
 	void AddTrees(const TArray<FpvVd::FTree>& Planted, FFpvVdChunk& Chunk);
 	UProceduralMeshComponent* AddCollision(const TArray<FVector>& P, const TArray<int32>& I);
 	void TickFlyTest(float DeltaTime);
+	void StartLandmarks();
+	void TickLandmarks();
+	void TickLandmarkCollision(const FVector& Camera);
+	bool LandmarksBusy() const;
+
+	bool bStream = true;
+	TSharedPtr<FJsonObject> LandmarkIndex;
+	TFuture<TSharedPtr<FpvVd::FLandmarks>> LandmarkFuture;
+	TSharedPtr<FpvVd::FLandmarks> Landmarks;
+	int32 LandmarkNext = 0;
+	TMap<FIntPoint, TSet<int32>> LandmarkSkip;   // records a landmark replaces
+	TMap<FIntPoint, TSet<int32>> LandmarkKeep;   // records it decorates: keep their compiled massing
+	TArray<TArray<FVector2D>> LandmarkRings;     // replaced lots, map metres
+	UPROPERTY() TArray<TObjectPtr<UTexture2D>> LandmarkTextures;
+	UPROPERTY() TArray<TObjectPtr<UProceduralMeshComponent>> LandmarkCollision;
 
 	bool bActive = false;
 	bool bBusy = true;

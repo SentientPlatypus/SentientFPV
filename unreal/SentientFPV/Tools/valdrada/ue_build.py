@@ -436,6 +436,20 @@ def build_materials():
     g.out(g.scalar("Rough", 0.8), "ROUGHNESS")
     trim = g.done()
 
+    # the streamed landmarks (vd_landmarks.mjs): their own facade textures, set at runtime, times a per-vertex tint
+    g = Graph("M_VD_Landmark", two_sided=True)
+    uv = g.uv(0)
+    col = g.custom("return T * pow(max(C.rgb, 0.0), 2.2);",
+                   [("T", (g.tex("Albedo", pbr["stone_lime"]["D"], uv), "RGB")), ("C", g.node("VertexColor"))])
+    g.out(col, "BASE_COLOR")
+    orm = g.tex("ORM", pbr["stone_lime"]["ORM"], uv, "masks")
+    for chan, name, prop in (("G", "Rough", "ROUGHNESS"), ("B", "Metal", "METALLIC")):
+        mul = g.node("Multiply")
+        g.link((orm, chan), mul, "A")
+        g.link(g.scalar(name, 1.0), mul, "B")
+        g.out(mul, prop)
+    g.done()
+
     def surf(name, tex, tile, tint=(1, 1, 1), **kw):
         t = pbr[tex]
         return instance(name, ground, {"Albedo": t["D"], "Normal": t["N"], "ORM": t["ORM"]},

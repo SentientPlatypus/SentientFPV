@@ -162,6 +162,8 @@ function addGroup(group) {
 // ---------------------------------------------------------------- the tiles
 fs.mkdirSync(path.join(CACHE, 'kit'), { recursive: true });
 const stats = { records: 0, kit: 0, landmarks: [], levels: 0, tris: 0 };
+const lmIndex = path.join(CACHE, '..', '..', '..', 'Content', 'WarData', 'ValdradaLandmarks', 'index.json');
+const REPLACED = fs.existsSync(lmIndex) ? JSON.parse(fs.readFileSync(lmIndex)).skip : {};
 for (const [tx, tz] of sel.core) {
   const key = tx + '_' + tz, file = path.join(CACHE, 'tiles', 't_' + key + '.bin');
   if (!fs.existsSync(file)) continue;
@@ -207,7 +209,9 @@ for (const [tx, tz] of sel.core) {
       r: b.r, g: b.g, b: b.b, flags: b.flags, floorH: b.floorH, winW: b.winW, storeH: b.storeH, blind: b.blind >>> 0, mode: 'walkup',
     };
     stats.records++;
-    if (lm && TW_SPECS[lm]) {
+    if (REPLACED[key]?.includes(origI)) {
+      rec.mode = 'landmark';   // the streamer stands Valdrada's landmark here (vd_landmarks.mjs): bake nothing
+    } else if (lm && TW_SPECS[lm]) {
       prefix = 'lm';
       {
         const ctx = { cx, cz, groundY: b.baseY, height: b.height, footprint: ring.map(([x, z]) => [x - cx, z - cz]) };
